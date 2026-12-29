@@ -1,18 +1,14 @@
-"""Dedup guards (ML-132 / ML-133 / ML-135), maintainability.
+"""Dedup guards, maintainability.
 
-- ML-132: compute_pa_avg is solved by the shared _newton_solve_vec
-  (the last inline copy of the DFT-Newton with magic
-  0.5/1e-6/+-1.0/30 was removed). Equivalence is proven against a
-  FROZEN copy of the old scalar loop — bit-exact, including the
-  n_not_converged counter on a non-converging scenario.
-- ML-133: the gm/ra priority (model -> numerical -> SRK) lives in
+- compute_pa_avg is solved by the solver of the DFT
+  (_newton_solve_vec), and what a solver leaves without a root is
+  counted and said by each of the four that solve a cycle.
+- the gm/ra priority (model -> numerical -> SRK) lives in
   _resolve_tube_params; both call sites (SE and the CF twin) must
   go through it and produce the same resolution.
-- ML-135: cluster_nominal/nominal_key — single implementation in
+- cluster_nominal/nominal_key — single implementation in
   lm19/plotting/grids.py; curve_data imports the same one
   (identity), the ratchet bans new private copies.
-
-Run:  py -m pytest tests/test_dedup_guards.py -v
 """
 
 from __future__ import annotations
@@ -20,38 +16,34 @@ from __future__ import annotations
 import logging
 import math
 import re
-import sys
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List
 
 import numpy as np
 import pytest
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(PROJECT_ROOT))
 
 from lm19.amplifier.constants import (
-    FIXED_POINT_CONVERGENCE_MA,
-    MIN_SWING_V,
     N_PA_SAMPLES,
+    SRK_CHECK_DIVERGENCE,
 )
 from lm19.amplifier.distortion import (
-    _DFT_NEWTON_MAX_ITER_SE,
-    _find_model_dc_q_point,
+    compute_distortion_chebyshev_pp_model,
+    compute_distortion_dft,
+    compute_distortion_dft_pp,
 )
+from lm19.amplifier.circuit_solver import _DFT_NEWTON_MAX_ITER_SE
 from lm19.amplifier.loadlines import (
     CathodeFollowerLoadLine,
     PushPullLoadLine,
     ResistiveLoadLine,
-    TransformerLoadLine,
 )
 from lm19.amplifier.sweeps import compute_pa_avg
 from lm19.amplifier.stage_params import (
     _resolve_tube_params,
-    compute_cf_stage_params,
     compute_stage_params,
 )
-from lm19.constants import DEFAULT_UB_V, MODEL_UA_MAX_DEFAULT_V, MODEL_UA_MIN_V
 
 
 # ═══════════════════════════════════════════════════════════════════
@@ -77,25 +69,15 @@ class _SpaceChargeModel:
         return self.k * d * np.sqrt(d)
 
 
-class _SpaceChargeScalarOnly:
-    """Same law but WITHOUT ia_array — pins the model_ia_array
-    fallback (does not inherit _SpaceChargeModel to skip the method)."""
-
-    def __init__(self, k: float = 2.0, mu: float = 10.0) -> None:
-        self.k = k
-        self.mu = mu
-
-    def ia(self, ua: float, ug1: float, ug2: float = 0.0) -> float:
-        d = max(ug1 + ua / self.mu, 0.0)
-        return self.k * d * math.sqrt(d)
-
-
 class _StepModel:
-    """Ia discontinuity: the load line has no root -> Newton fails to
-    converge deterministically (oscillates around the jump)."""
+    """A current that jumps at an anode voltage. Where the circuit is to
+    pass there, no anode voltage satisfies it and no solver finds one."""
+
+    def __init__(self, at_v: float) -> None:
+        self.at_v = at_v
 
     def ia(self, ua: float, ug1: float, ug2: float = 0.0) -> float:
-        return 200.0 if ua >= 100.0 else 0.0
+        return 10.0 + 2.0 * (ug1 + 5.0) + (200.0 if ua >= self.at_v else 0.0)
 
 
 class _LinearModel:
@@ -116,146 +98,26 @@ class _LinearModel:
                    + self.slope * (ua - self.ua_ref))
 
 
-# ═══════════════════════════════════════════════════════════════════
-#  ML-132: frozen scalar reference (pre-ML-132 body, verbatim)
-# ═══════════════════════════════════════════════════════════════════
-
-def _pa_avg_scalar_reference(model, load_line, ug1_bias: float,
-                             half_swing: float, ug2: float = 0.0,
-                             ub: Optional[float] = None) -> Optional[Dict]:
-    """Frozen copy of the compute_pa_avg body BEFORE ML-132 (scalar
-    Newton with inline magic). Do not edit — equivalence reference."""
-    if half_swing < MIN_SWING_V:
-        return None
-
-    ll_fn = load_line.ia_at_ua
-    if isinstance(load_line, (TransformerLoadLine, PushPullLoadLine)):
-        if isinstance(load_line, TransformerLoadLine):
-            ra_dc, ra_ac = load_line.ra_dc, load_line.ra_ac
-        else:
-            ra_dc, ra_ac = load_line.ra_dc, load_line.ra_per_tube
-        q = _find_model_dc_q_point(
-            model, load_line.ub, ra_dc, ug1_bias, ug2,
-            (MODEL_UA_MIN_V, MODEL_UA_MAX_DEFAULT_V),
-        )
-        if q is not None:
-            q_ua, q_ia = q
-
-            def ll_fn(ua, _q_ua=q_ua, _q_ia=q_ia, _ra=ra_ac):
-                if _ra <= 0:
-                    return _q_ia
-                return _q_ia - (ua - _q_ua) / _ra
-
-    pa_sum = 0.0
-    ia_sum = 0.0
-    pa_peak = 0.0
-    ia_peak = 0.0
-
-    eps = load_line.endpoints()
-    ua_guess = (eps[0][0] + eps[1][0]) / 2.0 if eps else (ub or DEFAULT_UB_V)
-
-    not_converged = 0
-    for i in range(N_PA_SAMPLES):
-        theta = 2.0 * math.pi * i / N_PA_SAMPLES
-        ug1_i = ug1_bias + half_swing * math.sin(theta)
-
-        ua = ua_guess
-        converged = False
-        for _ in range(30):
-            ia_m = model.ia(ua, ug1_i, ug2)
-            ia_l = ll_fn(ua)
-            err = ia_m - ia_l
-            if abs(err) < FIXED_POINT_CONVERGENCE_MA:
-                converged = True
-                break
-            ua_test = ua + 0.5
-            err2 = model.ia(ua_test, ug1_i, ug2) - ll_fn(ua_test)
-            deriv = (err2 - err) / 0.5
-            if abs(deriv) > 1e-6:
-                ua -= err / deriv
-            else:
-                ua += 1.0 if err > 0 else -1.0
-            ua = max(0.0, ua)
-        if not converged:
-            not_converged += 1
-
-        ia_val = max(0.0, model.ia(ua, ug1_i, ug2))
-        pa_val = ua * ia_val
-
-        pa_sum += pa_val
-        ia_sum += ia_val
-        if pa_val > pa_peak:
-            pa_peak = pa_val
-        if ia_val > ia_peak:
-            ia_peak = ia_val
-
-    return {
-        "pa_avg_mw": pa_sum / N_PA_SAMPLES,
-        "ia_avg": ia_sum / N_PA_SAMPLES,
-        "pa_peak_mw": pa_peak,
-        "ia_peak": ia_peak,
-        "n_not_converged": not_converged,
-    }
-
-
-_EQ_KEYS = ("pa_avg_mw", "ia_avg", "pa_peak_mw", "ia_peak",
-            "n_not_converged")
-
-
 class TestPaAvgSharedNewton:
-    """ML-132: the shared solver is bit-identical to the old loop."""
+    """The average dissipation under signal is solved by the solver the
+    DFT uses, and says what it could not solve."""
 
-    def _assert_equal(self, model, ll, bias: float, swing: float,
-                      ug2: float = 0.0, ub: Optional[float] = None) -> Dict:
-        ref = _pa_avg_scalar_reference(model, ll, bias, swing, ug2, ub)
-        new = compute_pa_avg(model, ll, ug1_bias=bias, half_swing=swing,
-                             ug2=ug2, ub=ub)
-        assert ref is not None and new is not None
-        for k in _EQ_KEYS:
-            assert new[k] == ref[k], f"{k}: {new[k]!r} != {ref[k]!r}"
-        return new
-
-    def test_resistive_class_a_bit_identical(self):
-        model = _SpaceChargeModel()
-        ll = ResistiveLoadLine(ub=300.0, ra=10.0)
-        r = self._assert_equal(model, ll, bias=-8.0, swing=3.0, ub=300.0)
-        assert r["n_not_converged"] == 0
-        assert r["pa_avg_mw"] > 0
-
-    def test_resistive_overdrive_bit_identical(self):
-        # Deep overdrive: part of the period in cutoff (ia=0) — the
-        # kick/clamp path must match as well.
-        model = _SpaceChargeModel()
-        ll = ResistiveLoadLine(ub=300.0, ra=10.0)
-        self._assert_equal(model, ll, bias=-25.0, swing=20.0, ub=300.0)
-
-    def test_transformer_twin_bit_identical(self):
-        model = _SpaceChargeModel()
-        ll = TransformerLoadLine(ub=250.0, ra_dc=0.2, ra_ac=5.0)
-        self._assert_equal(model, ll, bias=-10.0, swing=5.0, ub=250.0)
-
-    def test_pp_twin_bit_identical(self):
-        model = _SpaceChargeModel()
-        ll = PushPullLoadLine(ub=300.0, ra_aa=8.0)
-        self._assert_equal(model, ll, bias=-12.0, swing=6.0, ub=300.0)
-
-    def test_fallback_model_without_ia_array_bit_identical(self):
-        model = _SpaceChargeScalarOnly()
-        assert not hasattr(model, "ia_array")
-        ll = ResistiveLoadLine(ub=300.0, ra=10.0)
-        self._assert_equal(model, ll, bias=-8.0, swing=3.0, ub=300.0)
-
-    def test_nonconverged_counter_matches_reference(self, caplog):
-        # Ia discontinuity -> no root -> no sample converges; counter
-        # and WARNING (ML-096) must match the reference.
-        model = _StepModel()
-        ll = ResistiveLoadLine(ub=300.0, ra=3.0)
-        with caplog.at_level(logging.WARNING, logger="lm19.amplifier.sweeps"):
-            r = self._assert_equal(model, ll, bias=-5.0, swing=2.0, ub=300.0)
-        assert r["n_not_converged"] > 0
-        assert isinstance(r["n_not_converged"], int)
-        assert any("did not converge" in rec.message
-                   for rec in caplog.records)
+    @pytest.mark.parametrize("solve, line, jump_v", [
+        (compute_pa_avg, ResistiveLoadLine(ub=300.0, ra=3.0), 100.0),
+        (compute_distortion_dft, ResistiveLoadLine(ub=300.0, ra=3.0), 100.0),
+        # the pair rests at 279 V, the swing takes a tube of it 16 V lower
+        (compute_distortion_dft_pp, PushPullLoadLine(ub=300.0, ra_aa=8.0), 275.0),
+        (compute_distortion_chebyshev_pp_model,
+         PushPullLoadLine(ub=300.0, ra_aa=8.0), 275.0)],
+        ids=lambda value: getattr(value, "__name__", ""))
+    def test_samples_without_a_root_are_counted_and_said(self, solve, line,
+                                                         jump_v, caplog):
+        with caplog.at_level(logging.WARNING, logger="lm19.amplifier"):
+            found = solve(_StepModel(jump_v), line, ug1_bias=-5.0, half_swing=2.0)
+        assert found is not None
+        assert isinstance(found["n_not_converged"], int)
+        assert found["n_not_converged"] > 0
+        assert "did not converge" in caplog.text
 
     def test_call_site_uses_shared_solver(self, monkeypatch):
         """Dedup discriminator: reverting to the scalar loop keeps
@@ -279,7 +141,7 @@ class TestPaAvgSharedNewton:
 
 
 # ═══════════════════════════════════════════════════════════════════
-#  ML-133: the single gm/ra resolver and both of its call sites
+#  The single gm/ra resolver and both of its call sites
 # ═══════════════════════════════════════════════════════════════════
 
 def _make_intersections() -> List[Dict]:
@@ -320,8 +182,9 @@ class TestResolveTubeParams:
                                  _make_numerical_points(), None, 0.0)
         assert r is not None
         assert r["method"] == "numerical"
-        assert r["gm"] == pytest.approx(2.0, rel=1e-6)
-        assert r["ra"] == pytest.approx(20.0, rel=1e-6)
+        # (a straight line, of what is taken to go by the power three halves)
+        assert r["gm"] == pytest.approx(2.0, rel=1e-3)
+        assert r["ra"] == pytest.approx(20.0, rel=1e-3)
 
     def test_srk_fallback_with_and_without_k(self):
         r = _resolve_tube_params(_make_intersections(), -2.0,
@@ -350,14 +213,14 @@ class TestResolveTubeParams:
         se = compute_stage_params(inter, ResistiveLoadLine(ub=300.0, ra=10.0),
                                   ug1_bias=-2.0, srk=srk_off,
                                   model=self._MODEL)
-        cf = compute_cf_stage_params(inter,
+        cf = compute_stage_params(inter,
                                      CathodeFollowerLoadLine(
                                          ub=300.0, rk=10.0, rl=0.0),
                                      ug1_bias=-2.0, srk=srk_off,
                                      model=self._MODEL)
         assert se is not None and cf is not None
         assert se["method"] == cf["method"] == "model"
-        assert se["srk_check"] == cf["srk_check"] == "divergence"
+        assert se["srk_check"] == cf["srk_check"] == SRK_CHECK_DIVERGENCE
         assert se["srk_divergence_pct"] == cf["srk_divergence_pct"] > 0
 
     def test_both_call_sites_route_through_resolver(self, monkeypatch):
@@ -376,7 +239,7 @@ class TestResolveTubeParams:
         se = compute_stage_params(inter, ResistiveLoadLine(ub=300.0, ra=10.0),
                                   ug1_bias=-2.0, model=self._MODEL)
         assert se is not None and len(calls) == 1
-        cf = compute_cf_stage_params(inter,
+        cf = compute_stage_params(inter,
                                      CathodeFollowerLoadLine(
                                          ub=300.0, rk=10.0, rl=0.0),
                                      ug1_bias=-2.0, model=self._MODEL)
@@ -388,7 +251,7 @@ class TestResolveTubeParams:
         pts = _make_numerical_points()
         se = compute_stage_params(inter, ResistiveLoadLine(ub=300.0, ra=10.0),
                                   ug1_bias=-2.0, points=pts)
-        cf = compute_cf_stage_params(inter,
+        cf = compute_stage_params(inter,
                                      CathodeFollowerLoadLine(
                                          ub=300.0, rk=10.0, rl=0.0),
                                      ug1_bias=-2.0, points=pts)
@@ -398,7 +261,7 @@ class TestResolveTubeParams:
 
 
 # ═══════════════════════════════════════════════════════════════════
-#  ML-135: single implementation of cluster_nominal / nominal_key
+#  Single implementation of cluster_nominal / nominal_key
 # ═══════════════════════════════════════════════════════════════════
 
 class TestClusterNominalSingleSource:

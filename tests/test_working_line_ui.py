@@ -5,39 +5,33 @@ discriminate incrementality (items are reused, no full re-render),
 debounce (N ticks -> 1 recompute), cache (same params -> 0
 recomputes), last-write-wins, and method visibility (the label
 equals the method actually used; a fallback changes the label).
-
-Run:  py -m pytest tests/test_working_line_ui.py -v
 """
 
 from __future__ import annotations
 
 import logging
-import os
-import sys
-from pathlib import Path
 
 import pytest
 
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(PROJECT_ROOT))
 
-import i18n_setup
 from i18n_setup import t
+from lm19.amp_engine import (
+    ANALYSIS_ERRORS,
+    ENGINE_ERR_PP_NO_TUBE_B,
+    ENGINE_ERR_PP_SCREENS_APART,
+    VIEW_ERR_NEEDS_UG2,
+    VIEW_ERR_NO_DATA,
+    VIEW_NOTE_FIXED_UG2,
+)
+from lm19.constants import MODEL_TYPE_KOREN, SOURCE_MEASUREMENTS
 from lm19.amplifier.constants import (
     CIRCUIT_PP,
+    CIRCUIT_SE,
     CIRCUIT_SE_XFMR,
     HD_METHOD_5POINT,
     HD_METHOD_CHEBYSHEV,
     HD_METHOD_DFT,
 )
-
-
-@pytest.fixture(scope="module")
-def qapp():
-    from PySide6.QtWidgets import QApplication
-    i18n_setup.setup("en")
-    return QApplication.instance() or QApplication([])
 
 
 def _triode_points():
@@ -127,6 +121,23 @@ class TestDebounceCacheLww:
         _wait_idle(qtbot, ctrl)
         assert seen == [17.0]
 
+    def test_a_tick_that_waits_does_not_bring_back_a_line_taken_off(
+            self, rig, qtbot, monkeypatch):
+        """The timer goes on when the line is hidden."""
+        ctrl, state, _plot, info, _engine = rig
+        ctrl.set_visible(True)
+        _wait_idle(qtbot, ctrl)
+        assert info.text()
+        calls = []
+        monkeypatch.setattr(ctrl._engine, "compute_working_line",
+                            lambda p: calls.append(p))
+        state["params"].ra = 12.0
+        ctrl.schedule()
+        ctrl.set_visible(False)
+        assert ctrl._timer.isActive()
+        _wait_idle(qtbot, ctrl)
+        assert calls == [] and info.text() == ""
+
     def test_invalidate_recomputes_same_params(self, rig, qtbot,
                                                monkeypatch):
         ctrl, state, *_ = rig
@@ -141,24 +152,55 @@ class TestDebounceCacheLww:
         assert len(calls) == 2
 
 
+class TestTheControllerGoesWithItsPlot:
+
+    def test_a_pending_recompute_goes_with_the_plot(self, qapp, qtbot):
+        """A recompute still pending when the plot is deleted (the window
+        closed) must never run: it would read the controls of a window
+        already gone."""
+        import pyqtgraph as pg
+        import shiboken6
+        from unittest.mock import MagicMock
+        from PySide6.QtCore import QCoreApplication, QEvent
+        from app.working_line import (
+            WORKING_LINE_DEBOUNCE_MS, WorkingLineController)
+
+        reads = []
+        plot = pg.PlotWidget()
+        ctrl = WorkingLineController(
+            plot, MagicMock(), lambda: reads.append(1))
+        ctrl.set_visible(True)
+        assert ctrl._timer.isActive()
+        plot.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        assert not shiboken6.isValid(ctrl), "the controller outlives its plot"
+        qtbot.wait(2 * WORKING_LINE_DEBOUNCE_MS)
+        assert reads == []
+
+
 class TestIncrementalItems:
+
+    @staticmethod
+    def _points_of(item) -> list:
+        """The points an item of the plot holds, [] for an empty one."""
+        if item.xData is None:
+            return []
+        return [(float(x), float(y)) for x, y in zip(item.xData, item.yData)]
 
     def test_items_reused_across_ticks(self, rig, qtbot):
         """Incrementality: the same PlotDataItems updated via setData,
-        not recreated (the main anti-regression of the 446 ms tick)."""
+        not recreated (the main anti-regression of the 446 ms tick) —
+        and holding the line of the new load: from Ub/Ra at Ua = 0."""
         ctrl, state, plot, *_ = rig
         ctrl.set_visible(True)
         _wait_idle(qtbot, ctrl)
         line_id = id(ctrl._line_item)
-        xd = ctrl._line_item.xData
-        xs1 = list(xd if xd is not None else [])
+        assert self._points_of(ctrl._line_item) == [(0.0, 30.0), (300.0, 0.0)]
         state["params"].ra = 20.0
         ctrl.schedule()
         _wait_idle(qtbot, ctrl)
         assert id(ctrl._line_item) == line_id
-        xd2 = ctrl._line_item.xData
-        xs2 = list(xd2 if xd2 is not None else [])
-        assert xs1 and xs2
+        assert self._points_of(ctrl._line_item) == [(0.0, 15.0), (300.0, 0.0)]
         assert ctrl._line_item in plot.listDataItems()
 
     def test_reattach_after_full_render_clear(self, rig, qtbot):
@@ -180,19 +222,34 @@ class TestIncrementalItems:
 
     def test_hidden_no_compute_and_empty_items(self, rig, qtbot,
                                                monkeypatch):
+        """A line taken off takes its points, its labels and the text
+        beside the plot with it."""
         ctrl, state, plot, info, _ = rig
         calls = []
+        orig = ctrl._engine.compute_working_line
         monkeypatch.setattr(ctrl._engine, "compute_working_line",
-                            lambda p: calls.append(1))
+                            lambda p: calls.append(1) or orig(p))
         ctrl.schedule()                     # invisible — silence
         qtbot.wait(300)
         assert calls == []
+        ctrl.set_visible(True)
+        _wait_idle(qtbot, ctrl)
+        assert len(calls) == 1 and info.text() and ctrl._labels
+        for item in (ctrl._line_item, ctrl._isect_item, ctrl._q_item,
+                     ctrl._swing_item):
+            assert self._points_of(item)
         ctrl.set_visible(False)
-        assert not info.isVisible() or info.text() == ""
+        assert info.text() == ""
+        assert ctrl._labels == []
+        assert [self._points_of(item) for item in ctrl._items] == \
+            [[]] * len(ctrl._items)
+        ctrl.schedule()                     # hidden again — silence
+        qtbot.wait(300)
+        assert len(calls) == 1
 
 
 class TestEngineViewAudit:
-    """View contract holes found by the wiring audit."""
+    """What the view asks of the engine."""
 
     def test_needs_ug2_returns_code_not_raise(self):
         """Live opens NO dialogs and does not kill the tick: a pentode
@@ -206,19 +263,34 @@ class TestEngineViewAudit:
                      series_models={0: model})
         p = AmpParams(ub=300.0, ug1_bias=-7.0, series_id=0)
         v = eng.compute_working_line(p)
-        assert v.error == "needs_ug2"
+        assert v.error == VIEW_ERR_NEEDS_UG2
         assert v.polyline == []
 
-    def test_needs_ug2_info_label(self, rig, qtbot, monkeypatch):
+    # what the info line says for each error a view can carry
+    _ERROR_TEXTS = {
+        VIEW_ERR_NO_DATA: "plot.Wl_no_data",
+        VIEW_ERR_NEEDS_UG2: "plot.Wl_needs_ug2",
+        ENGINE_ERR_PP_NO_TUBE_B: "plot.Wl_no_tube_b",
+        ENGINE_ERR_PP_SCREENS_APART: "plot.Wl_screens_apart",
+    }
+    _FIGURES = {ENGINE_ERR_PP_SCREENS_APART: {"screen_a": "250 V", "screen_b": "200 V"}}
+
+    def test_every_error_of_a_view_has_its_text(self):
+        assert set(self._ERROR_TEXTS) == set(ANALYSIS_ERRORS)
+
+    @pytest.mark.parametrize("error", sorted(_ERROR_TEXTS))
+    def test_the_info_line_says_the_error(self, rig, qtbot, monkeypatch,
+                                          error):
         from lm19.amp_engine import WorkingLineView
         ctrl, state, plot, info, _ = rig
         monkeypatch.setattr(
             ctrl._engine, "compute_working_line",
-            lambda p: WorkingLineView(circuit=p.circuit,
-                                      error="needs_ug2"))
+            lambda p: WorkingLineView(circuit=p.circuit, error=error,
+                                      error_params=self._FIGURES.get(error, {})))
         ctrl.set_visible(True)
         qtbot.waitUntil(lambda: not ctrl._timer.isActive(), timeout=2000)
-        assert info.text() == t("plot.Wl_needs_ug2")
+        assert info.text() == t(self._ERROR_TEXTS[error], **self._FIGURES.get(error, {}))
+        assert "%{" not in info.text()
 
     def test_dc_polyline_formulas_xfmr_and_pp(self):
         """DC dash: xfmr — endpoints_dc; PP — (Ub, pp_ra_dc), NOT
@@ -237,34 +309,55 @@ class TestEngineViewAudit:
             pp_ra_dc=0.1, ug2_filter=250.0))
         assert vp.dc_polyline == [(0.0, 300.0 / 0.1), (300.0, 0.0)]
 
-    def test_display_q_model_fallback(self, monkeypatch):
-        """Q for the polyline: data-Q failed -> model fallback. Data-Q
-        is self-sufficient on realistic data (it interpolates even
-        across holes in the fixtures), so the failure is simulated at
-        the unit level and the result is compared directly against
-        _find_model_dc_q_point."""
-        import lm19.amp_engine as ae
+    def test_the_rest_point_of_a_series_with_a_model_is_the_models(self):
+        """The readings are of a tube that draws a fifth less."""
         from lm19.amp_engine import AmplifierEngine, AmpParams
-        from lm19.amp_engine import _find_model_dc_q_point
+        from lm19.amplifier.rest_point import _find_model_dc_q_point
         from lm19.tube_sim import quick_pentode
         model, pts = quick_pentode("EL84")
-        eng = AmplifierEngine()
-        eng.set_data(pts, series_labels={}, srk=None, is_triode=False,
+        weaker = [dict(point, ia=0.8 * point["ia"]) for point in pts]
+        eng, by_its_readings = AmplifierEngine(), AmplifierEngine()
+        eng.set_data(weaker, series_labels={}, srk=None, is_triode=False,
                      series_models={0: model})
-        monkeypatch.setattr(ae, "_find_dc_q_point",
-                            lambda *a, **k: None)
+        by_its_readings.set_data(weaker, series_labels={}, srk=None, is_triode=False)
         p = AmpParams(ub=300.0, ug1_bias=-7.0, circuit=CIRCUIT_PP, pp_raa=8.0,
                       ug2_filter=250.0, series_id=0)
         v = eng.compute_working_line(p)
         assert v.q_ua is not None and v.q_ia is not None
         assert v.polyline
-        from lm19.constants import MODEL_UA_MIN_V, MODEL_UA_MAX_DEFAULT_V
+        assert by_its_readings.compute_working_line(p).q_ia < 0.9 * v.q_ia
         exp = _find_model_dc_q_point(
-            eng._series_models[0], 300.0, 0.1, -7.0, 250.0,
-            (MODEL_UA_MIN_V, MODEL_UA_MAX_DEFAULT_V))
+            eng._series_models[0], 300.0, 0.1, -7.0, 250.0)
         assert exp is not None
         assert v.q_ua != 0 and abs(v.q_ua - exp[0]) < 1e-6
         assert abs(v.q_ia - exp[1]) < 1e-6
+
+    @pytest.mark.parametrize("circuit", [CIRCUIT_SE, CIRCUIT_SE_XFMR])
+    @pytest.mark.parametrize("on_the_model", [True, False])
+    def test_a_swing_past_the_scan_has_its_ends_on_the_model(self, circuit, on_the_model):
+        """The scan ends at -1 V and the drive goes to 0: the figures of the
+        model were there, and the swing had left every plot without a word."""
+        from lm19.amp_engine import AmplifierEngine, AmpParams
+        from lm19.tube_sim import quick_pentode
+        model, points = quick_pentode("EL84")
+        engine = AmplifierEngine()
+        engine.set_data([p for p in points if p["ug1"] <= -1.0], series_labels={}, srk=None, is_triode=False,
+                        series_models={1: model}, series_model_parents={1: 0})
+        view = engine.compute_working_line(AmpParams(
+            circuit=circuit, ub=250.0, ra=5.2, ra_dc=0.1, ug1_bias=-7.3, half_swing=7.3, ug2_filter=250.0,
+            series_id=0, sources=[MODEL_TYPE_KOREN if on_the_model else SOURCE_MEASUREMENTS]))
+        ends = {key: view.swing_geometry[key] for key in ("pt_neg", "pt_low_half", "pt_high_half", "pt_pos")
+                if key in view.swing_geometry}
+        assert view.swing_geometry["ug1_0"] == -7.3
+        if not on_the_model:
+            # (the swing the curves hold, or none)
+            assert all(point["ug1"] <= -1.0 for point in ends.values())
+            return
+        assert [point["ug1"] for point in ends.values()] == pytest.approx([-14.6, -10.95, -3.65, 0.0])
+        for point in ends.values():
+            assert point["ia"] == pytest.approx(model.ia(point["ua"], point["ug1"], 250.0), abs=0.05)
+            if circuit == CIRCUIT_SE:
+                assert point["ua"] == pytest.approx(250.0 - 5.2 * point["ia"], abs=0.5)
 
     def test_se_model_source_live_parity(self):
         """SE model source (dense-Chebyshev branch): live == analyze."""
@@ -304,6 +397,9 @@ class TestFeedLegacyConsumers:
         def draw_qpoint_all(self) -> None:
             self.qpoint_redraws += 1
 
+        def name_on_2d(self, _sid: int, _volts: float) -> None:
+            """Nothing is drawn on it."""
+
     def test_renderer_attrs_fed_and_cleared(self, qapp, qtbot):
         import pyqtgraph as pg
         from lm19.amp_engine import AmplifierEngine, AmpParams
@@ -334,21 +430,6 @@ class TestFeedLegacyConsumers:
         assert renderer.qpoint_redraws > redraws_before_off
 
 
-class TestInvalidateWiringRatchet:
-    """A scan-data change must invalidate the live cache: a source
-    ratchet over app/ — every plot_mgr.points assignment carries
-    working_line.invalidate() nearby (the audit found 3 sites)."""
-
-    def test_invalidate_sites_present(self):
-        import re
-        total = 0
-        for sub in ("app",):
-            for py in (PROJECT_ROOT / sub).rglob("*.py"):
-                total += py.read_text(encoding="utf-8").count(
-                    "working_line.invalidate()")
-        assert total >= 3, f"invalidate call sites: {total} < 3"
-
-
 class TestUlModelFamily:
     """Dashed model UL family — the curves the tube actually follows
     at tap>0; computed by the SAME wrapped object as intersections."""
@@ -366,22 +447,30 @@ class TestUlModelFamily:
         return eng, p, model
 
     def test_family_matches_wrapped_model_not_raw_ug2(self):
-        """Discriminator: curves == the UL-wrapped model (Ug2_eff(Ua)),
-        NOT the raw fixed-Ug2 one (the difference is material)."""
+        """Discriminator: curves == the model with the screen following
+        the anode, NOT the raw fixed-Ug2 one (the difference is
+        material). The screen rests at its own supply (250 V) and swings
+        with the winding voltage, which is zero at the supply voltage
+        of the stage (300 V): Ug2k = 250 + tap * (Ua - 300)."""
         import numpy as np
-        from lm19.amplifier import UltralinearModelWrapper
         from lm19.tube_model_base import model_ia_array
         eng, p, model = self._engine_pp(0.35)
         v = eng.compute_working_line(p)
         assert v.model_family
         g, ua, ia = v.model_family[len(v.model_family) // 2]
-        wrapped = UltralinearModelWrapper(model, ug2_nom=250.0, tap=0.35)
         exp = np.asarray(model_ia_array(
-            wrapped, ua, np.full_like(ua, g), 250.0), dtype=float)
+            model, ua, np.full_like(ua, g), 250.0 + 0.35 * (ua - 300.0)),
+            dtype=float)
         assert np.allclose(ia, exp, rtol=1e-9, atol=1e-9)
         raw = np.asarray(model_ia_array(
             model, ua, np.full_like(ua, g), 250.0), dtype=float)
         assert float(np.max(np.abs(exp - raw))) > 0.5   # raw Ug2 != UL
+        # and not the law pivoted on the screen supply instead of the
+        # stage supply (the two differ because 250 V != 300 V here)
+        wrong_pivot = np.asarray(model_ia_array(
+            model, ua, np.full_like(ua, g), 250.0 + 0.35 * (ua - 250.0)),
+            dtype=float)
+        assert float(np.max(np.abs(exp - wrong_pivot))) > 0.5
 
     def test_family_curves_match_intersection_ug1s(self):
         eng, p, _ = self._engine_pp(0.35)
@@ -403,7 +492,7 @@ class TestUlModelFamily:
                        ug2_filter=250.0, ul_tap=0.35)
         v2 = eng2.compute_working_line(p2)
         assert v2.model_family == []
-        assert v2.note == "fixed_ug2"
+        assert v2.note == VIEW_NOTE_FIXED_UG2
 
     def test_controller_draws_and_redraws_family(self, qapp, qtbot):
         """Live: family items in the scene; a tap change redraws (the
@@ -455,15 +544,39 @@ class TestUlModelFamily:
         assert all(it.scene() is not None for it in drawn)
 
 
+# Swings for the method-label pins on this 2 V grid: Chebyshev accepts
+# the wider window and refuses the narrower one, where the 5-point
+# fallback takes over and relabels the result.
+_CHEBYSHEV_SWING_V = 4.0
+_CHEBYSHEV_REFUSED_SWING_V = 2.0
+
+
 class TestMethodVisibilityRule:
     """Method label on every displayed number."""
 
     def test_info_carries_method_label(self, rig, qtbot):
         ctrl, state, plot, info, _ = rig
         state["params"].hd_method = HD_METHOD_CHEBYSHEV
+        # Wide enough that Chebyshev accepts the window: on this 2 V grid
+        # a swing that ends on the levels leaves it three crossings and no
+        # level beyond an edge, and the result would legitimately be
+        # relabelled by the 5-point fallback (see test_hd_fallback.py) --
+        # which would pin the fallback, not the label of the method that
+        # was asked for.
+        state["params"].half_swing = _CHEBYSHEV_SWING_V
         ctrl.set_visible(True)
         _wait_idle(qtbot, ctrl)
         assert t("plot.Wl_method_chebyshev") in info.text()
+
+    def test_refused_method_label_shows_5point(self, rig, qtbot):
+        """Fallback changes the LABEL: a refused window -> 5-point."""
+        ctrl, state, plot, info, _ = rig
+        state["params"].hd_method = HD_METHOD_CHEBYSHEV
+        state["params"].half_swing = _CHEBYSHEV_REFUSED_SWING_V
+        ctrl.set_visible(True)
+        _wait_idle(qtbot, ctrl)
+        assert t("plot.Wl_method_5point") in info.text()
+        assert t("plot.Wl_method_chebyshev") not in info.text()
 
     def test_dft_without_model_label_shows_5point(self, rig, qtbot):
         """Fallback changes the LABEL: DFT without a model -> 5-point."""

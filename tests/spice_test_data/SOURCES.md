@@ -3,6 +3,10 @@
 Reference data for verifying Koren Triode and Koren Pentode model fitting
 in LM19 `spice_export.py`.
 
+Of the original files under `raw/` the published repository carries
+`etracer_samples/` alone: the tests of the import read them. The others are at
+the addresses given with each source; `converted/` holds what was made of them.
+
 ---
 
 ## Directory Structure
@@ -78,7 +82,8 @@ tests/spice_test_data/
 │       ├── EL34_triode.csv, EL34_triode.etd
 │       ├── VT52.csv, VT52.etd
 │       └── ... (35 CSV + 35 ETD files, 36 tube types)
-├── converted/              ← unified JSON format for tests (94 files, 27016 points)
+├── LICENSE-GPL-3.0.txt     ← terms of the loadline_plotter set (`*_datasheet.json`)
+├── converted/              ← unified JSON format for tests (104 files)
 │   ├── pentode_6550_tuparam.json     ← 11pts, has expected_params
 │   ├── pentode_6550A_tuparam.json    ← 12pts
 │   ├── pentode_6550C_tuparam.json    ← 6pts
@@ -168,7 +173,7 @@ tests/spice_test_data/
 
 **URL:** https://www.normankoren.com/Audio/Tuparam.zip
 **Article:** https://www.normankoren.com/Audio/Tube_params.html
-**License:** Free for non-commercial use (academic)
+**License:** none stated; the author calls the program with its data free, copyright (C) 2001 Norman Koren
 **Format:** Matlab .m files with Vp, Vg, [Vs], Idata arrays
 **Date:** 2001
 
@@ -222,7 +227,7 @@ tests/spice_test_data/
 ## Source 2: Next-Tube.com — Empirical Measurements
 
 **URL:** https://next-tube.com/data.php (Russian version: /ru/data.php)
-**License:** Free, community contributions (Eugene V. Karpov, Shevchenko)
+**License:** none stated; data of Eugene V. Karpov and Shevchenko, the site publishes what its readers send in
 **Format:** Excel .xls with data blocks + modeling diagrams
 **Date:** 2002–2006
 **Downloaded:** Yes (18 XLS files, all converted)
@@ -345,7 +350,7 @@ python tools\convert_nexttube_to_lm19.py
 ## Source 3: loadline_plotter — Datasheet Curves (GitHub)
 
 **URL:** https://github.com/andmarti1424/loadline_plotter
-**License:** GPLv3
+**License:** GPL-3.0 — the text is in `LICENSE-GPL-3.0.txt`
 **Format:** CSV with (VALVE, GRIDCURVE, X1, Y1, X2, Y2, ...) pairs
 **Date:** 2023+
 
@@ -431,7 +436,7 @@ Examples:
 
 **URL:** https://www.normankoren.com/Audio/Tubemods.zip
 **Article:** https://www.normankoren.com/Audio/Tubemodspice_article.html
-**License:** Shareware (free for personal use)
+**License:** "available free with no obligation as shareware" (its `psreadme.txt`)
 **Format:** PSpice .lib + .slb (symbols), .sch (schematics), .cir (circuits)
 **Downloaded:** Yes (88 KB zip, 74 files extracted)
 
@@ -565,7 +570,7 @@ Old12AU7, GL-807, BW1185J2, BW1608F, BW1609, T6AW8-A(triode+pentode), EL9000
 
 **URL:** https://next-tube.com/zip/
 **Author:** A. Karpov (next-tube.com)
-**License:** Free (educational)
+**License:** none stated
 **Format:** SPICE .lib subcircuits (Koren equations), packaged for different simulators
 **Date:** 2002–2006
 **Downloaded:** Yes (5 ZIP files)
@@ -592,7 +597,7 @@ Old12AU7, GL-807, BW1185J2, BW1608F, BW1609, T6AW8-A(triode+pentode), EL9000
 
 **URL:** https://github.com/mbrennwa/curvetracedata
 **Software:** https://github.com/mbrennwa/pypsucurvetrace
-**License:** GPL-3
+**License:** none stated for the data (the program pypsucurvetrace itself is under GPL-3.0)
 **Format:** `.dat` files (space-separated: Ua_nom, Ia_max, Ua_meas, Ia_meas, limiter, Ug_nom, Ig_max, Ug_meas, Ig_meas, limiter, T)
 **Date:** 2023–2025
 **Downloaded:** Yes (309 .dat files, 22 tube types)
@@ -672,7 +677,8 @@ for dat_file in sorted(data_dir.glob("*.dat")):
 
 ## Source 8: eTracer — Impulse Curve Tracer Data (vt52.com)
 
-**URL:** http://www.vt52.com/etracer-files
+**URL:** http://www.vt52.com/etracer-files, as it was: https://web.archive.org/web/20250516135624/https://vt52.com/etracer-files; the page has moved to https://www.vt52.com/tube_info/software/software.htm
+**License:** (C) VT52.com; "DIYers can share this information freely however, as long as there is no commercial interest involved" (https://www.vt52.com/site/copyright.htm, read in December 2026). The files are kept unmodified, for the tests of the import
 **Hardware:** eTracer (Essues Technologies, Netherlands) — impulse measurement method
 **Format:** CSV v2.0 (6 rows per curve-set: HV1_V, HV1_I, HV2_V, HV2_I, NEGV, SWEEP_SOURCE)
 **Date:** 2018
@@ -704,7 +710,7 @@ for dat_file in sorted(data_dir.glob("*.dat")):
 - Heater voltages cross-checked against companion .etd files and datasheets
 - 5 overlap tubes (D3a, EL34, KT66, 6E5P, 6S19P) skipped — already in curvetracedata
 - Triode-connected files include ug2/ig2 in JSON points
-- Source raw CSV files: `lm19_app/tests/spice_test_data/raw/etracer_samples/`
+- Source raw CSV files: `raw/etracer_samples/`
 
 ---
 
@@ -719,7 +725,7 @@ header remain.
 ### Purpose
 
 Real measurements that **stay coupled with the test suite**. The original
-JSON lives in `lm19_app/measurements/` (user data — never read by tests).
+JSON lives in `measurements/` (user data — never read by tests).
 Test fixtures are stripped copies kept under `converted/`, so the suite is
 hermetic and doesn't depend on user data being present.
 
@@ -748,7 +754,7 @@ pick exact pairs.
 ### Use in Tests
 
 Real-data tests must read from `converted/` only — never glob
-`lm19_app/measurements/`. Helpers and named pair constants live in
+`measurements/`. Helpers and named pair constants live in
 `tests/_real_data.py`:
 
 ```python
@@ -767,7 +773,7 @@ distortion/Pa_avg/headroom physical-bound checks.
 
 ### Adding More Specimens
 
-1. Capture in the LM19 GUI; the file lands in `lm19_app/measurements/<TUBE>/`.
+1. Capture in the LM19 GUI; the file lands in `measurements/<TUBE>/`.
 2. Copy `points` into a new `converted/{topology}_{tube}_{specimen}_real.json`
    following the schema of an existing `*_real.json` (header keys: `_comment`,
    `tube_type`, `topology`, `source`, `aliases`, `specimen`,
@@ -864,8 +870,6 @@ distortion/Pa_avg/headroom physical-bound checks.
 | `triode_DL96_curvetracedata.json` | Triode | DL96 (tri mode) | 325 | 1 | OK |
 | `triode_DL98_curvetracedata.json` | Triode | DL98 (tri mode) | 163 | 1 | OK |
 
-**Validation: 94/94 files valid, 0 errors, 0 warnings.**
-
 ### Totals
 
 | Category | Count | Notes |
@@ -881,7 +885,6 @@ distortion/Pa_avg/headroom physical-bound checks.
 | Next-Tube expected params | 16 | 15 triode + 1 pentode (Karpov fits) |
 | Duncan Leach .INC reference models | 18 | 9 triodes + 3 pentodes + 5 rect + 1 heater |
 | EXCEM VACUUM.LIB reference models | ~20 | Alternative model (TRIO1/PENT1/HEAT1) |
-| **Total converted data points** | **27 016** | 26 881 triode + 135 pentode |
 | **Total specimens (matching)** | **303** | ECC88(61), EL34(28), 300B(16), 801(38), THF51(28)... |
 
 ### Gaps & Mitigations
@@ -902,37 +905,11 @@ distortion/Pa_avg/headroom physical-bound checks.
 
 ## How to Use in Tests
 
-**Test file:** `tests/test_spice_export.py` (94 tests, all data used)
+**Test file:** `tests/test_spice_export.py`
 
 ```bash
-py -m unittest tests.test_spice_export -v   # run SPICE tests only
-py -m unittest discover -s tests -v          # run all 336 tests
+python -m pytest tests/test_spice_export.py -v
 ```
-
-### Test Coverage (by class)
-
-| Test Class | Tests | What It Covers |
-|------------|-------|----------------|
-| `TestKorenTriodeModel` | 6 | Triode equation vs hand-calculated values |
-| `TestKorenPentodeModel` | 6 | Pentode Ia + Ig2 equations, cutoff, knee |
-| `TestTriodeFittingScipy` | 14 | Scipy fit on all 14 triode datasets (RMS < 8-10%) |
-| `TestTriodeFittingNumpy` | 4 | Numpy fallback fit (RMS < 12-15%) |
-| `TestPentodeFittingScipy` | 9 | Scipy fit on all 7 pentode datasets + param check |
-| `TestPentodeFittingNumpy` | 3 | Numpy fallback for pentodes |
-| `TestTriodeSubcircuit` | 9 | .SUBCKT format, equations, SPICE syntax |
-| `TestPentodeSubcircuit` | 8 | 4-pin header, ATAN, G2 source, Koren lib match |
-| `TestTriodeSubcircuitWithRef` | 6 | Caps, RGI, VCT, grid stopper in output |
-| `TestPentodeSubcircuitWithRef` | 5 | Pentode caps, Ig2 RMS comment |
-| `TestSubcircuitWithoutRef` | 2 | No caps/diode when ref=None |
-| `TestFullPipelineTriode` | 2 | End-to-end: ECC83/ECC82 → .sub file |
-| `TestFullPipelinePentode` | 5 | End-to-end: 6550/6550A/6L6GB/6L6GC/KT88 |
-| `TestPipelineTopologyDetection` | 2 | Auto-detect, triode_connected → triode |
-| `TestPipelineUnknownTube` | 2 | Unknown tube defaults + explicit pentode |
-| `TestPipelineEdgeCases` | 3 | Too few points, zero Ia, missing ug2 |
-| `TestFitterWithRefKoren` | 2 | Explicit ref_koren seed, kg2=None fallback |
-| `TestPentodeFitterWithIg2Data` | 1 | Combined Ia+Ig2 residual fitting |
-| `TestSubcircuitEdgeCases` | 4 | rgi=0 fallback, no caps, no source, no ig2_rms |
-| `TestPublishedParamsComparison` | 2 | mu vs Koren tube.lib published values |
 
 ### Loading Data in Custom Tests
 

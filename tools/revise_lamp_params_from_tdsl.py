@@ -1,7 +1,16 @@
+"""Take the nominal points of config/lamps.json from TDSL.
+
+The cards and their limits are made from the data sheets (the entries of
+lamp_limits.json name them). TDSL differs from the sheets in many places,
+so the run is refused without --force-overwrite.
+"""
+
+import argparse
 import json
 import re
 import sys
 from pathlib import Path
+from typing import Optional, Sequence
 from urllib.parse import quote
 from urllib.request import urlopen
 
@@ -10,7 +19,9 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from lm19.io_utils import write_json
-from lm19.tube_params import lookup_tube
+from lm19.tube_params import lookup_tube, names_of_set, reference_borrowed_from
+from lm19.constants import TOPOLOGY_PENTODE, TOPOLOGY_TRIODE
+from tools._curated import add_force_flag, refuse
 
 LAMPS_PATH = ROOT / "config" / "lamps.json"
 LIMITS_PATH = ROOT / "config" / "lamp_limits.json"
@@ -59,7 +70,7 @@ def _to_float(text: str):
     t = text.replace(",", ".").strip()
     if not t:
         return None
-    # ML-074: parse ranges via the regex GROUPS — the old split("-", 1)
+    # Parse ranges via the regex GROUPS — the old split("-", 1)
     # cut at the SIGN of a negative first number ("-2--4" → float("")).
     m = re.fullmatch(r"(-?\d+(?:\.\d+)?)\s*-\s*(-?\d+(?:\.\d+)?)", t)
     if m:
@@ -73,9 +84,10 @@ def _iter_candidate_queries(tube_type: str):
     first = QUERY_MAP.get(tube_type, tube_type)
     candidates = [first, tube_type]
     ref = lookup_tube(tube_type)
-    if ref:
-        candidates.append(ref.name)
-        candidates.extend(ref.aliases)
+    # a tube whose model stands in for this one is another tube: its page
+    # would give this card the values of that one
+    if ref and reference_borrowed_from(tube_type) is None:
+        candidates.extend(names_of_set(ref.name))
     seen = set()
     for c in candidates:
         if c and c not in seen:
@@ -121,11 +133,11 @@ def _pick_nominal_row(rows, topology: str, current: dict):
         s += abs(va - current_ua)
         s += abs(ia - current_ia) * 2.0
         s += abs(vg1 - current_ug1) * 4.0
-        if topology == "pentode":
+        if topology == TOPOLOGY_PENTODE:
             s += abs(vg2 - current_ug2)
         return s
 
-    if topology == "triode":
+    if topology == TOPOLOGY_TRIODE:
         tri = []
         for r in rows:
             cls = r.get("Class", "")
@@ -137,7 +149,7 @@ def _pick_nominal_row(rows, topology: str, current: dict):
         pent = []
         for r in rows:
             cls = r.get("Class", "")
-            if "A S/E" in cls and "triode" not in cls.lower():
+            if "A S/E" in cls and TOPOLOGY_TRIODE not in cls.lower():
                 pent.append(r)
         if pent:
             return min(pent, key=score)
@@ -150,8 +162,8 @@ def _extract_nominal(row, topology: str):
     ia = _to_float(row.get("IamA", ""))
     s = _to_float(row.get("SmA/V", ""))
     ra_ohm = _to_float(row.get("RaΩ", ""))
-    ug2 = _to_float(row.get("Vg2V", "")) if topology == "pentode" else 0.0
-    ig2 = _to_float(row.get("Ig2mA", "")) if topology == "pentode" else 0.0
+    ug2 = _to_float(row.get("Vg2V", "")) if topology == TOPOLOGY_PENTODE else 0.0
+    ig2 = _to_float(row.get("Ig2mA", "")) if topology == TOPOLOGY_PENTODE else 0.0
     if ua is None or ug1 is None or ia is None:
         return None
     r = (ra_ohm / 1000.0) if ra_ohm is not None else None
@@ -160,7 +172,7 @@ def _extract_nominal(row, topology: str):
         "ua": round(ua, 1),
         "ug1": round(ug1, 2),
         "ia": round(ia, 2),
-        # ML-075: keep None — the merge loop skips None values, so a TDSL
+        # Keep None — the merge loop skips None values, so a TDSL
         # row without Vg2/Ig2 must NOT zero the existing pentode nominal
         # ("or 0.0" bypassed the `if v is not None` filter). The triode
         # branch assigns the literal 0.0 (correct) and is preserved.
@@ -172,7 +184,17 @@ def _extract_nominal(row, topology: str):
     }
 
 
-def main():
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Take the nominal points of config/lamps.json from TDSL.")
+    add_force_flag(parser, "nominal points read from the data sheets are "
+                           "replaced by those of TDSL")
+    args = parser.parse_args(argv)
+    if LAMPS_PATH.exists() and not args.force_overwrite:
+        return refuse([LAMPS_PATH, LIMITS_PATH],
+                      "The cards carry the points of the data sheets; TDSL "
+                      "differs from them in many places.")
+
     lamps_data = json.loads(LAMPS_PATH.read_text(encoding="utf-8"))
     limits_data = json.loads(LIMITS_PATH.read_text(encoding="utf-8"))
     limits = limits_data.get("limits", {})
@@ -261,7 +283,8 @@ def main():
     print(f"Revised nominals: {revised}")
     print(f"Unresolved nominals: {len(unresolved_nom)}")
     print(f"Report: {REPORT_PATH}")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

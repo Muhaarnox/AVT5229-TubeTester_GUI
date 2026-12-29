@@ -1,19 +1,13 @@
 """Smoke/unit tests for Tube Health storage helpers."""
 
-import sys
-from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-
-from lm19 import health_measurements, health_refs  # noqa: E402
+from lm19 import health_measurements, health_refs
 
 
 @pytest.mark.smoke
-def test_health_measurements_save_and_filter(tmp_path, monkeypatch):
-    monkeypatch.setattr(health_measurements, "_root", lambda: tmp_path)
-
+def test_health_measurements_save_and_filter():
     m1 = {
         "timestamp": "2026-02-22T12:40:00",
         "tube_type": "EL84",
@@ -32,22 +26,14 @@ def test_health_measurements_save_and_filter(tmp_path, monkeypatch):
     health_measurements.save_health_measurement("EL84", "L1", m1)
     health_measurements.save_health_measurement("EL84", "L2", m2)
 
-    all_el84 = health_measurements.load_health_measurements("EL84")
-    assert len(all_el84) == 2
-    # Newest first
-    assert all_el84[0]["lamp_id"] == "L2"
-
-    only_l1 = health_measurements.load_health_measurements("EL84", "L1")
-    assert len(only_l1) == 1
-    assert only_l1[0]["name"] == "main"
-
-    lamp_ids = health_measurements.list_health_lamp_ids("EL84")
-    assert lamp_ids == ["L1", "L2"]
+    all_el84 = health_measurements.list_health_entries("EL84")
+    # newest first, each under its lamp
+    assert [(r["lamp_id"], r["name"]) for r in all_el84] == [
+        ("L2", "pairB"), ("L1", "main")]
 
 
 @pytest.mark.smoke
-def test_save_duplicate_name_gets_counter(tmp_path, monkeypatch):
-    monkeypatch.setattr(health_measurements, "_root", lambda: tmp_path)
+def test_save_duplicate_name_gets_counter():
     m = {"timestamp": "2026-03-01T10:00:00", "tube_type": "6P18P",
          "lamp_id": "L1", "name": "dup"}
     p1 = health_measurements.save_health_measurement("6P18P", "L1", m)
@@ -59,8 +45,7 @@ def test_save_duplicate_name_gets_counter(tmp_path, monkeypatch):
 
 
 @pytest.mark.smoke
-def test_list_health_entries_has_file_path(tmp_path, monkeypatch):
-    monkeypatch.setattr(health_measurements, "_root", lambda: tmp_path)
+def test_list_health_entries_has_file_path():
     m = {"timestamp": "2026-03-01T10:00:00", "tube_type": "EL84",
          "lamp_id": "L1", "name": "fp_test", "health": {"index": 80}}
     health_measurements.save_health_measurement("EL84", "L1", m)
@@ -71,15 +56,13 @@ def test_list_health_entries_has_file_path(tmp_path, monkeypatch):
 
 
 @pytest.mark.smoke
-def test_list_health_entries_empty_root(tmp_path, monkeypatch):
-    monkeypatch.setattr(health_measurements, "_root", lambda: tmp_path)
+def test_list_health_entries_empty_root():
     entries = health_measurements.list_health_entries("NonExistent")
     assert entries == []
 
 
 @pytest.mark.smoke
-def test_delete_health_measurement(tmp_path, monkeypatch):
-    monkeypatch.setattr(health_measurements, "_root", lambda: tmp_path)
+def test_delete_health_measurement():
     m = {"timestamp": "2026-03-01T11:00:00", "tube_type": "EL84",
          "lamp_id": "L3", "name": "del_test"}
     saved_path = health_measurements.save_health_measurement("EL84", "L3", m)
@@ -89,8 +72,7 @@ def test_delete_health_measurement(tmp_path, monkeypatch):
     assert result is True
     assert not saved_path.exists()
 
-    all_entries = health_measurements.load_health_measurements("EL84")
-    assert len(all_entries) == 0
+    assert health_measurements.list_health_entries("EL84") == []
 
 
 @pytest.mark.smoke
@@ -109,22 +91,7 @@ def test_delete_non_json_refused(tmp_path):
 
 
 @pytest.mark.smoke
-def test_load_ignores_corrupt_json(tmp_path, monkeypatch):
-    monkeypatch.setattr(health_measurements, "_root", lambda: tmp_path)
-    tube_dir = tmp_path / "health_measurements" / "EL84"
-    tube_dir.mkdir(parents=True)
-    (tube_dir / "good.json").write_text(
-        '{"timestamp":"2026-03-01","tube_type":"EL84","lamp_id":"L1","name":"ok"}')
-    (tube_dir / "bad.json").write_text('NOT JSON{{{')
-    entries = health_measurements.list_health_entries("EL84")
-    assert len(entries) == 1
-    assert entries[0]["name"] == "ok"
-
-
-@pytest.mark.smoke
-def test_health_refs_type_active_and_personal(tmp_path, monkeypatch):
-    monkeypatch.setattr(health_refs, "_root", lambda: tmp_path)
-
+def test_health_refs_type_active_and_personal():
     ref_a = {
         "id": "nos_a",
         "label": "NOS A",

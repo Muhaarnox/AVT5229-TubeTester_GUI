@@ -35,6 +35,15 @@ this folder — never a path into the consuming project.
 - added_on: 2026-02-26
 - note: Fallback datasheets when TDSL entries are unavailable.
 
+### Names one tube is sold under: Radiomuseum, Wikipedia, Cyclowiki
+- url: <https://radiomuseum.org/tubes/tube_6j32p.html>, <https://radiomuseum.org/tubes/tube_6sc7gt.html>, <https://radiomuseum.org/tubes/tube_6080.html>, <https://en.wikipedia.org/wiki/EL34>, <https://cyclowiki.org/wiki/Двойные_электровакуумные_триоды_производства_СССР>, <https://hobbielektronika.hu/forum/getfile.php?id=194617>
+- type: data
+- local_copy: n/a
+- status: not_downloaded
+- added_on: 2026-12-13
+- role: equivalent names of a type, Soviet and military ones above all
+- note: Read as search extracts, the pages were not saved. Radiomuseum: 6Zh32P (6Ж32П) = EF86; 6SC7GT = 6N10S (6Н10С) = CV1970; 6080 = ECC230 = CV2984, of the 6AS7G kind. Wikipedia: the Soviet analogue of the EL34 / 6CA7 is the 6P27S (6П27С). Cyclowiki, a list of Soviet double triodes: 6N23P (6Н23П) - ECC88. The list of the Hungarian forum: 6N23P - E88CC, 6922, ECC88, 6DJ8; 6F3P (6Ф3П) - ECL82, 6BM8; 6N15P (6Н15П) - ECC31, ECC91, 6J6. None is a maker's document, and they disagree on 6P33P (6П33П) and 6P43P (6П43П): either is given as the EL86, the second also as the EL84.
+
 ### JJ Electronic datasheet (ECC99 fallback)
 - url: <https://www.jj-electronic.com/images/stories/product/preamplifying_tubes/pdf/ecc99.pdf>
 - type: documentation
@@ -153,7 +162,51 @@ this folder — never a path into the consuming project.
     Primary reference for amplifier theory. Ch. 7: 5-point selected-ordinate method for
     harmonic distortion (B1/B2/B3 derivation). Ch. 5: small-signal gain, Zout.
     Ch. 12: feedback & cathode follower. Ch. 13: push-pull cancellation.
+    Ch. 7 Sect. 1(ii)E (added 2026-12-24): voltage feedback divides the plate resistance
+    by 1 + mu*beta, the gain by 1 + A*beta (6V6-GT of mu 218 and gain 17: a halved gain
+    is a plate resistance 13.8 times lower). Ch. 20 Sect. 2(x): a loudspeaker is damped
+    by the effective plate resistance of the output valve, referred to the secondary.
     Full derivation reproduced in AMPLIFIER_THEORY_APPENDIX.md.
+    Valve life (added 2026-11-17): Ch. 1 Sect. 1 - oxide-cathode life is governed by the
+    excess of emission over the peak current required; emission usually rises early in
+    life, peaks, then falls, and the user notices nothing until peaks can no longer be
+    supplied without distortion (~50,000 h for a large cathode at low current, <1000 h for
+    tiny battery valves). Ch. 3 Sect. 2(iii)D - no schedule of instantaneous tests can
+    predict the performance a valve will give in operation; control life tests run
+    500-1000 h on ~5 valves/type/week, accepted if the average life is >= 80 % of the test
+    duration. Ch. 3 Sect. 2(iv)b - R.M.A. ET-107 life-test end points (typical US
+    practice), at rated heater voltage: 65 % of rated transconductance for r-f/i-f
+    amplifiers, 50 % of rated conversion transconductance (and 65 % of oscillator grid
+    current) for converters, 50 % of rated transconductance for general-purpose triodes,
+    50 % of rated power output for output types, 40 % of minimum rated current for diodes,
+    80 % of rated current or voltage for rectifiers, 70 % of normal a.c. output for
+    resistance-coupled amplifier types. Ch. 3 Sect. 1(iii)e - dynamic tests at reduced
+    heater voltage (6.3 V types at 5.5 V) control activation in manufacture, but
+    specifications normally set no requirement at reduced heater voltage during life.
+    Ch. 3 Sect. 5 - the point in life at which a valve should be replaced depends on the
+    application and on the performance the user expects.
+    Screen feed (added 2026-11-21): Ch. 12 Sect. 3 (pp. 496-506), resistance-coupled
+    pentodes - "a series resistor from the plate supply voltage is generally preferred";
+    a voltage divider from the supply is the alternative (valves with wide screen-current
+    tolerances); an unbypassed screen resistor gives degeneration. Partial triode
+    ("ultra-linear") operation is described only for output stages, with the screen on a
+    tap of the output transformer primary (Ch. 13 Sect. 3(xii), p. 570; Sect. 5(x),
+    p. 587). The resistance-coupled chapter has no screen tap on the plate load.
+
+### Valve Wizard — The Small-Signal Pentode (Merlin Blencowe)
+- url: <https://www.valvewizard.co.uk/pentode.html>
+- type: theory
+- local_copy: `theory/blencowe_valvewizard_pentode.html` (text only, figures not stored)
+- status: downloaded
+- added_on: 2026-11-21
+- note: |
+    Tutorial on the resistance-coupled small-signal pentode stage (EF86 example).
+    Screen feed: "The usual way to set the screen voltage is with a screen dropping
+    resistor from the HT supply", sized from the screen current (about one fifth of the
+    anode current for the EF86; 150 V / 0.38 mA = 395k in the worked example); the screen
+    bypass capacitor holds the screen voltage steady and goes to the cathode, not to
+    ground; it affects gain more than the cathode bypass capacitor does. No arrangement
+    with the screen tapped on the anode load is described.
 
 ### ResearchGate — Methods for Computing Harmonic Distortion (paper)
 - url: <https://www.researchgate.net/publication/242307545_METHODS_FOR_COMPUTING_HARMONIC_DISTORTION_IN_LOW_FREQUENCY_POWER_AMPLIFIER>
@@ -163,7 +216,7 @@ this folder — never a path into the consuming project.
 - added_on: 2026-03-05
 - note: |
     Academic paper summarizing selected-ordinate methods (3-, 5-, 7-, 11-point).
-    Confirms B1/B2/B3 formulas from RDH. Used as cross-reference during formula audit.
+    Confirms B1/B2/B3 formulas from RDH.
 
 ### Terman — Electronic and Radio Engineering, 4th ed. (1955)
 - url: n/a (book: Terman F.E., McGraw-Hill, 1955)
@@ -189,6 +242,11 @@ this folder — never a path into the consuming project.
     Gain = μ·Ra/(ra+Ra), Zout = ra‖Ra. Foundation for all SE stage parameter formulas.
     766-page scan archived here (Digital Library of India copy); the details page of
     the series collection itself offers no direct download.
+    Sec. 11.6 (pp. 421-423): what a change of the heater voltage does, told as a shift of
+    the grid bias. Table 11.1, 20 % of the heater voltage: 210 mV for a 6SN7 at 2 mA, 425 at
+    10.9 mA; 6AC7 210 and 290 mV; 6AG7 220 mV at 10 mA and 325 +- 50 mV at 40 mA. "For higher
+    currents ... much more variation from tube to tube". Fig. 11.8: the lag of a 6SL7 after an
+    abrupt change of the heater voltage is over in 10-25 s.
 
 ### Blencowe — Designing Tube Preamps for Guitar and Bass, 2nd ed. (2012)
 - url: n/a (book: Merlin Blencowe, 2012)
@@ -247,6 +305,23 @@ this folder — never a path into the consuming project.
     measurement techniques, linearization, amplifier topologies); figures are
     referenced, not embedded, so diagrams need the live site.
 
+### SMPTE RP 120-2005 — Measurement of Intermodulation Distortion in Analog Audio Systems
+- url: <https://pub.smpte.org/doc/rp120/20050406-pub/rp0120-2005_stable2015.pdf>
+- type: documentation
+- local_copy: `theory/smpte_rp120_2005_intermodulation.pdf`
+- status: downloaded
+- added_on: 2026-12-26
+- role: what the two-tone intermodulation figure is
+- note: Two tones, 60 Hz and 7000 Hz (+/-3 %), the high one 12 dB +/-1 dB below the low one; the peak amplitude of the complex wave is to be told with the result. Section 3: the analyzer "shall be calibrated to provide an indication of percentage modulation of the high-frequency component after removal of the low-frequency component" - so the figure is the depth of the modulation, both side tones of an order over the high tone, and not their mean.
+
+### Audio Precision — More about IMD (Bruce Hofer, 2013)
+- url: <https://www.ap.com/news/more-about-imd>
+- type: documentation
+- local_copy: `theory/audio_precision_hofer_more_about_imd.pdf`
+- status: downloaded
+- added_on: 2026-12-26
+- note: How an analyzer reads the SMPTE figure (the low tone removed, the rest demodulated) and the MOD one, which measures the products of the second and third order one by one and adds them arithmetically: the same figure when the distortion is amplitude modulation alone.
+
 ### TubeCad — Cathode Follower Output Stage & Simple Tube Math
 - url: <https://tubecad.com/2005/June/blog0049.htm>
 - type: theory
@@ -255,7 +330,6 @@ this folder — never a path into the consuming project.
 - added_on: 2026-03-05
 - note: |
     CF gain = mu*Rk/(ra+(mu+1)*Rk), Zout ≈ ra/(mu+1) ≈ 1/gm.
-    Verified against amplifier.py CF formulas — both correct.
 
 ### VTADiy — Push-Pull Loadline in Class AB
 - url: <https://www.vtadiy.com/book/chapter-4-integrated-push-pull-vacuum-tube-amplifier/4-1-output-stage-or-power-stage/4-1-6-push-pull-loadline-in-class-ab/>
@@ -265,7 +339,7 @@ this folder — never a path into the consuming project.
 - added_on: 2026-03-05
 - note: |
     Class A: each tube sees Ra_aa/2. Class AB/B: each tube sees Ra_aa/4.
-    PP output power: P = V_aa_pk² / (2*Ra_aa). Used to verify PP formulas in amplifier.py.
+    PP output power: P = V_aa_pk² / (2*Ra_aa).
 
 ### VTADiy — Output Stage (Power Stage) of a Vacuum Tube Amplifier §4.1
 - url: <https://www.vtadiy.com/book/chapter-4-integrated-push-pull-vacuum-tube-amplifier/4-1-output-stage-or-power-stage/>
@@ -274,12 +348,11 @@ this folder — never a path into the consuming project.
 - status: downloaded
 - added_on: 2026-08-02
 - note: |
-    Chapter-level page of the already-indexed §4.1.6 «Push-Pull Loadline in Class AB»;
-    saved 2026-07-01 during the push-pull working-line work. Covers the output stage
+    Chapter-level page of the already-indexed §4.1.6 «Push-Pull Loadline in Class AB».
+    Covers the output stage
     as a whole: reflected primary impedance, class A vs class AB operation, and why
-    each tube sees Ra_aa/2 while both conduct and Ra_aa/4 once the partner cuts off —
-    the impedance kink reproduced by `pp_joint_trajectory` / `pp_working_line_ia`.
-    Index entry added retroactively 2026-08-02 (file had been downloaded unregistered).
+    each tube sees Ra_aa/2 while both conduct and Ra_aa/4 once the partner cuts off
+    (the kink of the impedance).
 
 ### Vacuum-tube.eu — Push-Pull Transformer Impedance
 - url: <https://www.vacuum-tube.eu/www.voltsecond/Push-Pull_Z/Push-Pull_Pri_Z.html>
@@ -314,13 +387,13 @@ this folder — never a path into the consuming project.
 - status: downloaded
 - added_on: 2026-08-02
 - note: |
-    Definition used for the optimizer's class-A constraint: class A = plate current in
+    The definition of class A by the current: class A = plate current in
     every output device flows for the full 360 deg of the cycle at full unclipped output.
     Key claims: PP class A gives exactly 2x the power of SE
     class A under the same plate voltage / bias / effective load; the bias METHOD
     (fixed vs cathode) does not determine the class; dissipation is maximal at idle in
-    class A and does not rise with signal (unlike AB/B). Basis for `P_A = Iq^2*Ra_aa/8`.
-    Index entry added retroactively 2026-08-02 (downloaded 2026-04-26, unregistered).
+    class A and does not rise with signal (unlike AB/B). Basis for `P_A = Iq^2*Ra_aa/2`
+    (Iq - quiescent current of ONE tube; with the current of the pair the divisor is 8).
 
 ### Rod Elliott (ESP) — Class-A Amplifiers Explained
 - url: <https://sound-au.com/class-a.htm>
@@ -334,7 +407,6 @@ this folder — never a path into the consuming project.
     stays below the idle current, so the class-A power ceiling is fixed by Iq and the
     load, and an amplifier leaves class A long before clipping. Efficiency ceiling
     (25% SE / 50% PP theoretical) and heat-at-idle consequences documented there too.
-    Index entry added retroactively 2026-08-02 (downloaded 2026-04-26, unregistered).
 
 ### Stanford CCRMA — Real-Time Wave Digital Simulation of Cascaded Vacuum Tube Amplifiers
 - url: <https://ccrma.stanford.edu/~jingjiez/publications/Real-Time%20Wave%20Digital%20Simulation%20of%20Cascaded%20Vacuum%20Tube%20Amplifiers%20using%20Modified%20Blockwise%20Method.pdf>
@@ -364,6 +436,256 @@ this folder — never a path into the consuming project.
     Key finding: IM distortion minimum at narrow band of screen/plate impedance ratio.
     Patent #2710312 (1955). Foundation for Dynaco Mark II and most UL amplifiers.
 
+### Williamson & Walker — Amplifiers and Superlatives (Wireless World, 1952)
+- url: <https://www.worldradiohistory.com/UK/Wireless-World/50s/Wireless-World-1952-09.pdf>
+- type: theory
+- local_copy: `theory/williamson_walker_1952_amplifiers_and_superlatives.pdf` (pp. 357-361 extracted from the full issue)
+- status: downloaded
+- added_on: 2026-11-21
+- note: |
+    D. T. N. Williamson and P. J. Walker, "Amplifiers and Superlatives: An Examination
+    of American Claims for Improving Linearity and Efficiency", Wireless World,
+    September 1952, pp. 357-361. Primary source for the distributed-load output stage
+    and for its cathode-coupled ("Acoustical Q.U.A.D.") variant.
+    Distributed load (Fig. 1): the screen is tapped on the primary, x = common winding /
+    total winding; x = 0 is a tetrode, x = 1 a triode. Fig. 2 (single valve) and Fig. 3
+    (push-pull) plot output power, relative gain, output resistance and distortion
+    against x. In push-pull, with up to 30 % of the winding common the distortion falls
+    faster than the gain; the advantage is small and is lost with imperfect balance.
+    Q.U.A.D. circuit (Fig. 4): the common portion of the winding is moved into the
+    cathode. For the anode and screen circuits this is identical to Fig. 1; the only
+    difference is that the voltage across the common winding is also applied in the
+    grid circuit as negative feedback. The screen goes to a decoupled supply point, so
+    screen and anode voltages may differ. First introduced in 1945 (footnote 4).
+    Appendix (mu = Ea/Eg = gm*Ra, m = Es/Eg, hence Ea/Es = mu/m; screen current in the
+    load neglected as "normally less than 10 per cent"):
+      distributed load   gain A = [mu*RL/(Ra+RL)] / [1 + x*(mu/m)*RL/(Ra+RL)]
+                         Rout   = mu / (gm*(1 + x*mu/m))
+      Q.U.A.D. case      gain   = A / (1 + x*A)
+                         Rout   = Rout(distributed) / (1 + x*mu'),  mu' = mu/(1 + x*mu/m)
+    Figures quoted for the Q.U.A.D. output stage (two KT66): 12 W from a 320 V supply
+    with 72 V peak grid-to-grid drive, THD of the stage alone not above 0.7 %, output
+    resistance about half the load resistance, 8 dB less overall feedback needed than
+    with triodes for the same distortion. The value of x used is not stated.
+    Table I, triode-connected / tetrode / distributed load / Q.U.A.D.: efficiency
+    27 / 38 / 36 / 36 %, relative power 1 / 1.4 / 1.35 / 1.35, relative distortion just
+    below grid current 1 / 2 / 1.5 / 0.5, load-to-output resistance ratio
+    2-4 / 0.05-0.1 / 0.5-1 / 2.
+    Also states that the 1947 Wireless World amplifier has a triode output stage, and
+    names imperfect coupling between the windings (leakage reactance, self-capacitance)
+    as the practical limit: response peaks, ringing, oscillation at high frequencies.
+
+### McIntosh & Gow — Description and Analysis of a New 50-Watt Amplifier Circuit (Audio Engineering, 1949)
+- url: <https://www.cieri.net/Documenti/Schemi/McIntosh%20-%20Description%20and%20analysis%20of%20a%20new%2050%20watt%20tube%20amplifier%20circuit.pdf>
+- type: theory
+- local_copy: `theory/mcintosh_gow_1949_new_50w_amplifier_circuit.pdf`
+- status: downloaded
+- added_on: 2026-11-21
+- note: |
+    F. H. McIntosh and G. J. Gow, Audio Engineering, December 1949 (scan of the article,
+    six pages plus an advertisement page; the whole issue is at worldradiohistory.com,
+    Audio-1949-Dec.pdf). Primary source for the unity-coupled output stage (McIntosh
+    50W-1, two 6L6-G).
+    Problem: in class AB / B the leakage reactance between the two primary halves puts
+    a notch in the output wave where conduction passes from one tube to the other; for
+    6L6 the ratio of primary inductance to leakage reactance has to be 80,000 to 1 or
+    better for 1 % distortion at 20 kc/s with full output down to 20 c/s. Solution: the
+    two primaries are wound together bifilar, and each tube has half of its load in
+    the plate circuit and half in the cathode circuit.
+    Screen: fed so that it sits at plate d.c. potential while staying at the a.c.
+    potential of its own cathode - screen-to-cathode voltage is constant and pentode
+    efficiency is kept.
+    Stated consequences: impedance between the tubes 1000 ohms instead of 4000 (250
+    instead of 1000 ohms from either side to ground) - a 4-to-1 reduction that also
+    cuts the effect of stray capacitance; "almost the entire gain in this final stage
+    is lost by virtue of the feedback resulting from this method of loading".
+
+### Menno van der Veen — Special Coupling Techniques Between the Valves and the Transformer (book chapter 3)
+- url: <https://mennovanderveen.nl/images/producten/VDV-2100-CFB-PPS_/2018-11-09_VDV-2100-CFB__CFBH-applications.pdf>
+- type: theory
+- local_copy: `theory/vanderveen_special_coupling_techniques_ch3.pdf`
+- status: downloaded
+- added_on: 2026-11-21
+- note: |
+    Book chapter (pp. 87-136) that the author distributes as the application document
+    for his VDV-2100-CFB/H toroidal output transformer; the file does not name the
+    book. General model of a push-pull stage whose transformer carries a screen-grid
+    winding and a cathode winding, verified against measurements.
+    Definitions: x = Nsch/Np (screen winding), Gamma = Nk/Np (cathode winding), both
+    relative to the ANODE primary; dVa = change of the anode voltage against ground.
+      Vk   = -Gamma*dVa
+      Vg1k = Vg1 + Gamma*dVa
+      Vg2k = Vg20 + (x + Gamma)*dVa
+      Vak  = Va + Gamma*dVa
+      Ieff = Ia + x*Ig2 + Gamma*Ik     (eq. 3.1.9, Ik = Ia + Ig2: the current that
+                                        drives the anode half-winding)
+      ri   = (d Ieff / d Va)^-1 per valve; ri-eff = the two in parallel; the pair
+             drives Zaa/4.
+    Convention: Gamma is cathode turns over ANODE turns; as a fraction of the total
+    (anode + cathode) winding the same tap is Gamma/(1 + Gamma).
+    Points of the (x, Gamma) plane: pentode (0, 0); ultralinear (0.33, 0); triode
+    (1, 0); CFB with screens on a constant supply (0, 0.1) - "in reality ... still a
+    case of screen grid negative feedback", the circuit used by Audio Research;
+    "Super Pentode" (-0.33, 0.1), screen positive feedback sized so that Ieff follows
+    Ia; CFB + UL (0.33, 0.1); CFB + triode (1, 0.1); unity coupled (-1, 1), screens
+    cross-connected to the opposite anodes so that screen-to-cathode voltage stays
+    constant.
+    Model against measurement, 2 x EL34, Va0 = 450 V, 45 mA per valve, Zaa = 3296 ohm,
+    S = 4.53 mA/V (tables 3.2.1 / 3.2.2; calculated / measured, power error 7 %):
+      circuit (x, Gamma)            Pmax, W     ri-eff, ohm
+      pentode (0, 0)                74 / 74     15700 (measured, model input)
+      ultralinear (0.33, 0)         55 / 55     2541 / 2390
+      triode (1, 0)                 27 / 27     844 / 840
+      (-1, 0.1)                     no values: valve currents rise drastically, test aborted
+      Super Pentode (-0.33, 0.1)    78 / 80     1239 / 1230
+      CFB (0, 0.1)                  72 / 63     842 / 830
+      CFB + UL (0.33, 0.1)          53 / 49     622 / 610
+      CFB + triode (1, 0.1)         26 / 27     387 / 400
+    With cathode feedback the grid-to-ground drive range is found from the cathode
+    swing added to the grid-to-cathode range (0 to -72.4 V here). Unity-coupled example
+    (2 x EL34, 450 V, 5 mA idle): the control grid has to swing from +192.9 V to -278 V;
+    the drive requirement is named as the one drawback of the circuit.
+
+### Menno van der Veen — Universal System and Output Transformer for Valve Amplifiers (AES 118th Convention, 2005)
+- url: <https://www.mennovanderveen.nl/images/onderzoek-ontwikkeling/publicaties/download_3.pdf>
+- type: theory
+- local_copy: `theory/vanderveen_aes6347_universal_system_2005.pdf`
+- status: downloaded
+- added_on: 2026-11-21
+- note: |
+    AES Convention Paper 6347, author's manuscript. Places valve output stages in one
+    system by where local feedback is applied - at the screen grid (fixed supply,
+    ultralinear tap, triode) and at the control grid through a cathode winding - for
+    single-ended, push-pull and paralleled push-pull stages. Twenty circuits built
+    around one universal toroidal transformer and EL34 valves; Table 4 gives measured
+    power, bandwidth, output impedance and gain for each (column alignment is lost in
+    the text layer - read the numbers from the page image). Names: push-pull pentode
+    with positive screen feedback plus cathode feedback = "Super Pentode", push-pull
+    ultralinear plus cathode feedback = "Super Triode". No formulas; the mathematical
+    model is in the author's book chapter on special coupling techniques.
+
+### Keith Snook — QUAD II Valve Power Amplifier (schematic 11175, output transformer data)
+- url: <https://keith-snook.info/quad-ii-valve-power-amplifier.html>
+- type: documentation
+- local_copy: `theory/snook_quad_ii_valve_power_amplifier.html` (text only, figures not stored)
+  (schematic: `theory/quad_ii_schematic_11175_snook.pdf` from <https://keith-snook.info/schematic/QUAD-II-Schematic.pdf>)
+- status: downloaded
+- added_on: 2026-11-21
+- note: |
+    Restorer's page on the Acoustical QUAD II (2 x KT66 push-pull, 15 W) and his redraw
+    of factory drawing 11175 issue 1. Evidence for how the QUAD II output stage is
+    actually wired - a secondary source (dissection and measurement, not factory
+    winding data).
+    Schematic: both KT66 screens go to the 330 V rail taken after the smoothing choke
+    and decoupled by C4 - there is no screen tap on the output transformer. Output
+    transformer T1: anode windings X-Y and Y-Z with HT (340 V) at Y; separate cathode
+    windings U-V and V-W whose centre V returns to ground through the shared bias
+    network R12 180 ohm / C5 (26 V); 65 mA per valve.
+    Transformer data from the page: primary sections of about 477 turns each (3 layers
+    of about 159), cathode windings a single layer of about 159 turns each, "giving the
+    1:9 cathode feedback"; unloaded voltage ratios X-Y = 100 V, Y-Z = 100 V, U-V = 11 V,
+    V-W = 11 V. Derived here: cathode / anode turns 1:9 (three 477-turn sections per
+    half make 1431 turns - the page does not total them), i.e. the cathode winding is
+    0.11 of the anode winding and 0.10 of the total.
+
+### Output transformer datasheet — Vanderveen VDV-2100-CFB-PPS (cathode feedback winding)
+- url: <https://mennovanderveen.nl/images/producten/VDV-2100-CFB-PPS_/VDV-2100-CFB-PPS_datasheet-1.pdf>
+- type: documentation
+- local_copy: `theory/opt_datasheet_vanderveen_vdv2100_cfb_pps.pdf`
+- status: downloaded
+- added_on: 2026-11-21
+- role: one of several catalogue parts kept to show how makers state a cathode feedback winding (there is no common notation)
+- note: |
+    Toroidal push-pull output transformer, 100 W. Printed: "Primary Impedance Raa =
+    1.995 kOhm", "Turns Ratio Np/Ns = 19.977" (19.977^2 x 5 ohm = 1995 ohm, so Raa is
+    the ANODE winding), "UL-tap = 33 %", "Cathode Feedback Ratio cfb = 10 %". Both
+    percentages are turns relative to the anode primary: the designer's book defines
+    x = Nsch/Np and Gamma = Nk/Np.
+
+### Output transformer datasheet — Vanderveen VDV-1070-UC-PPS (unity coupled)
+- url: <https://mennovanderveen.nl/images/producten/VDV-1070-UC-PPS/2018-11-09_VDV-1070-UC-PPS_datasheet-1.pdf>
+- type: documentation
+- local_copy: `theory/opt_datasheet_vanderveen_vdv1070_uc_pps.pdf`
+- status: downloaded
+- added_on: 2026-11-21
+- note: |
+    Unity-coupled toroidal push-pull transformer, 70 W. Printed: "Raa = 4 kOhm",
+    "Turns Ratio Np/Ns = 28.284" (28.284^2 x 5 ohm = 4000 ohm), "UL-tap = -100",
+    "Cathode Feedback Ratio cfb = 100 %". Here the printed impedance is the EFFECTIVE
+    load of the anode and cathode windings together - the designer's book gives the
+    same part as Zaa = Zkk = 1000 ohm with a 4000 ohm effective load - while the
+    percentages stay relative to the anode winding. (Value and unit columns are
+    shifted against each other in the PDF text layer.)
+
+### Output transformer datasheet — Lundahl LL1620CFB (cathode feedback)
+- url: <https://www.lundahltransformers.com/wp-content/uploads/datasheets/1620CFB.pdf>
+- type: documentation
+- local_copy: `theory/opt_datasheet_lundahl_ll1620cfb.pdf`
+- status: downloaded
+- added_on: 2026-11-21
+- note: |
+    C-core push-pull output transformer, sheet revision R150220. "One primary winding
+    on each coil has been split in half to support Push-Pull Cathode Feedback
+    applications with 25% feedback." In the connection diagram each valve has one full
+    plus one half winding in the anode and one half winding in the cathode
+    (1.5 : 0.5), so the 25 % is the cathode share of the TOTAL primary (one third of
+    the anode winding), and the primary load impedance of the regular LL1620 sheet
+    belongs to the anode and cathode windings together.
+
+### Output transformer datasheet — Lundahl LL2785B (CFB winding)
+- url: <https://hificollective.co.uk/sites/default/files/2025-03/2785B.pdf>
+- type: documentation
+- local_copy: `theory/opt_datasheet_lundahl_ll2785b.pdf`
+- status: downloaded
+- added_on: 2026-11-21
+- note: |
+    Single-ended output transformer for the 300B, sheet revision R250311 (distributor
+    copy). "3.4k : 5,8 ohms with 16 ohms / 7% CFB winding": separate windings for an
+    optional cathode feedback connection, stated both as an impedance and as a
+    percentage. sqrt(16/3400) = 6.9 %, so the percentage is turns relative to the
+    3.4k primary. Turns ratio 104:4 (5 ohm) and 104:5 (8 ohm).
+
+### Output transformer data — Sowter U066 (multi-purpose, cathode feedback winding)
+- url: <https://www.sowter.co.uk/specs/8774.htm>
+- type: documentation
+- local_copy: `theory/opt_datasheet_sowter_u066.htm`
+- status: downloaded
+- added_on: 2026-11-21
+- note: |
+    Push-pull transformer "for experimenters", 20 W. Primary connectable for an RLa-a
+    of about 10k or 5k; optional cathode windings; screen taps 33 / 50 / 66 %. The
+    cathode winding is printed as "Ratio Tertiary/Primary": 6 % in the 10k connection,
+    12 % in the 5k connection - turns relative to the anode primary. Cites Williamson
+    and Walker, AES Journal, April 1954, vol. 2 no. 2, for the "super ultra linear"
+    connection.
+
+### Output transformer data — Softone RW-40-5 (cathode feedback winding)
+- url: <https://softone.a.la9.jp/english/RW-40-5/RW-40-5.htm>
+- type: documentation
+- local_copy: `theory/opt_datasheet_softone_rw40_5.htm`
+- status: downloaded
+- added_on: 2026-11-21
+- note: |
+    Single-ended / push-pull output transformer, 40 W, primary 3,000 or 5,000 ohms with
+    UL taps, secondary 4 and 8 ohms. The cathode feedback winding is printed as an
+    impedance only: "cathode feedback winding 16 ohms X 2" (the "3rd." winding, 0 to
+    16 ohms). No percentage is given; against the 5,000 ohm primary a 16 ohm winding
+    is sqrt(16/5000) = 5.7 % of the turns.
+
+### Output transformer data — Toroidy TTG-CFB4000PP (cathode feedback windings)
+- url: <https://sklep.toroidy.pl/en_US/p/-TTG-CFB4000PP-Tube-output-CFB-transformer-4kOhm-Cathode-Feedback-Push-pull/657>
+- type: documentation
+- local_copy: n/a
+- status: not_downloaded
+- added_on: 2026-11-21
+- note: |
+    Shop page, no datasheet file offered (accessed 2026-11-21). Printed: "Primary
+    Impedance 4 kOhm", "Turns Ratio (Np:Ns) 31,62:1 (4 ohm), 22,36:1 (8 ohm)" - the
+    4 kOhm is the anode winding; "Ultralinear tap 33%"; "CFB Windings 10% Ra". The
+    last figure is not explained on the page. Read as an impedance (10 % of Ra =
+    400 ohm cathode to cathode) it means 31.6 % of the anode turns; read as turns it
+    means 10 %. No winding diagram is published to settle it.
+
 ### RCA Receiving Tube Manual, RC-30 (1975)
 - url: <https://archive.org/details/RCA_RC-30_1975>
 - type: theory
@@ -375,6 +697,15 @@ this folder — never a path into the consuming project.
     Relevant sections: resistance-coupled amplifier data (gain/bandwidth tables),
     tube noise characteristics, maximum ratings and derating curves,
     class A/AB/B operating conditions, efficiency calculations.
+    Tube life and testing (added 2026-11-17): "Electron Tube Testing" section (pp. 100-103)
+    - emission falls as the tube wears out, yet coated cathodes often operate
+    satisfactorily after the emission has fallen far below the original value; tubes
+    reading abnormally high are as suspect as low ones; tester conditions and limits are
+    set by the tester maker independently of the tube manufacturer and of the
+    application, and a tester "cannot be looked upon as a final authority" - an operating
+    test in the application is the best indication. "Installation" section (p. 81) - low
+    heater voltage limits emission and may reduce tube life, high heater voltage
+    evaporates cathode material and shortens it.
 
 ### Mullard — Circuits for Audio Amplifiers (1963)
 - url: <https://www.worldradiohistory.com/BOOKSHELF-ARH/Circuits-For-Audio-Amplifiers-Mullard-1963%20.pdf>
@@ -736,7 +1067,7 @@ this folder — never a path into the consuming project.
     «S»/«P» are transliterated (6S33S = 6C33C).
     CAVEAT: the file is community-circulated and its author/publication URL was not
     captured when it was saved; treat parameters as unverified reference material, not
-    as a citable source. Index entry added retroactively 2026-08-02.
+    as a citable source.
 
 ### chanmix51 LTspice Tube Models (845)
 - url: https://gist.github.com/chanmix51/6947361
@@ -746,7 +1077,6 @@ this folder — never a path into the consuming project.
 - note: |
     Community SPICE models for 845, 300B, 2A3 in LTspice format.
     845 model: MU=5.355, EX=1.5, KG1=6323, KP=85.64, KVB=65.8 (Koren-equation fit).
-    Used as the 845 reference parameter set.
 
 ### Bartola Valves GU-50 SPICE Model
 - url: https://www.bartola.co.uk/valves/2023/03/13/gu-50-spice-model/
@@ -757,7 +1087,7 @@ this folder — never a path into the consuming project.
     Ale Moglia (Bartola Valves) GU-50 Koren model, created 4-Jun-2016.
     Pentode mode: MU=6.26, EX=1.296, KG1=380.1, KG2=92411.5, KP=22.3, KVB=437.3.
     Triode mode: MU=6.18, EX=1.38, KG1=448.2, KP=22.3, KVB=700.
-    Used as the GU50 reference parameter set. Note: KG2=92411.5 is very high.
+    Note: KG2=92411.5 is very high.
 
 ### diyAudio Community Models (KT120, KT150, 211)
 - url: https://www.diyaudio.com/community/threads/pentode-spice-models-for-kt120-kt150.383522/
@@ -781,7 +1111,7 @@ this folder — never a path into the consuming project.
 - status: downloaded
 - added_on: 2026-06-30
 - note: |
-    Key facts for optimizer redesign: `vectorized=True` passes the WHOLE population
+    Key facts: `vectorized=True` passes the WHOLE population
     (S, N) to the objective in one call (numpy batch eval, kills interpreter overhead);
     `workers=-1` parallelizes via multiprocessing; `init='sobol'|'latinhypercube'`
     (Sobol covers space better than LHS per docs); `integrality` mask; constraints via
@@ -874,11 +1204,10 @@ this folder — never a path into the consuming project.
 - added_on: 2026-06-30
 - note: |
     Classic Crowhurst text (Ch. 1 "Special output stages", output-load discussion).
-    Establishes the historical practice this optimizer automates: optimum load is
+    Shows the historical practice: the optimum load is
     found by sliding a load line over measured plate curves and reading distortion
     off selected ordinates — i.e. a 1D/2D manual search around datasheet operating
-    points, NOT dense 4D enumeration. Supports seeding the optimizer from
-    datasheet-typical operating points and treating Ub/Ug2 as coarse outer axes.
+    points, NOT dense 4D enumeration.
 
 ### VTADiy — Power Stage Loadline Calculator
 - url: <https://www.vtadiy.com/loadline-calculators/power-stage-calculator/>
@@ -890,10 +1219,7 @@ this folder — never a path into the consuming project.
     Representative of current DIY/CAD practice (also TubeCad, SE Amp CAD, Glassware):
     interactive manual sliders for V+, screen voltage, bias, load; instant redraw;
     distortion estimated on the single user-chosen operating point. No tool found in
-    this class performs automatic multi-parameter optimization — an automated
-    optimizer exceeds the state of practice, so there is no off-the-shelf
-    tube-CAD algorithm to copy;
-    numerical-optimization literature is the right source instead.
+    this class performs automatic multi-parameter optimization.
 
 ### Clark — Nord Modular book, Ch. 12 Distortion Effects (Chebyshev waveshapers)
 - url: <https://cim.mcgill.ca/~clark/nordmodularbook/nm_distortion_effects.html>
@@ -1091,8 +1417,7 @@ this folder — never a path into the consuming project.
 - status: downloaded
 - added_on: 2026-08-01
 - note: |
-    Manufacturer's numeric wear scale, used as an external cross-check for the
-    Health-tab verdict boundaries: Ia >= 70% of the tube's OWN factory-test value
+    Manufacturer's numeric wear scale: Ia >= 70% of the tube's OWN factory-test value
     = "good" (stated as the level where the 'good' reading begins on most testers);
     40-70% = often still usable depending on the amplifier; below 40% = problems
     likely. Also: factory marks the post-burn-in Ia and the Ug1 it was measured at
@@ -1129,12 +1454,17 @@ this folder — never a path into the consuming project.
     temperature) and an exponential branch where it is source/temperature
     limited (Richardson-Laue-Dushman). The transition is the "knee".
     Relevance: the single-point Ia80/Ia100 ratio is a
-    one-sample probe of this curve. Sweeping the heater and locating the
-    knee measures the actual reserve, and the knee voltage is what shifts
-    upward as the cathode's emitting material is consumed. Paper also
-    explains why real knees are smooth (nonuniform work function / patch
-    fields), i.e. why a knee estimator must fit a transition, not look
-    for a corner.
+    one-sample probe of this curve; sweeping the heater and locating the
+    knee measures the actual reserve. Paper also explains why real knees
+    are smooth (nonuniform work function / patch fields), i.e. why a knee
+    estimator must fit a transition, not look for a corner. Its only
+    lifetime remark: operating near the knee, at the lowest stable
+    temperature, maximizes cathode lifetime.
+    The paper does NOT discuss aging. That the knee moves to higher
+    temperature (heater voltage) as the cathode is consumed is documented
+    by the entries "Dip test: rapid cathode activity evaluation (PTEP
+    2017/11/113G02)" and "NASA CR-175116: Long life endurance testing of
+    cathode assemblies for microwave tubes (Watkins-Johnson, 1986)".
 
 ### Edge effect on the current-temperature characteristic of thermionic cathodes (arXiv 2106.05311)
 - url: <https://arxiv.org/abs/2106.05311>
@@ -1161,21 +1491,289 @@ this folder — never a path into the consuming project.
     (space-charge limited) and why a depleted cathode's does.
 
 ### Dip test: rapid cathode activity evaluation (PTEP 2017/11/113G02)
-- url: <https://academic.oup.com/ptep/article/2017/11/113G02/4676043>
+- url: <https://academic.oup.com/ptep/article/2017/11/113G02/4676043> ; open-access copy: <https://inspirehep.net/files/5909c08e4033d57c5058d3d54f1b0283> (DOI 10.1093/ptep/ptx150)
 - type: theory
 - role: method reference for shortened emission-reserve probing
-- local_copy: n/a (publisher blocks scripted download; open access in browser)
-- status: not_downloaded
+- local_copy: `theory/ptep_2017_dip_test_klystron_cathode_activity.pdf`
+- status: downloaded
 - added_on: 2026-08-01
+- updated_on: 2026-11-17
 - note: |
-    Publisher refuses scripted download (403 behind a bot check); readable in a
-    browser. Describes the standard practice of measuring cathode emission current
-    as a function of heater voltage (Miram plot) to estimate remaining
-    life, and a shortened "dip" variant that drops the heater briefly
-    instead of running the full sweep - the trade-off any single-point probe
-    already makes. Key extracted claim: the knee moves
-    to higher heater voltage as the cathode ages, so the *shift* of the
-    knee, not the absolute current, is the wear signal.
+    U. N. Zaib, S. Fukuda et al. (IHEP Beijing / KEK), Prog. Theor. Exp. Phys. 2017,
+    113G02, CC-BY-4.0. The publisher site refuses scripted download (403 behind a bot
+    check); the stored copy is the open-access PDF attached to the INSPIRE-HEP record.
+    Subject: klystron cathodes (M-type impregnated and scandate). Standard activity
+    check = Miram plot (emission vs heater power): 6-8 points, ~20 min thermal settling
+    each, 2-3 h per tube, recommended at least once per year. After long operation the
+    temperature-limited branch moves to higher temperature, so a fixed heater setting
+    slides toward the knee; the setting is placed some degrees above the knee (example:
+    10 % higher). Life is nearly ended when the setting needed to stay above the knee
+    approaches the allowable cathode temperature (around 1200 °C, limited by barium
+    evaporation or the heater supply). Dip test: heater switched off for 10 s (CW tube)
+    or 40-60 s (pulsed tube, high voltage lowered 10 %); the deeper the emission dip,
+    the closer the operating point to the knee. Judgement is relative to the tube's own
+    accumulated dip history (scandate cathodes always show some dip); an illustration
+    models successive 7 % activity losses. When dips indicate approaching end of life,
+    full Miram plots once per year are used to assess the remaining life for
+    procurement planning.
+
+### Results of a high-power klystron dip test in the KEK linac (PAC 2005, WPAT053)
+- url: <https://epaper.kek.jp/p05/PAPERS/WPAT053.PDF>
+- type: theory
+- role: field practice of trend-based screening of cathodes nearing end of life
+- local_copy: `theory/kek_pac2005_klystron_dip_test.pdf`
+- status: downloaded
+- added_on: 2026-11-17
+- note: |
+    K. Nakao et al., KEK, Proc. PAC 2005 (Knoxville), pp. 3235-3237. 60 S-band 50 MW
+    klystrons, ~7000 operating h/year; 5-8 tubes replaced per year, emission degradation
+    being the prime cause; average klystron life ~40,000 h. Miram plots (emission vs
+    heater voltage, ~30 min per point, half a day per tube) were taken for every tube
+    twice a year "to accumulate any trend"; the dip test (heater off 60 s, ~15 min
+    including recovery) replaced most of them. Once the heater is set properly, the
+    change of dip depth tracks the change of cathode activity; the dip deepens with
+    operating time. Scandate cathodes always show some dip, so only the relative change
+    against the tube's own history matters. A significant change triggers a full Miram
+    plot and makes the tube a replacement candidate. Sudden emission degradation also
+    forced replacements during operation runs.
+
+### Operation statistics and maintenance of the RF system in the KEK e+/e- linac (PASJ 2018, THP064)
+- url: <https://www.pasj.jp/web_publish/pasj2018/proceedings/PDF/THP0/THP064.pdf>
+- type: data
+- role: long-term dip-test histories: gradual drift vs accelerating change before replacement
+- local_copy: `theory/kek_pasj2018_klystron_operation_statistics.pdf`
+- status: downloaded
+- added_on: 2026-11-17
+- note: |
+    T. Toufuku et al., Proc. 15th Annual Meeting of PASJ (2018), pp. 978-981; Japanese
+    text, English abstract. 59 S-band klystrons; tubes in service average ~64,000 h,
+    removed tubes ~38,000 h. Dip-test histories of 18 klystrons with more than 90,000 h:
+    the dip deepens gradually with operating time, without abrupt change. For a klystron
+    removed for emission decrease the dip changes grew large after ~33,000 h; the heater
+    voltage was raised first and the tube watched, then it was replaced. Tubes without
+    that acceleration are judged usable for some time yet.
+
+### NASA CR-175116: Long life endurance testing of cathode assemblies for microwave tubes (Watkins-Johnson, 1986)
+- url: <https://ntrs.nasa.gov/api/citations/19870000804/downloads/19870000804.pdf>
+- type: theory
+- role: worked example of end-of-life projection from Miram-knee trends
+- local_copy: `theory/nasa_cr175116_cathode_life_endurance_1986.pdf`
+- status: downloaded
+- added_on: 2026-11-17
+- note: |
+    R. Batra, D. Marino, final report, contract NAS 3-23346 (tests 1982-1986).
+    Dispenser cathodes (Philips type B/M, Spectra-Mat, Semicon, Litton) in TWT-like guns
+    at 2-4 A/cm². Failure defined as emission 10 % below the initial value. Monthly
+    "T-80" check: at a fixed reference anode voltage the heater is lowered until the
+    cathode current falls to 80 % of full emission, and that temperature is recorded.
+    Miram curves every ~6 months; knee temperature = intersection of the tangents to the
+    space-charge-limited and temperature-limited branches. End of useful life is
+    projected by plotting knee temperature vs operating hours and taken as the time the
+    knee reaches the operating temperature (stated to be more conservative than the 10 %
+    criterion; it assumes the knee drifts linearly). Emission fell only 5-7 % over
+    39,000-75,000 h, and type M emission improved during the first 10,000-20,000 h.
+    Projected lives at 2 A/cm²: 60,000-111,000 h; across nominally identical units and
+    current densities the projections span ~27,000 to ~350,000 h, some explicitly "based
+    on two data points". Successive 6-month knee readings move by a few to ~20 °C and are
+    not always monotonic.
+
+### Physics of thermionic dispenser cathode aging (Longo, J. Appl. Phys. 94, 6966, 2003)
+- url: <https://doi.org/10.1063/1.1621728>
+- type: theory
+- role: life-prediction model built on the evolution of the Miram curve
+- local_copy: n/a (subscription journal; abstract only)
+- status: not_downloaded
+- added_on: 2026-11-17
+- note: |
+    Accessed 2026-11-17; facts below are from the abstract (Crossref record).
+    R. T. Longo, J. Appl. Phys. 94 (10), 6966-6975. Dispenser cathode life model (DCLM),
+    first published 1984 (IEDM, "Dispenser cathode life prediction model"), refit to newer
+    life-test data. The revision fits whole cathode activity curves (current vs
+    temperature) as a function of age instead of current vs time at one temperature; an
+    added shape factor alpha depends on time: "the knee softens and rounds with age".
+    Work function, knee position and knee shape all change with time; the refit predicts a
+    longer life for M-type cathodes than the original, more conservative model.
+
+### MIL-E-1J: Electron tubes, general specification (US DoD, 1985)
+- url: <https://www.effectrode.com/wp-content/uploads/2020/05/MIL-E-1.pdf> (copy of the everyspec.com scan; index: <https://everyspec.com/MIL-SPECS/MIL-SPECS-MIL-E/MIL-E-1J_28304/>)
+- type: documentation
+- role: formal definition of life-test end points and of acceptance by average life
+- local_copy: `theory/mil_e_1j_electron_tubes_general_spec_1985.pdf`
+- status: downloaded
+- added_on: 2026-11-17
+- note: |
+    General specification behind the JAN tube specification sheets (TSS); test methods
+    are in MIL-STD-1311. Life tests "are based on degradation of certain
+    characteristics"; end points and durations are set per type on the TSS. A tube is
+    defective when it fails any end-point limit (with several end points, failing any one
+    fails the tube). Acceptance is statistical: unless otherwise specified the average
+    credited life of the sample must be at least 80 % of the test duration; in the group S
+    (mean-life) plan the initial sample must average the specified life and no tube may
+    fail before half of it, and sequential life-test sockets run each tube until it fails
+    an end point ("end-of-life values") or reaches 2.5x the specified life. When the time
+    of failure is not known exactly, credit is capped at the last good reading plus 10 %
+    of the specified life.
+
+### JAN tube specification sheets MIL-PRF-1/484 (type 6299) and MIL-PRF-1/1225 (type 6688): life-test end points
+- url: <https://electrontubesassociatedhardware.emilspec.com/MIL-PRF-1-484/page3.html> ; <https://electrontubesassociatedhardware.emilspec.com/MIL-PRF-1-1225/page4.html>
+- type: documentation
+- role: concrete per-type end-of-life limits expressed as change of transconductance
+- local_copy: `theory/mil_prf_1_484_type6299_life_test.html` `theory/mil_prf_1_1225_type6688_life_test.html` (OCR text pages as served)
+- status: downloaded
+- added_on: 2026-11-17
+- note: |
+    Text renderings of table I (conformance inspection, part 3) of two detail sheets.
+    6299 (planar microwave triode): life test 1,000 h at Eb = 200 V with plate current set
+    to 10 mA by the cathode resistor; end points: transconductance decrease <= 25 %,
+    noise-figure increase <= 1.0 dB. 6688 (receiving pentode, US number of the E180F):
+    intermittent life end points at 500 h - change of transconductance of individual tubes
+    <= 20 %, average change <= 15 %, a second transconductance condition "(2)" <= 15 %,
+    total grid current, heater current 285-315 mA, heater-cathode leakage <= 30 µA,
+    insulation >= 10 MΩ; at 1,000 h the individual change limit is 25 %. The OCR
+    scrambles the table layout; check the original sheet before quoting single limits.
+
+### The Life and Reliability of Valves (Philips Technical Review 18, 1956)
+- url: <https://dalmura.com.au/static/The%20Life%20and%20Reliability%20of%20Valves-1956.pdf>
+- type: theory
+- role: manufacturer definitions of useful life and of gradual vs sudden failure
+- local_copy: `theory/philips_tech_review_1956_life_reliability_of_valves.pdf`
+- status: downloaded
+- added_on: 2026-11-17
+- note: |
+    K. Rodenhuis, H. Santing, H. J. M. van Tol, Philips Tech. Rev. 18 (7), 181-192,
+    Dec. 1956. Survival curve of a batch: early failures in the first 100-1000 h, a long
+    near-exponential (random) stretch, then a steep fall after many thousands of hours
+    caused by cathode processes (declining emission, falling insulation). "Useful life"
+    ends when the failure rate starts to rise, and depends on the circuit as well as on
+    the valve. Typical criterion: a valve is unserviceable when its mutual conductance
+    has dropped to 70 % of the nominal value or its grid current has risen to 1 µA; other
+    criteria for special equipment. Gradual failures can be caught beforehand by regular
+    measurements under deliberately worsened conditions (e.g. lowered heater voltage in
+    telephone repeaters); sudden failures (opens, shorts, cracked envelopes,
+    heater-cathode insulation breakdown) give no warning. Mechanisms: loss of free barium
+    (evaporation, gas poisoning), Ba2SiO4 interface layer (grows faster on a hot cathode
+    at low current), heater-cathode electrolysis. Heater voltage should stay within ±5 %
+    of nominal; with 1 % stabilisation, 5 % (sometimes 10 %) under-heating is
+    permissible. Special Quality valves reached 0.5 % failures per 1000 h over a
+    10,000 h useful life.
+
+### Philips Electron Tubes Part 3 (1972): Special Quality tubes - application directions and end-of-life columns (excerpt)
+- url: <https://worldradiohistory.com/Archive-Catalogs/Suppliers/Philips-Electron-tubes-part-3-1972.pdf>
+- type: documentation
+- role: manufacturer-published end-of-life limits per type, next to the initial spread
+- local_copy: `theory/philips_sq_tubes_1972_life_end_of_life_excerpt.pdf` (25 of 534 pages: cover, general application directions, E82CC, E83CC, E88CC sheets)
+- status: downloaded
+- added_on: 2026-11-17
+- note: |
+    Philips Data Handbook, Electron tubes Part 3, March 1972 (sheets dated Dec. 1968).
+    Each Special Quality sheet has three columns: I nominal, II "range values for
+    equipment design: initial spread", III "range values for equipment design: end of
+    life"; "production samples are tested to be within the end of life values (column
+    III) during 10 000 hours". Examples at the published test points: E88CC (Vba 100 V,
+    +Vbg 9 V, Rk 680 Ω): Ia 15 mA (initial 14.2-15.8, end of life min 13.5), S 12.5 mA/V
+    (initial 10.5-15, end of life min 9); E82CC (Va 250 V, Rk 800 Ω): Ia 10.5 mA
+    (8.7-12.3, min 7.0), S 2.2 mA/V (1.8-2.6, min 1.5); E83CC (Va 250 V, Rk 1.6 kΩ):
+    Ia 1.25 mA (1.1-1.4, min 0.8), S 1.6 mA/V (1.3-1.95, min 1.05). End-of-life limits are
+    absolute minimums (about 64-72 % of nominal, 90 % for Ia at the current-stabilised
+    E88CC point), not a percentage of each tube's own initial value. General directions:
+    heater variation beyond ±5 % of nominal shortens life; for long life operate at the
+    quoted conditions, preferably with high cathode resistors and positive grid bias.
+
+### Sylvania Application Notes (Engineering Data Service, 1960): life, heater voltage, interface (excerpt)
+- url: <https://www.frank.yueksel.org/other/Sylvania/Sylvania_ElectronTubeApplicationNotes_1960.pdf>
+- type: documentation
+- role: failure rate vs heater voltage and rating level; life-related design checklist
+- local_copy: `theory/sylvania_application_notes_1960_excerpt.pdf` (15 of 64 pages)
+- status: downloaded
+- added_on: 2026-11-17
+- note: |
+    Sylvania Electric Products, receiving-tube application notes, 1960. Field study of TV
+    receivers: a 130 V instead of 117 V line accelerates receiving-tube failures about
+    2.4x. ARINC K-factor charts: operation 10 % above maximum ratings roughly doubles the
+    relative failure rate and 10 % below roughly halves it; the relative failure rate vs
+    heater-voltage ratio reads about 0.55-0.6 at 0.90, 1.0 at 1.00 and ~1.85 at 1.10, with
+    the caveat that where a slight loss of characteristics impairs the circuit the curve
+    becomes U-shaped with its optimum at rated voltage. Cathode interface resistance grows
+    faster at high cathode temperature, rises steeply after a temporary heater reduction,
+    and forms much faster when little or no plate current flows. "During life, the plate
+    resistance curve will shift toward zero bias. The effects noted for heater voltage
+    variations will also be true for life." The designer checklist lists
+    transconductance as a life-test end point, transconductance at reduced Ef, and delta
+    characteristics with life and with heater voltage.
+
+### Electron Tubes for the Transatlantic Cable System (Bell System Technical Journal 36, 1957)
+- url: <https://archive.org/details/bstj36-1-163>
+- type: theory
+- role: multi-decade transconductance drift data and a trend-based life claim
+- local_copy: `theory/bstj_1957_electron_tubes_transatlantic_cable.pdf` (archive.org text-layer edition)
+- status: downloaded
+- added_on: 2026-11-17
+- note: |
+    J. O. McNally, G. H. Metson, E. A. Veazie, M. F. Holmes, BSTJ 36 (1), 163-188,
+    Jan. 1957. Bell 175HQ pentode (cathode current density ~0.7 mA/cm²): 16 tubes at a
+    710 °C cathode lost on average 20 % of transconductance in 17 years (worst tube at 69 %
+    of original), with no emission failures; a 12:1 change of current density made
+    practically no difference over 120,000 h; a 725 °C lot lost ~5 % in ~5 years while
+    the 670 °C (4.0 W) lot lost essentially none and the 615 °C (3.0 W) lot was unstable for
+    lack of emission. The cable works with each tube down to 65 % of its original
+    transconductance; extrapolation of the life tests supports "well over 20 years".
+    Production measure of cathode activity: percent change of transconductance between
+    normal heater current and a value 20 % lower (control-chart averages ~9-10 %).
+    Post Office 6P12 section: transconductance decay from interface growth (silicon in
+    the nickel core) and from gas poisoning; gas "generators" make transconductance
+    failure most likely early in life, and platinum-cored cathodes recover after the gas
+    attack passes.
+
+### Deterioration of Oxide-Coated Cathodes under Low Duty-Factor Operation (Waymouth, J. Appl. Phys. 22, 80, 1951)
+- url: <https://ftp.mirrorservice.org/sites/www.bitsavers.org/pdf/univac/1101/ERA-1101-f39-DeteriorationOxide.pdf> (DOI 10.1063/1.1699827)
+- type: theory
+- role: evidence that cathode life depends on how the tube is used, not only on hours
+- local_copy: `theory/waymouth_1951_oxide_cathode_low_duty_factor_deterioration.pdf` (scanned reprint, OCR)
+- status: downloaded
+- added_on: 2026-11-17
+- note: |
+    J. F. Waymouth Jr., MIT Research Laboratory of Electronics; reprint kept among
+    ERA 1101 computer papers. Oxide cathodes on active-nickel alloy "more often fail
+    before a thousand hours life" at low duty factor because a high internal (interface)
+    resistance develops, while similar tubes last thousands of hours with continuous
+    emission current. Diode life test at 1100 K: emission of the full-duty and zero-duty
+    panels did not differ, but interface resistance (40 to ~1000 Ω) appeared in nearly all
+    zero-duty tubes and in only one full-duty tube within about 4,000 h; the layer is
+    Ba2SiO4.
+
+### TM 11-6660-204-25, para. 3-24 "Tube Testing Techniques" (US Army technical manual)
+- url: <http://radiosets.tpub.com/TM-11-6660-204-25/TM-11-6660-204-250055.htm>
+- type: documentation
+- role: maintenance doctrine on tester limits and on time in use
+- local_copy: `theory/tm_11_6660_204_25_tube_testing_techniques.html` (page as served)
+- status: downloaded
+- added_on: 2026-11-17
+- note: |
+    Page 3-19 (Change 3) of an Army maintenance manual; the equipment is not named on the
+    page (neighbouring steps cover a control recorder and a rawin time-print). Replace a
+    tube only for an obvious defect or when a tube tester or other equipment shows it
+    defective. "Do not discard a tube because it tests on or near the minimum test limit
+    of the tube tester. Some new tubes test near the low end of the acceptability range of
+    the tube specifications. These tubes provide satisfactory service over a long period
+    of time, even though they remain at or near this low limit value." "Do not discard a
+    tube merely because it has been in use for a specific length of time. Satisfactory
+    operation in a circuit is the final proof of tube quality."
+
+### Hickok Model 539C dynamic mutual conductance tube tester: instruction manual
+- url: <https://mail.stevenjohnson.com/hickok/data/hickok-539c-manual.pdf>
+- type: documentation
+- role: tester-maker convention for chart limits and the reduced-filament "life test"
+- local_copy: `theory/hickok_539c_tube_tester_manual.pdf`
+- status: downloaded
+- added_on: 2026-11-17
+- note: |
+    Operating manual of a laboratory-grade transconductance tester (scan with a text
+    layer). Chart micromho values are minimum values: "Good tubes will read above these
+    values" - the chart gives a pass limit, not the reading of a new tube. "Life Test":
+    the CATH. ACT. switch lowers the filament voltage by 10 % with everything else
+    normal, and the mutual conductance "should not drop more than 20%". Explains used
+    tubes that test good yet fail in a set with under-voltage heaters: a new tube still
+    works there "because of its initial reserve capacity".
 
 ### Aiken — The Last Word On Biasing (matched tubes section)
 - url: <https://www.aikenamps.com/the-last-word-on-biasing>
@@ -1221,3 +1819,47 @@ this folder — never a path into the consuming project.
     amp will use; gm divergence grows with drive (7 vs 5 mA/V partners reach
     245 vs 175 mA at zero grid), so gm mismatch shows up mostly at high
     drive as asymmetric clipping.
+
+### Warm-up of a tube by its own dissipation: standards of testing
+- url: <https://www.worldradiohistory.com/Archive-IRE/50s/IRE-1950-08.pdf>, <https://electrontubesassociatedhardware.emilspec.com/MIL-E-1-175/page5.html>
+- type: documentation
+- local_copy: `theory/ire_proceedings_1950_08_standards_on_electron_tubes_testing.pdf`, `theory/mil_e_1_175_type5902.html`
+- status: downloaded
+- added_on: 2026-12-27
+- role: how makers and standards keep a tube at one temperature while its current is read
+- note: |
+    IRE Standards on Electron Tubes: Methods of Testing, 1950 (Proc. IRE, August 1950; the whole
+    issue): characteristics are taken after the tube "has attained normal operating temperature".
+    MIL-E-1/175 (type 5902): grid current after "a minimum of 5 minutes" of preheating at the
+    conditions of the test, "within 3 seconds after preheating".
+
+### Warm-up of a tube by its own dissipation: how testers deal with it
+- url: <https://www.dos4ever.com/uTracer3/uTracer3_pag5.html>, <https://groups.google.com/g/utracer/c/6ILutTorLOQ>, <https://www.roehrentest.de/Beschreibung.html>, <https://buizenradioclub.nl/media/kunena/attachments/1089/AT1000_manual.pdf>, <https://jacmusic.com/Tube-testers/Digital1/Pulse-Testers-Article/index-pulse-testers.html>, <https://w140.com/tekwiki/images/3/31/Tek_Type_570_Preliminary_Brochure.pdf>
+- type: documentation
+- local_copy: `theory/roetest_description.html`, `theory/amplitrex_at1000_manual.pdf`, `theory/jacmusic_pulse_testers.html`, `theory/tektronix_570_technical_description.pdf` (the uTracer pages and the brochure of the 570 were read online)
+- status: downloaded
+- added_on: 2026-12-27
+- role: pulsed against steady measurement of a power tube, and what the difference is
+- note: |
+    uTracer: a pulse, the currents are read after 1 ms; its users see weak tubes "climb in current
+    after some minutes ... because they get warmer". RoeTest: "test tube with true load (not
+    pulsed)". Amplitrex AT1000 manual: power tubes should "warm up fully in one to two minutes".
+    Tektronix 570: the whole family is swept at mains rate, so all its curves are of one
+    temperature. Jac van de Walle, on pulse testers: a 2A3 draws 56 mA with the heater alone warm
+    and 60 mA after 5 minutes with the anode warmed up; the heat of the anode radiates back to the
+    cathode and the grids.
+
+### Nuclear radiation and electron tubes
+- url: <https://www.osti.gov/biblio/4192956>, <https://www.osti.gov/biblio/4044654>, <https://www.rfcafe.com/references/electronics-world/radiation-effects-electronic-components-electronics-world-july-1963.htm>
+- type: article
+- local_copy: `theory/osti_4192956_radiation_effects_on_electronic_systems.html`, `theory/osti_4044654_reactor_radiation_resistors_and_tubes.html`, `theory/electronics_world_1963_radiation_and_components.html`
+- status: downloaded
+- added_on: 2026-12-27
+- role: what radiation does to a tube, and so what a tube made to stand it has to differ in
+- note: |
+    Abstracts of two reports and a magazine article. Levine and Ekern (Electronics, April 1960): the damage
+    is "caused largely by fracture of the metal-to-glass seal, particularly in tubes containing
+    borosilicate glass". Ground Test Reactor, 100 hours at 1 MW (1961): "a small increase in the
+    average plate current was noted for all tube types", the most for pentodes, about 6 %.
+    Electronics World, July 1963: tubes hold up very well; "air entry is the most common cause of
+    vacuum-tube failure and is due to the deterioration of the envelope seals". Nothing on cathodes.

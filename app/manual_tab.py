@@ -1,38 +1,44 @@
+"""The Manual tab: the outputs of the tester set by hand, points read one at a
+time, and the currents as they go."""
+
+from __future__ import annotations
+
 import logging
-import time
-from typing import Callable, Dict, List, Optional
+from contextlib import contextmanager
+from typing import TYPE_CHECKING, Callable, Dict, Iterator, List, Optional, Sequence, Set, Tuple
 
-log = logging.getLogger(__name__)
-
-import pyqtgraph as pg
 from PySide6.QtCore import QTimer
-from PySide6.QtGui import QColor, QGuiApplication
+from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
+    QApplication,
     QButtonGroup,
     QCheckBox,
-    QColorDialog,
     QDoubleSpinBox,
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
-    QGridLayout,
     QHeaderView,
     QLabel,
     QMessageBox,
     QPushButton,
     QRadioButton,
-    QSpinBox,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 
-from serial import SerialException
 
-from lm19.config import LampConfig
+from lm19.config import LampConfig, load_device_limits
 from lm19.protocol import (
+    PARAM_AN,
+    PARAM_IH,
+    PARAM_UA,
+    PARAM_UG1,
+    PARAM_UG2,
+    PARAM_UH,
     LM19Serial,
+    WireTaken,
     decode_ia,
     decode_ig2,
     decode_ih,
@@ -41,21 +47,60 @@ from lm19.protocol import (
     encode_ih,
     encode_uh,
     encode_ug1,
+    same_setpoint,
 )
-from app.lamp_panel import read_heater_level
-from app.live_panel import HEATER_NOMINAL_TOLERANCE_PCT, LivePanel
+from app.hw_ownership import HW_BUSY_PREHEAT, HW_BUSY_RESET, may_command, port_is_open
+from app.lamp_panel import heater_is_on, read_heater_level
+from app.live_panel import HEATER_NOMINAL_TOLERANCE_PCT, LIVE_GROUPED, LivePanel
+from app.manual_chart import CurrentsChart
+from app.trip_words import say_of_a_trip, why_nothing_is_read
 from app.ui_theme import (
-    COLOR_IA, COLOR_IG2, COLOR_ORANGE, MANUAL_WARN_COL_WIDTH,
+    COLOR_ORANGE, MANUAL_WARN_COL_WIDTH, text_color_style,
 )
-from app.widget_factory import make_double_spinbox, make_int_spinbox
+from app.widget_factory import make_double_spinbox
 from i18n_setup import t
-from lm19.constants import HEATER_NEAR_ZERO_A, HEATER_NEAR_ZERO_V
-from lm19.plot_style import DEFAULT_GRID_ALPHA
+from lm19.label_formats import WARNING_MARK
+from lm19.scan.io import everything_read
+from lm19.safe_reset import (
+    HEATER_OUTPUTS,
+    held,
+    OUTPUT_ANODE,
+    OUTPUT_SCREEN,
+    PORT_ERRORS,
+    ProtectionStands,
+    ResetOutcome,
+    nothing_reset,
+    put_on_anode,
+    zero_outputs,
+    send_by_hand,
+)
+from lm19.calibration import (
+    CHANNEL_IA,
+    CHANNEL_IG2,
+    CHANNEL_IH,
+    CHANNEL_UA,
+    CHANNEL_UG1,
+    CHANNEL_UG2,
+    CHANNEL_UH,
+)
+from lm19.constants import MS_PER_S
+
+if TYPE_CHECKING:
+    from lm19.app_config import AppConfig
+    from lm19.calibration import CalibrationData
+
+log = logging.getLogger(__name__)
 
 
 # ── module local constants ──
-# Inline off-nominal marker next to a heater setpoint field.
-_HEATER_WARN_GLYPH = "⚠"
+# The columns of the points taken: the key of a point, the words over it, how
+# its figures are written.
+_POINT_COLUMNS = (("ua", 'common.Ua', ".1f"), ("ug1", 'common.Ug1', ".2f"), ("ug2", 'common.Ug2', ".1f"),
+                  ("ig2", 'common.Ig2', ".2f"), ("ia", 'common.Ia', ".2f"))
+_POINTS_TABLE_H = 150
+# A field with "Auto" ticked sends its value this long after the last change:
+# the arrows held down send where they stopped, not every step on the way.
+_AUTO_APPLY_DELAY_MS = 300
 
 
 class ManualTab(QWidget):
@@ -64,15 +109,22 @@ class ManualTab(QWidget):
     def __init__(
         self,
         get_client: Callable[[], Optional[LM19Serial]],
-        get_app_config: Callable,
-        get_calibration: Callable,
+        get_app_config: Callable[[], AppConfig],
+        get_calibration: Callable[[], CalibrationData],
         get_write_locked: Callable[[], bool],
+        get_hw_busy: Callable[[], Optional[str]],
         on_add_to_main_plot: Callable[[List[Dict]], None],
-        get_hw_busy: Callable[[], Optional[str]] = lambda: None,
-        on_save: Callable[[List[Dict], bool], None] = lambda pts, inc: None,
+        on_save: Callable[[List[Dict]], None] = lambda pts: None,
         get_current_lamp: Callable[[], Optional[LampConfig]] = lambda: None,
-        parent=None,
-    ):
+        on_reset_outcome: Callable[[ResetOutcome], None] = lambda outcome: None,
+        on_written: Callable[[str, int], None] = lambda channel, value: None,
+        on_write_failed: Callable[[str, Exception], None] = lambda channel, why: None,
+        on_switched_off: Callable[[int], None] = lambda anode: None,
+        on_stop_the_run: Callable[[bool], None] = lambda heater_goes_off: None,
+        a_test_follows: Callable[[], bool] = lambda: False,
+        get_lamp_id: Callable[[], str] = lambda: "",
+        parent: Optional[QWidget] = None,
+    ) -> None:
         super().__init__(parent)
         self.get_client = get_client
         self.get_calibration = get_calibration
@@ -82,12 +134,22 @@ class ManualTab(QWidget):
         self.on_add_to_main_plot = on_add_to_main_plot
         self.on_save = on_save
         self.get_current_lamp = get_current_lamp
+        self.on_reset_outcome = on_reset_outcome
+        self.on_written = on_written
+        self.on_write_failed = on_write_failed
+        self.on_switched_off = on_switched_off
+        self.on_stop_the_run = on_stop_the_run
+        self.a_test_follows = a_test_follows
+        self.get_lamp_id = get_lamp_id
         self.manual_points: List[Dict] = []
-        self.ia_start_time: Optional[float] = None
-        self.ia_data: List[float] = []
-        self.ig2_data: List[float] = []
-        self.ia_time: List[float] = []
+        # the lamp, its type and ID, each of them was taken on: a point goes
+        # to a file and carries its readings alone
+        self._lamps_of_points: List[Tuple[str, str]] = []
+        # ... and the anode of the tester each was taken on
+        self._anodes_of_points: List[int] = []
         self._auto_debounce: Dict[str, QTimer] = {}
+        # the tube and the anode, not its own, it was told to be fed on
+        self._fed_off_its_anode: Optional[Tuple[str, int]] = None
         self._build_ui()
         self._setup_auto_debounce()
         self.uh_spin.valueChanged.connect(
@@ -103,74 +165,85 @@ class ManualTab(QWidget):
 
         left.addWidget(self._build_set_values_group())
         self.live_panel = LivePanel(
-            title=t('manual.Live_Readings'), sep=": ", bold_ia=True, layout_mode="grouped"
+            title=t('manual.Live_Readings'), sep=": ", bold_ia=True, layout_mode=LIVE_GROUPED
         )
         left.addWidget(self.live_panel)
         left.addWidget(self._build_point_collection_group())
-        left.addWidget(self._build_chart_controls_group())
+        self.chart = CurrentsChart()
+        left.addWidget(self.chart.controls)
         left.addStretch(1)
-        right.addWidget(self._build_realtime_chart())
+        right.addWidget(self.chart.plot)
 
         layout.addLayout(left, 0)
         layout.addLayout(right, 1)
 
     def _build_set_values_group(self) -> QGroupBox:
-        set_box = QGroupBox(t('manual.Set_Values'))
-        set_layout = QFormLayout(set_box)
+        """(The fields stop where the tester stops (device.json): a value
+        past it was cut back to the tester's limit on its way, with a line
+        in the log alone -- a grid set to -40 V stood at -24 V, the tube
+        more open than the field said.)"""
+        box = QGroupBox(t('manual.Set_Values'))
+        form = QFormLayout(box)
+        device = load_device_limits()
+        self._add_the_voltages(form, device)
+        self._add_the_heater(form, device)
+        self._add_the_anode(form)
+        form.addRow(self._build_the_buttons())
+        return box
 
+    def _setpoint_row(self, field: QDoubleSpinBox, mark: QLabel,
+                      send: Callable[[], None]) -> Tuple[QHBoxLayout, QCheckBox, QPushButton]:
+        """A field, its mark, "Auto" and "Set"; the last two are returned with
+        the row."""
+        auto = QCheckBox(t('manual.Auto'))
+        auto.setToolTip(t("tip.Manual_auto_apply",
+                          delay=f"{_AUTO_APPLY_DELAY_MS / MS_PER_S:g}",
+                          from_lamp=t('manual.From_Lamp'),
+                          read_all=t('manual.Read_All'),
+                          health=t('tab.Health'),
+                          apply_all=t('manual.Apply_All')))
+        button = QPushButton(t('manual.Set'))
+        button.setToolTip(t("tip.Manual_set_single"))
+        button.clicked.connect(send)
+        row = QHBoxLayout()
+        for widget in (field, mark, auto, button):
+            row.addWidget(widget)
+        return row, auto, button
+
+    def _add_the_voltages(self, form: QFormLayout, device: Dict[str, float]) -> None:
+        # keyboard_tracking=False: with "Auto" a field commands the tester, and
+        # "-12" typed with a pause put -1 V on the grid on its way — a tube
+        # with its anode fed all but fully open
         self.ua_spin = make_double_spinbox(
-            min_val=0, max_val=300, value=100,
+            min_val=0, max_val=device["ua_max"], value=100,
             decimals=1, tooltip_key="tip.Manual_ua_target",
+            keyboard_tracking=False,
         )
-        self.ua_auto_cb = QCheckBox(t('manual.Auto'))
-        self.ua_auto_cb.setToolTip(t("tip.Manual_auto_apply"))
-        ua_row = QHBoxLayout()
-        ua_row.addWidget(self.ua_spin)
-        self.ua_warn_slot = self._make_warn_slot()
-        ua_row.addWidget(self.ua_warn_slot)
-        ua_row.addWidget(self.ua_auto_cb)
-        self.ua_btn = QPushButton(t('manual.Set'))
-        self.ua_btn.setToolTip(t("tip.Manual_set_single"))
-        self.ua_btn.clicked.connect(self._set_ua)
-        ua_row.addWidget(self.ua_btn)
-        set_layout.addRow(t('common.Label_unit_colon', label=t('common.Ua'), unit=t('common.V')), ua_row)
-
         self.ug1_spin = make_double_spinbox(
-            min_val=-50, max_val=0, value=-5,
+            min_val=-device["ug1_max"], max_val=0, value=-5,
             step=0.1, decimals=2,
             tooltip_key="tip.Manual_ug1_target",
+            keyboard_tracking=False,
         )
-        self.ug1_auto_cb = QCheckBox(t('manual.Auto'))
-        self.ug1_auto_cb.setToolTip(t("tip.Manual_auto_apply"))
-        ug1_row = QHBoxLayout()
-        ug1_row.addWidget(self.ug1_spin)
-        self.ug1_warn_slot = self._make_warn_slot()
-        ug1_row.addWidget(self.ug1_warn_slot)
-        ug1_row.addWidget(self.ug1_auto_cb)
-        self.ug1_btn = QPushButton(t('manual.Set'))
-        self.ug1_btn.setToolTip(t("tip.Manual_set_single"))
-        self.ug1_btn.clicked.connect(self._set_ug1)
-        ug1_row.addWidget(self.ug1_btn)
-        set_layout.addRow(t('common.Label_unit_colon', label=t('common.Ug1'), unit=t('common.V')), ug1_row)
-
         self.ug2_spin = make_double_spinbox(
-            min_val=0, max_val=300, value=100,
+            min_val=0, max_val=device["ug2_max"], value=100,
             decimals=1, tooltip_key="tip.Manual_ug2_target",
+            keyboard_tracking=False,
         )
-        self.ug2_auto_cb = QCheckBox(t('manual.Auto'))
-        self.ug2_auto_cb.setToolTip(t("tip.Manual_auto_apply"))
-        ug2_row = QHBoxLayout()
-        ug2_row.addWidget(self.ug2_spin)
-        self.ug2_warn_slot = self._make_warn_slot()
-        ug2_row.addWidget(self.ug2_warn_slot)
-        ug2_row.addWidget(self.ug2_auto_cb)
-        self.ug2_btn = QPushButton(t('manual.Set'))
-        self.ug2_btn.setToolTip(t("tip.Manual_set_single"))
-        self.ug2_btn.clicked.connect(self._set_ug2)
-        ug2_row.addWidget(self.ug2_btn)
-        set_layout.addRow(t('common.Label_unit_colon', label=t('common.Ug2'), unit=t('common.V')), ug2_row)
+        self.ua_warn_slot, self.ug1_warn_slot, self.ug2_warn_slot = (self._make_warn_slot() for _ in range(3))
+        ua_row, self.ua_auto_cb, self.ua_btn = self._setpoint_row(self.ua_spin, self.ua_warn_slot, self._set_ua)
+        ug1_row, self.ug1_auto_cb, self.ug1_btn = self._setpoint_row(self.ug1_spin, self.ug1_warn_slot, self._set_ug1)
+        ug2_row, self.ug2_auto_cb, self.ug2_btn = self._setpoint_row(self.ug2_spin, self.ug2_warn_slot, self._set_ug2)
+        for name, row in (('common.Ua', ua_row), ('common.Ug1', ug1_row), ('common.Ug2', ug2_row)):
+            form.addRow(t('common.Label_unit_colon', label=t(name), unit=t('common.V')), row)
 
-        # Heater mode radio: Uh (voltage) vs Ih (current) — mutually exclusive in firmware
+    def _add_the_heater(self, form: QFormLayout, device: Dict[str, float]) -> None:
+        """Heater mode radio: Uh (voltage) vs Ih (current) — mutually exclusive
+        in firmware.
+
+        The fields here stand within the limits of the TESTER, not of the
+        tube: by hand the user does what he wants (a cathode is
+        rejuvenated above its card), and a run holds the card by itself."""
         self.heater_mode_group = QButtonGroup(self)
         self.heater_uh_radio = QRadioButton(
             t('common.Label_unit_colon', label=t('common.Uh'), unit=t('common.V'))
@@ -184,77 +257,54 @@ class ManualTab(QWidget):
         self.heater_mode_group.addButton(self.heater_uh_radio, 0)
         self.heater_mode_group.addButton(self.heater_ih_radio, 1)
         self.heater_mode_group.idToggled.connect(self._on_heater_mode_changed)
-
-        # Manual tab is DELIBERATELY not clamped to per-lamp uh_max/ih_max
-        # (ML-130): the scan path enforces the lamp-card caps, the manual
-        # tab is the operator's escape hatch for rejuvenation/experiments
-        # — device limits only. Do not "fix" this by wiring lamp.limits
-        # here.
         self.uh_spin = make_double_spinbox(
-            min_val=0, max_val=20, value=6.3,
+            min_val=0, max_val=device["uh_max"], value=6.3,
             step=0.1, decimals=2,
             tooltip_key="tip.Manual_uh_target",
+            keyboard_tracking=False,
         )
-        self.uh_auto_cb = QCheckBox(t('manual.Auto'))
-        self.uh_auto_cb.setToolTip(t("tip.Manual_auto_apply"))
-        uh_row = QHBoxLayout()
-        uh_row.addWidget(self.uh_spin)
-        self.uh_warn_lbl = self._make_heater_warn_label()
-        uh_row.addWidget(self.uh_warn_lbl)
-        uh_row.addWidget(self.uh_auto_cb)
-        self.uh_btn = QPushButton(t('manual.Set'))
-        self.uh_btn.setToolTip(t("tip.Manual_set_single"))
-        self.uh_btn.clicked.connect(self._set_uh)
-        uh_row.addWidget(self.uh_btn)
-        set_layout.addRow(self.heater_uh_radio, uh_row)
-
         self.ih_spin = make_double_spinbox(
-            min_val=0, max_val=5, value=0,
-            decimals=3, tooltip_key="tip.Manual_ih_target",
+            min_val=0, max_val=device["ih_max"], value=0,
+            # (Qt steps by one: with "Auto" a notch of the wheel put 1.3 A
+            # through a heater of 0.3)
+            step=0.01, decimals=3, tooltip_key="tip.Manual_ih_target",
+            keyboard_tracking=False,
         )
-        self.ih_auto_cb = QCheckBox(t('manual.Auto'))
-        self.ih_auto_cb.setToolTip(t("tip.Manual_auto_apply"))
-        ih_row = QHBoxLayout()
-        ih_row.addWidget(self.ih_spin)
-        self.ih_warn_lbl = self._make_heater_warn_label()
-        ih_row.addWidget(self.ih_warn_lbl)
-        ih_row.addWidget(self.ih_auto_cb)
-        self.ih_btn = QPushButton(t('manual.Set'))
-        self.ih_btn.setToolTip(t("tip.Manual_set_single"))
-        self.ih_btn.clicked.connect(self._set_ih)
-        ih_row.addWidget(self.ih_btn)
-        set_layout.addRow(self.heater_ih_radio, ih_row)
-
-        # Disable Ih controls initially (Uh mode is default)
+        # off-nominal markers
+        self.uh_warn_lbl, self.ih_warn_lbl = (self._make_warn_slot(WARNING_MARK) for _ in range(2))
+        uh_row, self.uh_auto_cb, self.uh_btn = self._setpoint_row(self.uh_spin, self.uh_warn_lbl, self._set_uh)
+        ih_row, self.ih_auto_cb, self.ih_btn = self._setpoint_row(self.ih_spin, self.ih_warn_lbl, self._set_ih)
+        form.addRow(self.heater_uh_radio, uh_row)
+        form.addRow(self.heater_ih_radio, ih_row)
         self._set_heater_controls_enabled(ih_mode=False)
 
+    def _add_the_anode(self, form: QFormLayout) -> None:
         self.anode_group = QButtonGroup(self)
-        self.anode_1 = QRadioButton("1")
-        self.anode_2 = QRadioButton("2")
+        self.anode_1, self.anode_2 = QRadioButton("1"), QRadioButton("2")
         self.anode_1.setChecked(True)
-        self.anode_group.addButton(self.anode_1, 1)
-        self.anode_group.addButton(self.anode_2, 2)
-        self.anode_1.setToolTip(t("tip.Anode_select"))
-        self.anode_2.setToolTip(t("tip.Anode_select"))
-        an_row = QHBoxLayout()
-        an_row.addWidget(self.anode_1)
-        an_row.addWidget(self.anode_2)
+        row = QHBoxLayout()
+        for number, button in enumerate((self.anode_1, self.anode_2), start=1):
+            self.anode_group.addButton(button, number)
+            button.setToolTip(t("tip.Anode_select"))
+            row.addWidget(button)
         self.an_set_btn = QPushButton(t('manual.Set'))
         self.an_set_btn.setToolTip(t("tip.Manual_set_an"))
         self.an_set_btn.clicked.connect(self._set_an)
-        an_row.addWidget(self.an_set_btn)
-        an_row.addStretch(1)
-        set_layout.addRow(t("lamp.Anode"), an_row)
+        row.addWidget(self.an_set_btn)
+        row.addStretch(1)
+        form.addRow(t("lamp.Anode"), row)
 
-        btn_row = QHBoxLayout()
+    def _build_the_buttons(self) -> QHBoxLayout:
         self.apply_all_btn = QPushButton(t('manual.Apply_All'))
         self.apply_all_btn.setToolTip(t("tip.Manual_apply_all"))
         self.apply_all_btn.clicked.connect(self._apply_all)
         self.read_all_btn = QPushButton(t('manual.Read_All'))
-        self.read_all_btn.setToolTip(t('tip.Read_all'))
+        self.read_all_btn.setToolTip(
+            t('tip.Read_all', apply_all=t('manual.Apply_All')))
         self.read_all_btn.clicked.connect(self._read_all)
         self.load_lamp_btn = QPushButton(t('manual.From_Lamp'))
-        self.load_lamp_btn.setToolTip(t('tip.From_lamp'))
+        self.load_lamp_btn.setToolTip(
+            t('tip.From_lamp', apply_all=t('manual.Apply_All')))
         self.load_lamp_btn.clicked.connect(self._load_from_lamp)
         self.reset_hv_btn = QPushButton(t('manual.Reset_HV'))
         self.reset_hv_btn.setToolTip(t('tip.Reset_HV'))
@@ -262,14 +312,11 @@ class ManualTab(QWidget):
         self.reset_all_btn = QPushButton(t('manual.Reset_All'))
         self.reset_all_btn.setToolTip(t("tip.Manual_reset_all"))
         self.reset_all_btn.clicked.connect(self._reset_all)
-        btn_row.addWidget(self.apply_all_btn)
-        btn_row.addWidget(self.read_all_btn)
-        btn_row.addWidget(self.load_lamp_btn)
-        btn_row.addWidget(self.reset_hv_btn)
-        btn_row.addWidget(self.reset_all_btn)
-        set_layout.addRow(btn_row)
-
-        return set_box
+        row = QHBoxLayout()
+        for button in (self.apply_all_btn, self.read_all_btn, self.load_lamp_btn,
+                       self.reset_hv_btn, self.reset_all_btn):
+            row.addWidget(button)
+        return row
 
     def _build_point_collection_group(self) -> QGroupBox:
         point_box = QGroupBox(t('manual.Single_Point'))
@@ -310,191 +357,143 @@ class ManualTab(QWidget):
         point_layout.addWidget(self.points_label)
 
         # Table for taken points
-        self.points_table = QTableWidget(0, 5)
-        self.points_table.setHorizontalHeaderLabels([
-            t('common.Ua'),
-            t('common.Ug1'),
-            t('common.Ug2'),
-            t('common.Ig2'),
-            t('common.Ia'),
-        ])
-        self.points_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
-        self.points_table.setMaximumHeight(150)
+        self.points_table = QTableWidget(0, len(_POINT_COLUMNS))
+        self.points_table.setHorizontalHeaderLabels([t(name) for _key, name, _written in _POINT_COLUMNS])
+        self.points_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        # (it shows them: a figure typed into it went nowhere)
+        self.points_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.points_table.setMaximumHeight(_POINTS_TABLE_H)
         point_layout.addWidget(self.points_table)
 
         return point_box
 
-    def _build_chart_controls_group(self) -> QGroupBox:
-        chart_ctrl_box = QGroupBox(t('manual.Chart_Controls'))
-        chart_ctrl_grid = QGridLayout(chart_ctrl_box)
-        chart_ctrl_grid.setContentsMargins(6, 6, 6, 6)
-        chart_ctrl_grid.setHorizontalSpacing(6)
-
-        self._ia_color = QColor(COLOR_IA)
-        self._ig2_color = QColor(COLOR_IG2)
-
-        # Ia line settings
-        self.ia_visible_cb = QCheckBox(t('common.Label_colon', label=t('common.Ia')))
-        self.ia_visible_cb.setChecked(True)
-        self.ia_visible_cb.toggled.connect(lambda on: self._toggle_curve("ia", on))
-        chart_ctrl_grid.addWidget(self.ia_visible_cb, 0, 0)
-        self.ia_color_btn = QPushButton()
-        self.ia_color_btn.setFixedSize(24, 24)
-        self.ia_color_btn.setStyleSheet(f"background-color: {self._ia_color.name()};")
-        self.ia_color_btn.setToolTip(t('tip.Ia_line_color'))
-        self.ia_color_btn.clicked.connect(lambda: self._pick_color("ia"))
-        chart_ctrl_grid.addWidget(self.ia_color_btn, 0, 1)
-        self.ia_width_spin = make_int_spinbox(
-            min_val=1, max_val=6, value=2,
-            tooltip_key="tip.Ia_line_width",
-            on_change=lambda _v: self._apply_pen("ia"),
-        )
-        chart_ctrl_grid.addWidget(self.ia_width_spin, 0, 2)
-
-        # Ig2 line settings
-        self.ig2_visible_cb = QCheckBox(t('common.Label_colon', label=t('common.Ig2')))
-        self.ig2_visible_cb.setChecked(True)
-        self.ig2_visible_cb.toggled.connect(lambda on: self._toggle_curve("ig2", on))
-        chart_ctrl_grid.addWidget(self.ig2_visible_cb, 0, 3)
-        self.ig2_color_btn = QPushButton()
-        self.ig2_color_btn.setFixedSize(24, 24)
-        self.ig2_color_btn.setStyleSheet(f"background-color: {self._ig2_color.name()};")
-        self.ig2_color_btn.setToolTip(t('tip.Ig2_line_color'))
-        self.ig2_color_btn.clicked.connect(lambda: self._pick_color("ig2"))
-        chart_ctrl_grid.addWidget(self.ig2_color_btn, 0, 4)
-        self.ig2_width_spin = make_int_spinbox(
-            min_val=1, max_val=6, value=2,
-            tooltip_key="tip.Ig2_line_width",
-            on_change=lambda _v: self._apply_pen("ig2"),
-        )
-        chart_ctrl_grid.addWidget(self.ig2_width_spin, 0, 5)
-
-        # Y from 0 checkbox
-        self.y_from_zero_cb = QCheckBox(t('manual.Y_from_0'))
-        self.y_from_zero_cb.setChecked(True)
-        self.y_from_zero_cb.setToolTip(t('tip.Y_from_0'))
-        self.y_from_zero_cb.toggled.connect(self._apply_y_from_zero)
-        chart_ctrl_grid.addWidget(self.y_from_zero_cb, 0, 6)
-
-        # Reset button
-        self.reset_chart_btn = QPushButton(t('manual.Reset_Chart'))
-        self.reset_chart_btn.setToolTip(t("tip.Manual_reset_chart"))
-        self.reset_chart_btn.clicked.connect(self._reset_ia_chart)
-        chart_ctrl_grid.addWidget(self.reset_chart_btn, 0, 7)
-
-        chart_ctrl_grid.setColumnStretch(8, 1)
-        return chart_ctrl_box
-
-    def _build_realtime_chart(self) -> pg.PlotWidget:
-        self.ia_plot = pg.PlotWidget(title=t('plot.Ia_Ig2_realtime'))
-        self.ia_plot.setLabel("left", t('plot.Ia_mA'), color=COLOR_IA)
-        self.ia_plot.setLabel("bottom", t('plot.Time_s'))
-        self.ia_plot.showGrid(x=True, y=True, alpha=DEFAULT_GRID_ALPHA)
-        self.ia_curve = self.ia_plot.plot([], [], pen=pg.mkPen(COLOR_IA, width=2), name=t("common.Ia"))
-
-        # Second Y axis for Ig2
-        self.ig2_vb = pg.ViewBox()
-        self.ia_plot.scene().addItem(self.ig2_vb)
-        self.ia_plot.getAxis("right").linkToView(self.ig2_vb)
-        self.ig2_vb.setXLink(self.ia_plot)
-        self.ia_plot.showAxis("right")
-        self.ia_plot.getAxis("right").setLabel(t('plot.Ig2_mA'), color=COLOR_IG2)
-        self.ig2_curve = pg.PlotCurveItem(pen=pg.mkPen(COLOR_IG2, width=2))
-        self.ig2_vb.addItem(self.ig2_curve)
-
-        # Keep Ig2 view synced on resize
-        self.ia_plot.getViewBox().sigResized.connect(self._sync_ig2_view)
-
-        # Disable Y auto-range initially (Y from 0 is on by default)
-        self.ia_plot.enableAutoRange(axis="y", enable=False)
-        self.ig2_vb.enableAutoRange(axis="y", enable=False)
-
-        # Legend
-        legend = self.ia_plot.addLegend(offset=(60, 10))
-        legend.addItem(self.ia_curve, t('common.Ia'))
-        legend.addItem(self.ig2_curve, t('common.Ig2'))
-
-        return self.ia_plot
-
     def _get_client_or_warn(self) -> Optional[LM19Serial]:
         client = self.get_client()
-        if not client or not client.is_open():
-            QMessageBox.warning(self, t('msg.COM'), t('msg.Connect_first'))
-            return None
-        return client
+        return client if port_is_open(self, client) else None
+
+    def _client_to_write(self) -> Optional[LM19Serial]:
+        """The tester, while it may be commanded from here; else why not is
+        told."""
+        return self._get_client_or_warn() if self._can_write_or_warn() else None
 
     def _can_write_or_warn(self) -> bool:
-        if self.get_write_locked():
-            QMessageBox.warning(self, t('msg.Reset_all_title'), t('msg.Emergency_write_block'))
+        return may_command(self, t('msg.Not_sent_title'), "Manual write blocked",
+                           locked=self.get_write_locked(), owner=self.get_hw_busy())
+
+    def _write(self, client: LM19Serial, channel: str, value: int, *,
+               anode: Optional[int] = None) -> bool:
+        """One setpoint to the tester. A port in trouble is told to the
+        owner of the window and answered with False — never raised out of
+        a button's slot, where nobody would hear it.
+
+        What feeds the tube does not go out over an error of the tester: it
+        obeys after a trip, its anode trips no second time, and the voltage
+        stands on the short. A voltage for the tube goes to its *anode*;
+        the tube is moved there with its voltages off. Whatever goes out is
+        confirmed by the tester (``send_by_hand``).
+
+        No button is heard until this returns, the emergency stop among
+        them: it waits for no reading of the poll."""
+        try:
+            with client.goes_first():
+                if channel == PARAM_AN:
+                    self._move_to_anode(client, value)
+                else:
+                    if anode is not None and value:
+                        self._move_to_anode(client, anode)
+                    send_by_hand(client, channel, value)
+        except ProtectionStands as trip:
+            log.warning("Manual write of %s=%s refused: %s", channel, value, trip)
+            # (the second copy of the command may have come after the trip)
+            self._write_all(client, [(OUTPUT_SCREEN, 0), (OUTPUT_ANODE, 0)])
+            say_of_a_trip(self, trip.error)
             return False
-        busy = self.get_hw_busy()
-        if busy:
-            log.warning("Manual write blocked — hardware busy: %s", busy)
-            QMessageBox.warning(self, t('msg.Reset_all_title'), t('msg.Hw_busy'))
+        except PORT_ERRORS as exc:
+            log.warning("Manual write of %s failed: %s", channel, exc)
+            self.on_write_failed(channel, exc)
             return False
+        self.on_written(channel, value)
         return True
 
+    def _write_all(self, client: LM19Serial,
+                   steps: Sequence[Tuple[str, int]]) -> bool:
+        """Setpoints one after another, stopping at the first that does
+        not get through: what follows it was planned on top of it."""
+        return all(self._write(client, channel, value)
+                   for channel, value in steps)
+
+    def _move_to_anode(self, client: LM19Serial, anode: int) -> None:
+        if put_on_anode(client, anode):
+            self.on_switched_off(anode)
+
+    def _feed(self, client: LM19Serial, channel: str, value: int) -> None:
+        """A voltage for the anode or the screen goes to the anode of the
+        switch beside it. The tester stands on the one its last run put it
+        on: a pentode fed there has its screen on and no anode beside it."""
+        # (under the question an emergency stop may have been pressed)
+        if not value or (self._on_its_anode_or_confirmed() and self._can_write_or_warn()):
+            self._write(client, channel, value,
+                        anode=int(self.anode_group.checkedId()))
+
     def _set_an(self) -> None:
-        if not self._can_write_or_warn():
-            return
-        client = self._get_client_or_warn()
-        if not client:
-            return
-        client.set_param("An", int(self.anode_group.checkedId()))
+        client = self._client_to_write()
+        if client:
+            self._write(client, PARAM_AN, int(self.anode_group.checkedId()))
 
     def _set_ua(self) -> None:
-        if not self._can_write_or_warn():
-            return
-        client = self._get_client_or_warn()
-        if not client:
-            return
-        # Working-point command → SET feedforward (plan B).
-        value = int(round(self.get_calibration().apply_set(
-            "ua", self.ua_spin.value())))
-        client.set_param("Ua", value)
+        client = self._client_to_write()
+        if client:
+            # Working-point command → SET feedforward.
+            self._feed(client, PARAM_UA, int(round(self.get_calibration().command_for(
+                CHANNEL_UA, self.ua_spin.value()))))
 
     def _set_ug1(self) -> None:
-        if not self._can_write_or_warn():
-            return
-        client = self._get_client_or_warn()
-        if not client:
-            return
-        # Spinbox holds negative volts — same canonical domain as
-        # apply_set("ug1", …), so the value passes through unchanged.
-        value = self.get_calibration().apply_set("ug1", self.ug1_spin.value())
-        client.set_param("Ug1", encode_ug1(value))
+        client = self._client_to_write()
+        if client:
+            # Spinbox holds negative volts — same canonical domain as
+            # apply_set("ug1", …), so the value passes through unchanged.
+            self._write(client, PARAM_UG1, encode_ug1(self.get_calibration().apply_set(
+                CHANNEL_UG1, self.ug1_spin.value())))
 
     def _set_ug2(self) -> None:
-        if not self._can_write_or_warn():
-            return
-        client = self._get_client_or_warn()
-        if not client:
-            return
-        value = int(round(self.get_calibration().apply_set(
-            "ug2", self.ug2_spin.value())))
-        client.set_param("Ug2", value)
+        client = self._client_to_write()
+        if client:
+            self._feed(client, PARAM_UG2, int(round(self.get_calibration().command_for(
+                CHANNEL_UG2, self.ug2_spin.value()))))
 
     def _set_uh(self) -> None:
-        if not self._can_write_or_warn():
-            return
-        client = self._get_client_or_warn()
+        client = self._client_to_write()
         if not client:
             return
-        client.set_param("Uh", encode_uh(self.get_calibration().apply_set(
-            "uh", self.uh_spin.value())))
         # Zeroing the inactive heater channel stays raw:
         # apply_set(0) == offset could command a non-zero value.
-        client.set_param("Ih", 0)
+        if self.uh_spin.value() <= 0:
+            self._switch_the_heater_off(client)
+            return
+        self._write_all(client, [
+            (PARAM_UH, encode_uh(self.get_calibration().apply_set(
+                CHANNEL_UH, self.uh_spin.value()))),
+            (PARAM_IH, 0),
+        ])
 
     def _set_ih(self) -> None:
-        if not self._can_write_or_warn():
-            return
-        client = self._get_client_or_warn()
+        client = self._client_to_write()
         if not client:
             return
-        client.set_param("Ih", encode_ih(self.get_calibration().apply_set(
-            "ih", self.ih_spin.value())))
-        client.set_param("Uh", 0)  # raw zero — see _set_uh
+        if self.ih_spin.value() <= 0:
+            self._switch_the_heater_off(client)
+            return
+        self._write_all(client, [
+            (PARAM_IH, encode_ih(self.get_calibration().apply_set(
+                CHANNEL_IH, self.ih_spin.value()))),
+            (PARAM_UH, 0),  # raw zero — see _set_uh
+        ])
+
+    def _switch_the_heater_off(self, client: LM19Serial) -> None:
+        """A heater set to zero: both channels, raw, and the window hears of
+        it as of any reset - a line elsewhere may call the heater on."""
+        if self._write_all(client, [(channel, 0) for channel in HEATER_OUTPUTS]):
+            self.on_reset_outcome(ResetOutcome(zeroed=HEATER_OUTPUTS))
 
     @staticmethod
     def _make_warn_slot(glyph: str = "") -> QLabel:
@@ -511,13 +510,9 @@ class ManualTab(QWidget):
         policy.setRetainSizeWhenHidden(True)
         lbl.setSizePolicy(policy)
         if glyph:
-            lbl.setStyleSheet(f"color: {COLOR_ORANGE};")
+            lbl.setStyleSheet(text_color_style(COLOR_ORANGE))
             lbl.setVisible(False)
         return lbl
-
-    def _make_heater_warn_label(self) -> QLabel:
-        """Inline off-nominal marker shown next to a heater spinbox."""
-        return self._make_warn_slot(_HEATER_WARN_GLYPH)
 
     def refresh_heater_setpoint_warnings(self) -> None:
         """Flag heater setpoints that are off the selected lamp's rating.
@@ -529,7 +524,7 @@ class ManualTab(QWidget):
         while the value is still merely questionable, the dialog only when
         it is far enough out to be worth interrupting for.
         """
-        lamp = self.get_current_lamp() if callable(self.get_current_lamp) else None
+        lamp = self.get_current_lamp()
         for spin, label, nominal, other_nominal, unit in (
             (self.uh_spin, self.uh_warn_lbl,
              lamp.uh if lamp else 0.0, lamp.ih if lamp else 0.0,
@@ -561,37 +556,63 @@ class ManualTab(QWidget):
     def _on_heater_mode_changed(self, id_: int, checked: bool) -> None:
         if not checked:
             return
+        self.forget_what_waits()
         self._set_heater_controls_enabled(ih_mode=(id_ == 1))
 
     def _set_heater_controls_enabled(self, ih_mode: bool) -> None:
-        for w in (self.uh_spin, self.uh_auto_cb, self.uh_btn):
+        for w in (self.uh_spin, self.uh_auto_cb):
             w.setEnabled(not ih_mode)
-        for w in (self.ih_spin, self.ih_auto_cb, self.ih_btn):
+        for w in (self.ih_spin, self.ih_auto_cb):
             w.setEnabled(ih_mode)
+        self._offer_the_heater_buttons()
+
+    def _offer_the_heater_buttons(self) -> None:
+        """"Set" of the heater, by its voltage or by its current: of the one
+        that is chosen. The field of the other shows what is not in force,
+        and "Set" beside it took a heater off, or put 12.6 V on a tube heated
+        by 0.3 A."""
+        by_current = self.heater_ih_radio.isChecked()
+        self.uh_btn.setEnabled(not by_current and not self.get_write_locked())
+        self.ih_btn.setEnabled(by_current and not self.get_write_locked())
+
+    def set_write_controls_locked(self, locked: bool) -> None:
+        """The buttons here that feed the tube, for an emergency stop and for a
+        port opened or closed. (The resets are at hand like any Stop.)"""
+        self.forget_what_waits()
+        for button in (self.ua_btn, self.ug1_btn, self.ug2_btn, self.an_set_btn, self.apply_all_btn):
+            button.setEnabled(not locked)
+        self._offer_the_heater_buttons()
 
     def _read_all(self) -> None:
-        """Read current parameter values from device and populate spin boxes."""
+        """The setpoints the tester holds into the fields, as they were asked
+        for: "Apply All" puts back what stands. What it READS stands a little
+        off them, and three rounds of the two buttons took an anode from 250
+        to 235 V; and of a heater set by its voltage it reads a current too,
+        which nobody set."""
         client = self._get_client_or_warn()
         if not client:
             return
         try:
-            # Physical (calibrated) values — the spinboxes feed apply_set
-            # later, so both sides must live in the same domain. Ug1 stays
-            # negative end-to-end (decode_ug1 → apply_read → spinbox).
             cal = self.get_calibration()
-            self.ua_spin.setValue(cal.apply_read(
-                "ua", float(client.get_param("Ua", real=True))))
-            self.ug1_spin.setValue(cal.apply_read(
-                "ug1", decode_ug1(client.get_param("Ug1", real=True))))
-            self.ug2_spin.setValue(cal.apply_read(
-                "ug2", float(client.get_param("Ug2", real=True))))
-            self.uh_spin.setValue(cal.apply_read(
-                "uh", decode_uh(client.get_param("Uh", real=True))))
-            self.ih_spin.setValue(cal.apply_read(
-                "ih", decode_ih(client.get_param("Ih", real=True))))
-        except Exception as exc:
-            log.exception("Failed to read params from device")
-            QMessageBox.warning(self, t('msg.Error'), t('msg.Failed_to_read_params', error=exc))
+            with self._fields_filled_by_a_button(), client.reads_first():
+                for spin, name, channel, decode in (
+                        (self.ua_spin, PARAM_UA, CHANNEL_UA, float),
+                        (self.ug1_spin, PARAM_UG1, CHANNEL_UG1, decode_ug1),
+                        (self.ug2_spin, PARAM_UG2, CHANNEL_UG2, float),
+                        (self.uh_spin, PARAM_UH, CHANNEL_UH, decode_uh),
+                        (self.ih_spin, PARAM_IH, CHANNEL_IH, decode_ih)):
+                    spin.setValue(cal.asked_by(channel, decode(held(client, name))))
+                # ... and the anode they stand on: left on the first,
+                # "Apply All" moved a pentode of the second off its own
+                anode = self.anode_group.button(held(client, PARAM_AN))
+            if anode is not None:
+                anode.setChecked(True)
+            uh, ih = self.uh_spin.value(), self.ih_spin.value()
+            if uh > 0.0 or ih > 0.0:
+                (self.heater_uh_radio if uh > 0.0 else self.heater_ih_radio).setChecked(True)
+        except PORT_ERRORS as exc:
+            log.warning("Failed to read params from device: %s", exc)
+            QMessageBox.warning(self, t('msg.Error'), t('msg.Failed_to_read_params', error=why_nothing_is_read(exc)))
 
     def _load_from_lamp(self) -> None:
         """Load nominal parameters from the currently selected lamp into spin boxes."""
@@ -599,27 +620,44 @@ class ManualTab(QWidget):
         if not lamp:
             QMessageBox.warning(self, t('msg.Lamp'), t('msg.No_lamp_selected'))
             return
-        self.ua_spin.setValue(lamp.ua)
-        self.ug1_spin.setValue(lamp.ug1)
-        self.ug2_spin.setValue(lamp.ug2)
-        self.uh_spin.setValue(lamp.uh)
-        self.ih_spin.setValue(lamp.ih)
+        given = ((PARAM_UA, self.ua_spin, lamp.ua), (PARAM_UG1, self.ug1_spin, lamp.ug1),
+                 (PARAM_UG2, self.ug2_spin, lamp.ug2), (PARAM_UH, self.uh_spin, lamp.uh),
+                 (PARAM_IH, self.ih_spin, lamp.ih))
+        with self._fields_filled_by_a_button():
+            for _name, spin, value in given:
+                spin.setValue(value)
         # Auto-select heater mode based on lamp config
         if lamp.ih > 0:
             self.heater_ih_radio.setChecked(True)
         else:
             self.heater_uh_radio.setChecked(True)
+        # These voltages are of the system the card measures: on the other
+        # anode they would go to another one, and a pentode's screen would
+        # stand fed with its own anode left without a supply.
+        (self.anode_2 if lamp.measuring_anode == 2 else self.anode_1).setChecked(True)
+        # the 350 V of a 6L6G stood in the field as 300 without a word
+        beyond = [(name, value, spin.value()) for name, spin, value in given
+                  if not same_setpoint(name, value, spin.value())]
+        if beyond:
+            asked, stands = (", ".join(f"{one[0]} = {one[which]:g}" for one in beyond) for which in (1, 2))
+            QMessageBox.information(self, t('msg.Lamp'), t(
+                'msg.Card_beyond_the_tester', tube=lamp.tube_type, asked=asked, stands=stands))
 
     def load_from_conditions(self, conditions: Dict) -> None:
         """Load spinbox values from a measurement conditions dict."""
-        if "ua" in conditions:
-            self.ua_spin.setValue(float(conditions["ua"]))
-        if "ug1" in conditions:
-            self.ug1_spin.setValue(float(conditions["ug1"]))
-        if "ug2" in conditions:
-            self.ug2_spin.setValue(float(conditions["ug2"]))
-        if "uh" in conditions:
-            self.uh_spin.setValue(float(conditions["uh"]))
+        with self._fields_filled_by_a_button():
+            if "ua" in conditions:
+                self.ua_spin.setValue(float(conditions["ua"]))
+            if "ug1" in conditions:
+                self.ug1_spin.setValue(float(conditions["ug1"]))
+            if "ug2" in conditions:
+                self.ug2_spin.setValue(float(conditions["ug2"]))
+            uh, ih = (float(conditions.get(key) or 0.0) for key in ("uh", "ih"))
+            self.uh_spin.setValue(uh)
+            self.ih_spin.setValue(ih)
+        # heated as the record says: with the switch left as it stood, 250 V
+        # went to an EL84 on the 0.3 A of the tube before
+        (self.heater_ih_radio if ih > 0.0 >= uh else self.heater_uh_radio).setChecked(True)
         an = conditions.get("an")
         if an is not None:
             btn = self.anode_group.button(int(an))
@@ -638,15 +676,51 @@ class ManualTab(QWidget):
         for key, (spin, cb, setter) in params.items():
             timer = QTimer(self)
             timer.setSingleShot(True)
-            timer.setInterval(300)
+            timer.setInterval(_AUTO_APPLY_DELAY_MS)
             timer.timeout.connect(setter)
             self._auto_debounce[key] = timer
-            spin.valueChanged.connect(lambda _v, k=key, c=cb: self._on_auto_value_changed(k, c))
+            spin.valueChanged.connect(
+                lambda _v, k=key, s=spin, c=cb: self._auto_send(k, s, c))
+            # Enter, also on a figure that was left in the field before
+            spin.entered.connect(
+                lambda k=key, s=spin, c=cb: self._auto_send(k, s, c))
+            cb.toggled.connect(lambda _on: self.forget_what_waits())
 
-    def _on_auto_value_changed(self, key: str, cb: QCheckBox) -> None:
-        """Restart debounce timer if the corresponding Auto checkbox is checked."""
-        if cb.isChecked():
+    def _auto_send(self, key: str, spin: QDoubleSpinBox, cb: QCheckBox) -> None:
+        """With "Auto" ticked a figure goes to the tester by itself while
+        its field is in the user's hands: an arrow, the wheel, Enter.
+
+        A figure left behind — by a click elsewhere, for another window,
+        for a menu — stays in the field. It may be half typed, and the
+        click may be one on "Reset": sent on leaving, the voltage came
+        back on the tube right after the outputs were zeroed. (A menu and
+        another page of the window leave the focus where it is, and the
+        field ends the typing all the same.)"""
+        if (cb.isChecked() and spin.hasFocus() and spin.isVisible()
+                and QApplication.activePopupWidget() is None):
             self._auto_debounce[key].start()
+
+    def forget_what_waits(self) -> None:
+        """Nothing "Auto" was about to send goes any more: the outputs
+        are being reset or set all together, the tick or the heater mode
+        was changed, the port opened or closed."""
+        for timer in self._auto_debounce.values():
+            timer.stop()
+
+    @contextmanager
+    def _fields_filled_by_a_button(self) -> Iterator[None]:
+        """Fields filled from a card, a record or a reading wait for
+        "Apply All", which asks about the heater, commands the anode and
+        feeds the screen last. "Auto" sends what the USER changes, a
+        field at a time: sent by it, a card fed the screen before the
+        anode — and, of a tube measured on the other anode, left it fed
+        with no anode at all."""
+        try:
+            yield
+        finally:
+            # the wait of a change just made by the user goes too: at its
+            # end it would send the figure the button has put there
+            self.forget_what_waits()
 
     @staticmethod
     def _off_by_more_than_tolerance(value: float, reference: float,
@@ -671,7 +745,7 @@ class ManualTab(QWidget):
         starves a 6.3 V cathode. Without a selected lamp there is no
         nominal to compare against, so this contributes nothing.
         """
-        lamp = self.get_current_lamp() if callable(self.get_current_lamp) else None
+        lamp = self.get_current_lamp()
         if lamp is None:
             return []
         nominal = lamp.uh if use_uh else lamp.ih
@@ -693,7 +767,7 @@ class ManualTab(QWidget):
                   tube=lamp.tube_type,
                   pct=str(max(0, round(target / nominal * 100.0))))]
 
-    def _heater_ready_or_confirmed(self, client) -> bool:
+    def _heater_ready_or_confirmed(self, client: LM19Serial) -> bool:
         """Gate Apply All on the heater being at a sane operating point.
 
         Apply All commands the heater and the HV in one shot, so on a cold
@@ -714,25 +788,23 @@ class ManualTab(QWidget):
         fmt = "%.2f" if use_uh else "%.3f"
         try:
             now = read_heater_level(client, use_uh, self.get_calibration())
-        except (OSError, ValueError, RuntimeError, TimeoutError,
-                SerialException) as exc:
+        except PORT_ERRORS as exc:
             # Cannot confirm the heater state → apply nothing. Silently
             # commanding HV on an unknown heater is the failure this gate
             # exists to prevent.
             log.warning("Apply All blocked — heater read failed: %s", exc)
             QMessageBox.warning(self, t("msg.Heater_warning"),
-                                t("manual.Heater_read_failed", error=str(exc)))
+                                t("manual.Heater_read_failed", error=why_nothing_is_read(exc)))
             return False
 
         tolerance_pct = float(
             self.get_app_config().manual_heater_tolerance_pct)
         reasons = self._heater_setpoint_reasons(
             use_uh, target, unit, fmt, tolerance_pct)
-        near_zero = HEATER_NEAR_ZERO_V if use_uh else HEATER_NEAR_ZERO_A
         if target <= 0:
             reasons.append(t("manual.Heater_reason_setpoint_zero",
                              now=fmt % now, unit=unit))
-        elif now < near_zero:
+        elif not heater_is_on(now, by_voltage=use_uh):
             reasons.append(t("manual.Heater_reason_off",
                              now=fmt % now, target=fmt % target, unit=unit))
         elif self._off_by_more_than_tolerance(now, target, tolerance_pct):
@@ -752,101 +824,142 @@ class ManualTab(QWidget):
         )
         return reply == QMessageBox.Yes
 
+    def _on_its_anode_or_confirmed(self) -> bool:
+        """A pentode on the anode of the other system has none beside its
+        screen, and no protection of a run stands by here: the whole cathode
+        current goes to the screen until somebody looks. Who said yes is not
+        asked again of that tube on that anode: "Auto" sends every step."""
+        lamp, chosen = self.get_current_lamp(), int(self.anode_group.checkedId())
+        if (lamp is None or self.ug2_spin.value() <= 0
+                or lamp.only_anode in (None, chosen)
+                or self._fed_off_its_anode == (lamp.tube_type, chosen)):
+            return True
+        log.warning("Manual: %s has its anode on %s, anode %s is chosen",
+                    lamp.tube_type, lamp.only_anode, chosen)
+        if QMessageBox.question(
+                self, t("msg.Other_anode_title"),
+                t("manual.Not_on_its_anode", tube=lamp.tube_type,
+                  own=lamp.only_anode, chosen=chosen),
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+        ) != QMessageBox.Yes:
+            return False
+        self._fed_off_its_anode = (lamp.tube_type, chosen)
+        return True
+
     def _apply_all(self) -> None:
-        if not self._can_write_or_warn():
+        # whatever the answer to its question is, nothing goes beside it
+        self.forget_what_waits()
+        client = self._client_to_write()
+        # (under the questions an emergency stop may have been pressed)
+        if (not client or not self._on_its_anode_or_confirmed() or not self._heater_ready_or_confirmed(client)
+                or not self._can_write_or_warn()):
             return
-        client = self._get_client_or_warn()
-        if not client:
-            return
-        if not self._heater_ready_or_confirmed(client):
-            return
-        # Safe order: An, Heater (active first then zero inactive to avoid
-        # PWM dropout), drop HV before changing Ug1 to prevent Ia surge
-        # if bias becomes less negative, then reapply Ua/Ug2.
-        # Working points get SET feedforward (plan B); zeros and the An
-        # selector stay raw — apply_set(0) == offset could command a
-        # non-zero voltage during the safety drop.
+        # Safe order: the HV off before anything else - the relay of the
+        # anode is not switched under it, and a less negative Ug1 would make
+        # Ia surge - then An, the heater (active first, then zero inactive to
+        # avoid PWM dropout), Ug1, and Ua/Ug2 again.
+        # Working points get SET feedforward; zeros, those of the fields as
+        # well, and the An selector stay raw (``command_for``).
         cal = self.get_calibration()
-        client.set_param("An", int(self.anode_group.checkedId()))
         if self.heater_ih_radio.isChecked():
-            client.set_param("Ih", encode_ih(cal.apply_set("ih", self.ih_spin.value())))
-            client.set_param("Uh", 0)
+            heater = [(PARAM_IH, encode_ih(cal.command_for(CHANNEL_IH, self.ih_spin.value()))),
+                      (PARAM_UH, 0)]
         else:
-            client.set_param("Uh", encode_uh(cal.apply_set("uh", self.uh_spin.value())))
-            client.set_param("Ih", 0)
-        client.set_param("Ug2", 0)
-        client.set_param("Ua", 0)
-        client.set_param("Ug1", encode_ug1(cal.apply_set("ug1", self.ug1_spin.value())))
-        client.set_param("Ua", int(round(cal.apply_set("ua", self.ua_spin.value()))))
-        client.set_param("Ug2", int(round(cal.apply_set("ug2", self.ug2_spin.value()))))
+            heater = [(PARAM_UH, encode_uh(cal.command_for(CHANNEL_UH, self.uh_spin.value()))),
+                      (PARAM_IH, 0)]
+        self._write_all(client, [
+            (PARAM_UG2, 0),
+            (PARAM_UA, 0),
+            (PARAM_AN, int(self.anode_group.checkedId())),
+            *heater,
+            (PARAM_UG1, encode_ug1(cal.apply_set(CHANNEL_UG1, self.ug1_spin.value()))),
+            (PARAM_UA, int(round(cal.command_for(CHANNEL_UA, self.ua_spin.value())))),
+            (PARAM_UG2, int(round(cal.command_for(CHANNEL_UG2, self.ug2_spin.value())))),
+        ])
 
     def _reset_hv(self) -> None:
         """Reset only Ua, Ug1, Ug2 (keep heater running)."""
-        if not self._can_write_or_warn():
-            return
-        client = self._get_client_or_warn()
-        if not client:
-            return
-        # Reset in safe order: Ug2, Ug1, Ua
-        ug1_after_stop = self.get_app_config().ug1_after_stop
-        client.set_param("Ug2", 0)
-        client.set_param("Ug1", encode_ug1(ug1_after_stop))
-        client.set_param("Ua", 0)
+        self._reset(reset_heater=False)
 
     def _reset_all(self) -> None:
         """Reset all parameters including heater."""
-        if not self._can_write_or_warn():
-            return
+        self._reset(reset_heater=True)
+
+    def _reset(self, *, reset_heater: bool) -> None:
+        """Every output attempted whatever happened to the ones before;
+        what was and was not reached goes to the owner of the window.
+
+        Never refused: "another measurement is running, wait" was the answer
+        to it with 250 V on the tube. Over a run it is the Stop of that run,
+        which would put its next setpoint after these zeros - and of a test that
+        only waits for its preheat: it began ten seconds after the button, with
+        its 250 V."""
         client = self._get_client_or_warn()
         if not client:
             return
-        # Reset in safe order: Ug2, Ug1, Ua, heater (both Uh and Ih — the
-        # firmware drives the heater via either channel, so zero both).
-        ug1_after_stop = self.get_app_config().ug1_after_stop
-        client.set_param("Ug2", 0)
-        client.set_param("Ug1", encode_ug1(ug1_after_stop))
-        client.set_param("Ua", 0)
-        client.set_param("Uh", 0)
-        client.set_param("Ih", 0)
+        self.forget_what_waits()
+        drives = self.get_hw_busy()
+        only_warms = drives == HW_BUSY_PREHEAT and not reset_heater and not self.a_test_follows()
+        if drives not in (None, HW_BUSY_RESET) and not only_warms:
+            self.on_stop_the_run(reset_heater)
+            return
+        if only_warms:
+            # (it goes on, and takes a wire taken from it for a lost one)
+            with client.reads_first():
+                outcome = self._zeroed(client, reset_heater)
+        else:
+            # (the poll of a silent tester holds the wire for seconds)
+            with client.goes_first():
+                outcome = self._zeroed(client, reset_heater)
+        self.on_reset_outcome(outcome)
+
+    def _zeroed(self, client: LM19Serial, reset_heater: bool) -> ResetOutcome:
+        try:
+            return zero_outputs(client, self.get_app_config().ug1_after_stop,
+                                reset_heater=reset_heater, confirm=True)
+        except WireTaken:
+            # (a thread of Windows takes everything off this moment)
+            return nothing_reset(reset_heater)
 
     def _take_point(self) -> None:
         client = self._get_client_or_warn()
         if not client:
             return
         try:
-            ia_raw = client.get_param("Ia", real=True)
-            ig2_raw = client.get_param("Ig2", real=True)
-            ua_raw = client.get_param("Ua", real=True)
-            ug1_raw = client.get_param("Ug1", real=True)
-            ug2_raw = client.get_param("Ug2", real=True)
-            uh_raw = client.get_param("Uh", real=True)
-            ih_raw = client.get_param("Ih", real=True)
-
-            cal = self.get_calibration()
-            point = {
-                "ua": cal.apply_read("ua", float(ua_raw)),
-                "ug1": cal.apply_read("ug1", decode_ug1(ug1_raw)),
-                "ug2": cal.apply_read("ug2", float(ug2_raw)),
-                "ia": cal.apply_read("ia", decode_ia(ia_raw)),
-                "ig2": cal.apply_read("ig2", decode_ig2(ig2_raw)),
-                "uh": cal.apply_read("uh", decode_uh(uh_raw)),
-                "ih": cal.apply_read("ih", decode_ih(ih_raw)),
-            }
+            with client.reads_first():
+                point = everything_read(client, self.get_calibration())
+                anode = client.get_param(PARAM_AN)
+            error = int(point.pop("er"))
+            if error:
+                # (its protection has taken everything off: a point of nothing)
+                raise ProtectionStands(error)
             self.manual_points.append(point)
+            lamp = self.get_current_lamp()
+            self._lamps_of_points.append(
+                (lamp.tube_type if lamp else "", self.get_lamp_id()))
+            self._anodes_of_points.append(anode)
             self._update_points_table()
             self.points_label.setText(t('manual.Points_taken', count=len(self.manual_points)))
-        except Exception as exc:
-            log.exception("Failed to take manual measurement point")
-            QMessageBox.warning(self, t('msg.Error'), t('msg.Failed_to_take_point', error=exc))
+        except PORT_ERRORS as exc:
+            log.warning("Failed to take manual measurement point: %s", exc)
+            QMessageBox.warning(self, t('msg.Error'), t('msg.Failed_to_take_point', error=why_nothing_is_read(exc)))
+
+    def lamps_of_points(self) -> Set[Tuple[str, str]]:
+        """The lamps, type and ID, that stood on the Measure tab while the
+        points were taken."""
+        return {(tube, lamp_id) for tube, lamp_id in self._lamps_of_points if tube}
+
+    def anode_of(self, point: Dict) -> int:
+        """The anode of the tester a point of the table was taken on (0: it is
+        none of them): a double triode has a tube on each."""
+        return next((anode for taken, anode in zip(self.manual_points, self._anodes_of_points)
+                     if taken is point), 0)
 
     def _update_points_table(self) -> None:
         self.points_table.setRowCount(len(self.manual_points))
-        for row, p in enumerate(self.manual_points):
-            self.points_table.setItem(row, 0, QTableWidgetItem(f"{p['ua']:.1f}"))
-            self.points_table.setItem(row, 1, QTableWidgetItem(f"{p['ug1']:.2f}"))
-            self.points_table.setItem(row, 2, QTableWidgetItem(f"{p['ug2']:.1f}"))
-            self.points_table.setItem(row, 3, QTableWidgetItem(f"{p['ig2']:.2f}"))
-            self.points_table.setItem(row, 4, QTableWidgetItem(f"{p['ia']:.2f}"))
+        for row, point in enumerate(self.manual_points):
+            for column, (key, _name, written) in enumerate(_POINT_COLUMNS):
+                self.points_table.setItem(row, column, QTableWidgetItem(format(point[key], written)))
 
     def _add_to_main_plot(self) -> None:
         if not self.manual_points:
@@ -858,126 +971,29 @@ class ManualTab(QWidget):
     def _copy_points_to_clipboard(self) -> None:
         if not self.manual_points:
             return
-        headers = [t('common.Ua'), t('common.Ug1'), t('common.Ug2'), t('common.Ig2'), t('common.Ia')]
-        lines = ["\t".join(headers)]
-        for p in self.manual_points:
-            lines.append(f"{p['ua']:.1f}\t{p['ug1']:.2f}\t{p['ug2']:.1f}\t{p['ig2']:.2f}\t{p['ia']:.2f}")
+        lines = ["\t".join(t(name) for _key, name, _written in _POINT_COLUMNS)]
+        lines += ["\t".join(format(point[key], written) for key, _name, written in _POINT_COLUMNS)
+                  for point in self.manual_points]
         QGuiApplication.clipboard().setText("\n".join(lines))
 
     def _save(self) -> None:
-        """Trigger save: measure SRK and save measurement via callback."""
+        """Save what was measured by hand: the S/R/K, and the points taken where
+        their box is ticked."""
         include = self.include_points_cb.isChecked()
         points = list(self.manual_points) if include else []
-        self.on_save(points, include)
-
-    def set_save_enabled(self, enabled: bool) -> None:
-        """Enable/disable save button (called during SRK measurement)."""
-        self.save_btn.setEnabled(enabled)
+        self.on_save(points)
 
     def _clear_points(self) -> None:
         self.manual_points = []
+        self._lamps_of_points = []
+        self._anodes_of_points = []
         self.points_table.setRowCount(0)
         self.points_label.setText(t('manual.Points_taken', count=0))
-
-    def _toggle_curve(self, curve_id: str, visible: bool) -> None:
-        """Show or hide a curve and its Y axis."""
-        if curve_id == "ia":
-            self.ia_curve.setVisible(visible)
-            self.ia_plot.getAxis("left").setVisible(visible)
-        else:
-            self.ig2_curve.setVisible(visible)
-            self.ia_plot.getAxis("right").setVisible(visible)
-
-    def _pick_color(self, curve_id: str) -> None:
-        """Open color dialog for the given curve and apply."""
-        if curve_id == "ia":
-            old = self._ia_color
-        else:
-            old = self._ig2_color
-        color = QColorDialog.getColor(old, self, t('msg.Choose_color', name=curve_id.upper()))
-        if not color.isValid():
-            return
-        if curve_id == "ia":
-            self._ia_color = color
-            self.ia_color_btn.setStyleSheet(f"background-color: {color.name()};")
-        else:
-            self._ig2_color = color
-            self.ig2_color_btn.setStyleSheet(f"background-color: {color.name()};")
-        self._apply_pen(curve_id)
-
-    def _apply_pen(self, curve_id: str) -> None:
-        """Update pen for the given curve from current color/width settings."""
-        if curve_id == "ia":
-            pen = pg.mkPen(self._ia_color.name(), width=self.ia_width_spin.value())
-            self.ia_curve.setPen(pen)
-            self.ia_plot.setLabel("left", t('plot.Ia_mA'), color=self._ia_color.name())
-        else:
-            pen = pg.mkPen(self._ig2_color.name(), width=self.ig2_width_spin.value())
-            self.ig2_curve.setPen(pen)
-            self.ia_plot.getAxis("right").setLabel(t('plot.Ig2_mA'), color=self._ig2_color.name())
-
-    def _apply_y_from_zero(self, checked: bool) -> None:
-        """Toggle Y-from-0 mode: when on, Y axes auto-scale but start from 0."""
-        if checked:
-            self.ia_plot.enableAutoRange(axis="y", enable=False)
-            self.ig2_vb.enableAutoRange(axis="y", enable=False)
-            self._update_y_ranges()
-        else:
-            self.ia_plot.enableAutoRange(axis="y", enable=True)
-            self.ig2_vb.enableAutoRange(axis="y", enable=True)
-
-    def _update_y_ranges(self) -> None:
-        """Set Y ranges from 0 to max of visible data (with padding)."""
-        if not self.ia_data:
-            return
-        ia_max = max(self.ia_data)
-        ig2_max = max(self.ig2_data) if self.ig2_data else 0
-        pad = 1.1
-        self.ia_plot.setYRange(0, max(ia_max * pad, 0.1), padding=0)
-        self.ig2_vb.setYRange(0, max(ig2_max * pad, 0.1), padding=0)
-
-    def _sync_ig2_view(self) -> None:
-        """Keep Ig2 ViewBox geometry in sync with main plot."""
-        self.ig2_vb.setGeometry(self.ia_plot.getViewBox().sceneBoundingRect())
-
-    def _reset_ia_chart(self) -> None:
-        """Reset the real-time Ia/Ig2 chart."""
-        self.ia_start_time = None
-        self.ia_data = []
-        self.ig2_data = []
-        self.ia_time = []
-        self.ia_curve.setData([], [])
-        self.ig2_curve.setData([], [])
 
     def update_live_params(self, data: Dict) -> None:
         """Update live readings and real-time Ia chart."""
         calibration = self.get_calibration()
         self.live_panel.update_values(data, calibration)
-
-        ia_val = calibration.apply_read("ia", decode_ia(data["ia"]))
-
-        ig2_val = calibration.apply_read("ig2", decode_ig2(data["ig2"]))
-
-        if self.ia_start_time is None:
-            self.ia_start_time = time.time()
-            self.ia_data = []
-            self.ig2_data = []
-            self.ia_time = []
-
-        elapsed = time.time() - self.ia_start_time
-        self.ia_time.append(elapsed)
-        self.ia_data.append(ia_val)
-        self.ig2_data.append(ig2_val)
-
-        # Keep only last 60 seconds of data
-        max_history = 60.0
-        while self.ia_time and (elapsed - self.ia_time[0]) > max_history:
-            self.ia_time.pop(0)
-            self.ia_data.pop(0)
-            self.ig2_data.pop(0)
-
-        self.ia_curve.setData(self.ia_time, self.ia_data)
-        self.ig2_curve.setData(self.ia_time, self.ig2_data)
-
-        if self.y_from_zero_cb.isChecked():
-            self._update_y_ranges()
+        self.chart.add(
+            calibration.apply_read(CHANNEL_IA, decode_ia(data["ia"]), ia_range=data["ia_range"]),
+            calibration.apply_read(CHANNEL_IG2, decode_ig2(data["ig2"])))

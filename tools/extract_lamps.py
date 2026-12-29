@@ -21,15 +21,23 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from lm19.io_utils import write_json  # noqa: E402  (needs ROOT on sys.path)
+from lm19.constants import TOPOLOGY_PENTODE, TOPOLOGY_TRIODE
+from tools._curated import add_force_flag, refuse  # noqa: E402
 
 FIRMWARE = ROOT /".." /"LM19 firmware" / "TTesterLCD.c"
 OUT = ROOT / "config" / "lamps.json"
 LIMITS = ROOT / "config" / "lamp_limits.json"
 NAME_RE = re.compile(r"^(?P<raw_type>.+?)(?P<socket>[A-Z])(?P<anode>[0-9])(?P<warmup>[0-9])$")
-# ML-072: firmware service placeholder records are not lamps. PwrSupply
+# Firmware service placeholder records are not lamps. PwrSupply
 # used to be filtered only when a manual 6P18P existed, ForFutUse —
 # never.
 _PLACEHOLDER_TYPES = ("PwrSupply", "ForFutUse")
+# Tubes the firmware table puts on a panel socket their pinout does not
+# fit. PCC84: cathode, grid, anode of the first system on pins 1-3, grid,
+# cathode (two pins), anode of the second on 6-9 (Philips, 11.11.1954) --
+# socket G is wired for the ECC8x order and would put the anode supply on
+# a cathode and on a grid. It is measured through the external connector.
+_SOCKET_CORRECTIONS = {"PCC84": "J"}
 
 
 def _parse_name_meta(name: str) -> tuple[str, str, int, int]:
@@ -97,7 +105,7 @@ def parse_lamprom() -> list[dict]:
             "anodes": 2 if anode_sel in (1, 2) else 1,
             "warmup_s": warmup_s,
             "_anode_sel": anode_sel,
-            "topology": "triode" if ug2def == 0 else "pentode",
+            "topology": TOPOLOGY_TRIODE if ug2def == 0 else TOPOLOGY_PENTODE,
             "uh": uhdef / 10.0,
             "ih": ihdef / 100.0,
             "ug1": -ug1def / 10.0,
@@ -144,8 +152,13 @@ def parse_lamprom() -> list[dict]:
             out = dict(i)
             anode_sel = int(out.get("_anode_sel", 0))
             out["type"] = f"{base_type}_{anode_sel}" if anode_sel in (1, 2) else base_type
-            out["anodes"] = 1
-            out.pop("anode_default", None)
+            # each row measures its own system: the one of anode 2 has to
+            # name that anode, and only a two-anode card can
+            out["anodes"] = 2 if anode_sel == 2 else 1
+            if anode_sel == 2:
+                out["anode_default"] = 2
+            else:
+                out.pop("anode_default", None)
             out.pop("_anode_sel", None)
             merged.append(out)
     return merged
@@ -191,31 +204,25 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="BOOTSTRAP-ONLY: extract lamps from the LM19 firmware "
                     "into config/lamps.json (initial export).")
-    parser.add_argument(
-        "--force-overwrite", action="store_true",
-        help="required when config/lamps.json already exists: the file is "
-             "manually curated after the initial export; a re-run carries "
-             "over manually ADDED lamps but LOSES manual edits to "
-             "firmware-derived lamps")
+    add_force_flag(parser, "lamps.json is manually curated after the initial "
+                           "export; a re-run carries over manually ADDED lamps "
+                           "but LOSES manual edits to firmware-derived lamps")
     args = parser.parse_args(argv)
 
     existing = _load_existing()
     if OUT.exists() and not args.force_overwrite:
-        print(
-            f"REFUSED: {OUT} already exists.\n"
-            "extract_lamps.py is a bootstrap-only tool for the INITIAL "
-            "export. lamps.json is manually curated after that (manual "
-            "lamps, edited fields); a re-run overwrites this curation.\n"
-            "Re-run with --force-overwrite if you really mean it: manually "
-            "added lamps are carried over, manual edits to firmware lamps "
-            "are LOST.",
-            file=sys.stderr,
-        )
-        return 2
+        return refuse(
+            [OUT], "extract_lamps.py is a bootstrap-only tool for the INITIAL "
+                   "export. lamps.json is manually curated after that (manual "
+                   "lamps, edited fields); a re-run overwrites this curation: "
+                   "manually added lamps are carried over, manual edits to "
+                   "firmware lamps are LOST.")
 
     lamps = parse_lamprom()
-    # ML-072: unconditional (was gated on the manual 6P18P entry existing).
+    # Unconditional (was gated on the manual 6P18P entry existing).
     lamps = [x for x in lamps if x.get("type") not in _PLACEHOLDER_TYPES]
+    for lamp in lamps:
+        lamp["socket"] = _SOCKET_CORRECTIONS.get(lamp["type"], lamp["socket"])
     limits = _load_limits()
     if limits:
         _apply_limits(lamps, limits)
@@ -235,7 +242,7 @@ def main(argv: list[str] | None = None) -> int:
         lamps = [x for x in lamps if x.get("type") != "6P18P"]
         lamps.insert(0, manual_6p18p)
 
-    # ML-072 variant B: carry over manual lamps — types from the curated
+    # Carry over manual lamps — types from the curated
     # file absent from the firmware (e.g. GU-29); otherwise a forced run
     # would erase them.
     known_types = {x.get("type") for x in lamps}

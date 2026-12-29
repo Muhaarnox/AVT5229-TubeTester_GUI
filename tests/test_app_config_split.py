@@ -2,14 +2,13 @@
 
 import json
 import logging
-import sys
 from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-
 from lm19 import app_config
+from tests._operator_files import REAL_VIEW_CONFIG_PATH
+from tests.test_words_have_one_home import DEFAULTS_AND_THEIR_REGISTRIES
 
 
 def _write_json(path: Path, data: dict) -> None:
@@ -23,6 +22,8 @@ def _set_fake_project_root(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> P
     fake_module_path.parent.mkdir(parents=True, exist_ok=True)
     fake_module_path.write_text("# fake file for path resolution\n", encoding="utf-8")
     monkeypatch.setattr(app_config, "__file__", str(fake_module_path))
+    # the file of the look is looked for under this root as well
+    monkeypatch.setattr(app_config, "view_config_path", REAL_VIEW_CONFIG_PATH)
     return project_root
 
 
@@ -78,10 +79,7 @@ def test_load_split_configs_happy_path(monkeypatch: pytest.MonkeyPatch, tmp_path
             "ug1_settle_base_s": 0.2,
             "ug2_settle_per_volt_s": 0.004,
             "ug2_settle_base_s": 0.2,
-            "ug1_delta_v": 1.2,
             "ia_samples": 6,
-            "ig2_samples": 6,
-            "use_median": False,
             "emission_enabled_default": False,
             "emission_uh_ratio": 0.75,
             "emission_stable_warmup_ratio": 0.3,
@@ -104,9 +102,9 @@ def test_load_split_configs_happy_path(monkeypatch: pytest.MonkeyPatch, tmp_path
     assert cfg.log_level == "INFO"
     assert cfg.scan_ua_retries == 4
     assert cfg.srk_samples == 7
-    assert cfg.health_ug1_delta_v == 1.2
+    assert cfg.health_ia_samples == 6
     assert cfg.health_emission_uh_ratio == pytest.approx(0.75)
-    assert cfg.health_use_median is False
+    assert cfg.health_emission_enabled_default is False
     assert cfg.health_verdict_good_min == pytest.approx(77.0)
 
 
@@ -144,10 +142,7 @@ def test_missing_scan_file_warns_to_console_and_log(
             "ug1_settle_base_s": 0.15,
             "ug2_settle_per_volt_s": 0.002,
             "ug2_settle_base_s": 0.15,
-            "ug1_delta_v": 1.0,
             "ia_samples": 5,
-            "ig2_samples": 5,
-            "use_median": True,
             "emission_enabled_default": True,
             "emission_uh_ratio": 0.8,
             "emission_stable_warmup_ratio": 0.25,
@@ -274,75 +269,11 @@ def test_missing_required_health_keys_warns(
     assert any("health file missing keys" in rec.message for rec in caplog.records)
 
 
-def test_health_weight_defaults_match_dataclass(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """load_app_config fallback defaults must match AppConfig dataclass defaults.
+# -- generic loader — snapshot equivalence ----------------------------
+# It doubles as the map field <-> (file, key) that can be searched, in place of
+# the literals the loader had.
 
-    Pin: the ``.get()`` fallback values in ``load_app_config`` and the
-    dataclass field defaults must stay in sync; divergence (e.g.
-    weight_ia 0.30 vs 0.35) silently changes scoring depending on
-    whether the user has a config file or not.
-    """
-    root = _set_fake_project_root(monkeypatch, tmp_path)
-    cfg_dir = root / "config"
-    _write_json(cfg_dir / "app.json", {})
-    _write_json(cfg_dir / "scan.json", {
-        "ua_settle_per_volt_s": 0.002, "ua_settle_base_s": 0.15,
-        "ua_tolerance": 1.0, "ua_retries": 2,
-        "ug1_settle_per_volt_s": 0.02, "ug1_settle_base_s": 0.15,
-        "ug1_tolerance": 0.1, "ug1_retries": 2,
-        "ug2_settle_per_volt_s": 0.002, "ug2_settle_base_s": 0.15,
-        "ug2_tolerance": 1.0, "ug2_retries": 1,
-        "ia_samples": 2, "pig2_over_pct": 20.0,
-    })
-    _write_json(cfg_dir / "srk.json", {
-        "samples": 5, "settle_s": 1.0, "verify_retries": 3,
-        "ua_tolerance": 1.0, "ug2_tolerance": 1.0,
-        "settle_per_volt_s": 0.5, "settle_base_s": 1.0, "ug1_step": 0.04,
-    })
-    # health.json intentionally absent — load_app_config uses fallback defaults
-    cfg = app_config.load_app_config()
-    dc = app_config.AppConfig()
-
-    weight_fields = [
-        "health_weight_ia", "health_weight_s", "health_weight_rh",
-        "health_weight_screen", "health_weight_emission",
-    ]
-    for field in weight_fields:
-        assert getattr(cfg, field) == pytest.approx(getattr(dc, field)), (
-            f"{field}: load_app_config default {getattr(cfg, field)} "
-            f"!= AppConfig default {getattr(dc, field)}"
-        )
-
-
-
-# ── ML-054: cal_measure_* must be read from app.json ────────────────
-
-def test_cal_measure_keys_read_from_app_json(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
-) -> None:
-    """The fields existed in the dataclass and in app.json, but the loader
-    never read them - user edits were silently ignored (ML-054)."""
-    root = _set_fake_project_root(monkeypatch, tmp_path)
-    _write_json(root / "config" / "app.json",
-                {"cal_measure_samples": 25, "cal_measure_interval_ms": 500})
-    cfg = app_config.load_app_config()
-    assert cfg.cal_measure_samples == 25
-    assert cfg.cal_measure_interval_ms == 500
-    # Mutation-audit: int() -> float() survived (25.0 == 25).
-    # The value feeds make_int_spinbox(value=...) - PySide6 setValue
-    # raises TypeError on float, so the type IS load-bearing.
-    assert type(cfg.cal_measure_samples) is int
-    assert type(cfg.cal_measure_interval_ms) is int
-
-
-# -- ML-134: generic loader — snapshot equivalence --------------------
-# The table was extracted by an AST script from the pre-refactor
-# load_app_config (139 fields, zero default drift). It doubles as the
-# greppable field <-> (file, key) map replacing the loader's literals.
-
-# Auto-extracted from the pre-ML-134 load_app_config.
+# What the loader gave before it took its defaults from the dataclass.
 _LOADER_SNAPSHOT = {
     'amp_opt_ra_max_abs_kohm': ('app', 'amp_opt_ra_max_abs_kohm'),
     'amp_opt_ra_max_factor': ('app', 'amp_opt_ra_max_factor'),
@@ -358,6 +289,7 @@ _LOADER_SNAPSHOT = {
     'cal_measure_interval_ms': ('app', 'cal_measure_interval_ms'),
     'cal_measure_samples': ('app', 'cal_measure_samples'),
     'compare_matching_algorithm': ('app', 'compare_matching_algorithm'),
+    'compare_matching_group_rule': ('app', 'compare_matching_group_rule'),
     'debug_params': ('app', 'debug_params'),
     'debug_params_file': ('app', 'debug_params_file'),
     'default_com_port': ('app', 'default_com_port'),
@@ -386,11 +318,9 @@ _LOADER_SNAPSHOT = {
     'health_emission_uh_sweep_min_ratio': ('health', 'emission_uh_sweep_min_ratio'),
     'health_emission_uh_sweep_steps': ('health', 'emission_uh_sweep_steps'),
     'health_emission_enabled_default': ('health', 'emission_enabled_default'),
-    'health_emission_low_confidence_on_timeout': ('health', 'emission_low_confidence_on_timeout'),
     'health_emission_ratio_good_min': ('health', 'emission_ratio_good_min'),
     'health_emission_ratio_nominal': ('health', 'emission_ratio_nominal'),
     'health_emission_ratio_weak_min': ('health', 'emission_ratio_weak_min'),
-    'health_emission_restore_uh_timeout_s': ('health', 'emission_restore_uh_timeout_s'),
     'health_emission_sample_period_s': ('health', 'emission_sample_period_s'),
     'health_emission_stable_max_s': ('health', 'emission_stable_max_s'),
     'health_emission_stable_min_s': ('health', 'emission_stable_min_s'),
@@ -400,11 +330,17 @@ _LOADER_SNAPSHOT = {
     'health_emission_uh_ratio': ('health', 'emission_uh_ratio'),
     'health_ia_sample_delay_ms': ('health', 'ia_sample_delay_ms'),
     'health_ia_samples': ('health', 'ia_samples'),
-    'health_ig2_samples': ('health', 'ig2_samples'),
+    'health_op_hold_enabled_default': ('health', 'op_hold_enabled_default'),
+    'health_op_hold_s': ('health', 'op_hold_s'),
+    'health_op_hold_pa_pct': ('health', 'op_hold_pa_pct'),
+    'health_op_hold_pig2_pct': ('health', 'op_hold_pig2_pct'),
+    'health_op_hold_drift_mark_pct': ('health', 'op_hold_drift_mark_pct'),
+    'health_drift_mark_pct': ('health', 'drift_mark_pct'),
     'health_matching_algorithm': ('health', 'matching_algorithm'),
     'health_matching_anode': ('health', 'matching_anode'),
     'health_matching_bias_adjust_range_pct':
         ('health', 'matching_bias_adjust_range_pct'),
+    'health_matching_group_rule': ('health', 'matching_group_rule'),
     'health_matching_group_size': ('health', 'matching_group_size'),
     'health_matching_max_delta': ('health', 'matching_max_delta'),
     'health_matching_max_iq_imbalance_pct':
@@ -414,9 +350,8 @@ _LOADER_SNAPSHOT = {
     'health_matching_weight_ia': ('health', 'matching_weight_ia'),
     'health_matching_weight_r': ('health', 'matching_weight_r'),
     'health_matching_weight_s': ('health', 'matching_weight_s'),
-    'health_op_ramp_enabled': ('health', 'op_ramp_enabled'),
     'health_op_ug1_ramp_step_v': ('health', 'op_ug1_ramp_step_v'),
-    'health_outlier_trim_count': ('health', 'outlier_trim_count'),
+    'health_pa_plan_warn_pct': ('health', 'pa_plan_warn_pct'),
     'health_pa_safety_pct': ('health', 'pa_safety_pct'),
     'health_pig2_safety_pct': ('health', 'pig2_safety_pct'),
     'health_preheat_required_ratio': ('health', 'preheat_required_ratio'),
@@ -425,7 +360,6 @@ _LOADER_SNAPSHOT = {
     'health_ua_settle_base_s': ('health', 'ua_settle_base_s'),
     'health_ua_settle_per_volt_s': ('health', 'ua_settle_per_volt_s'),
     'health_ua_tolerance_v': ('health', 'ua_tolerance_v'),
-    'health_ug1_delta_v': ('health', 'ug1_delta_v'),
     'health_ug1_retries': ('health', 'ug1_retries'),
     'health_ug1_settle_base_s': ('health', 'ug1_settle_base_s'),
     'health_ug1_settle_per_volt_s': ('health', 'ug1_settle_per_volt_s'),
@@ -434,7 +368,6 @@ _LOADER_SNAPSHOT = {
     'health_ug2_settle_base_s': ('health', 'ug2_settle_base_s'),
     'health_ug2_settle_per_volt_s': ('health', 'ug2_settle_per_volt_s'),
     'health_ug2_tolerance_v': ('health', 'ug2_tolerance_v'),
-    'health_use_median': ('health', 'use_median'),
     'health_verdict_good_min': ('health', 'verdict_good_min'),
     'health_verdict_strong_min': ('health', 'verdict_strong_min'),
     'health_verdict_weak_min': ('health', 'verdict_weak_min'),
@@ -446,6 +379,7 @@ _LOADER_SNAPSHOT = {
     'heater_zero_warn_ih_a': ('app', 'heater_zero_warn_ih_a'),
     'heater_zero_warn_uh_v': ('app', 'heater_zero_warn_uh_v'),
     'ia_dead_threshold': ('app', 'ia_dead_threshold'),
+    'ia_hw_margin_pct': ('app', 'ia_hw_margin_pct'),
     'ig2_hw_margin_pct': ('app', 'ig2_hw_margin_pct'),
     'live_poll_during_test': ('app', 'live_poll_during_test'),
     'manual_heater_tolerance_pct': ('app', 'manual_heater_tolerance_pct'),
@@ -464,7 +398,24 @@ _LOADER_SNAPSHOT = {
     'ltspice_exe': ('app', 'ltspice_exe'),
     'ltspice_verify_dir': ('app', 'ltspice_verify_dir'),
     'read_param_timeout_s': ('app', 'read_param_timeout_s'),
+    'view_colormap': ('view', 'colormap'),
+    'view_font_pt': ('view', 'font_pt'),
+    'view_grid': ('view', 'grid'),
+    'view_label_detail': ('view', 'label_detail'),
+    'view_label_levels': ('view', 'label_levels'),
+    'view_labels': ('view', 'labels'),
+    'view_legend_corner': ('view', 'legend_corner'),
+    'view_legend_names': ('view', 'legend_names'),
+    'view_line_width': ('view', 'line_width'),
+    'view_marker_every': ('view', 'marker_every'),
+    'view_marker_hollow': ('view', 'marker_hollow'),
+    'view_marker_size': ('view', 'marker_size'),
+    'view_markers': ('view', 'markers'),
+    'view_overlay_style': ('view', 'overlay_style'),
+    'view_scale_cut': ('view', 'scale_cut'),
+    'view_tube_palette': ('view', 'tube_palette'),
     'report_ask': ('app', 'report_ask'),
+    'report_bw_print': ('app', 'report_bw_print'),
     'report_language': ('app', 'report_language'),
     'report_sections': ('app', 'report_sections'),
     'scan_comm_retries': ('scan', 'comm_retries'),
@@ -497,7 +448,6 @@ _LOADER_SNAPSHOT = {
     'serial_set_param_delay_s': ('app', 'serial_set_param_delay_s'),
     'serial_timeout_s': ('app', 'serial_timeout_s'),
     'serial_write_timeout_s': ('app', 'serial_write_timeout_s'),
-    'settle_s': ('app', 'settle_s'),
     'srk_samples': ('srk', 'samples'),
     'srk_settle_base_s': ('srk', 'settle_base_s'),
     'srk_settle_per_volt_s': ('srk', 'settle_per_volt_s'),
@@ -521,24 +471,32 @@ def _non_default_raw(f):
     d = f.default
     if f.name == "ig2_hw_margin_pct":
         return 55, 55                    # inside clamp [10..90], != 80
+    if f.name == "ia_hw_margin_pct":
+        return 55, 55                    # inside clamp [10..95], != 90
+    if f.name == "serial_timeout_s":
+        return 0.55, 0.55                # no more than a second, != 0.3
     if f.name in ("log_level", "log_file_level"):
-        return "debug", "DEBUG"
+        return "error", "ERROR"
     if f.type == "bool":
         return (not d), (not d)
     if f.type == "int":
         return d + 7, d + 7
     if f.type == "float":
         return float(d) + 1.25, float(d) + 1.25
+    if f.name in DEFAULTS_AND_THEIR_REGISTRIES:
+        # a word of a list: another one of it
+        another = sorted(set(DEFAULTS_AND_THEIR_REGISTRIES[f.name]) - {d})[0]
+        return another, another
     if f.type == "str":
         return str(d) + "_x", str(d) + "_x"
     raise AssertionError(f"unhandled field type {f.type!r} ({f.name})")
 
 
 class TestGenericLoaderEquivalence:
-    """ML-134: defaults live ONLY in the dataclass. The ML-054 ratchet
+    """Defaults live ONLY in the dataclass. The ratchet above
     survived the refactor in a stronger form: not 'the field is
     mentioned in kwargs' but 'each field really loads from its own
-    (file, key) and converts' — across all 139 fields."""
+    (file, key) and converts'."""
 
     def test_snapshot_covers_every_field(self) -> None:
         import dataclasses
@@ -563,10 +521,12 @@ class TestGenericLoaderEquivalence:
     ) -> None:
         """Every key of every file set to a non-default -> each field
         must (a) differ from the default and (b) equal the expected
-        value. Catches wrong file, key drift and lost conversion."""
+        value, in its own type: a spin box of whole numbers takes no 25.0.
+        Catches wrong file, key drift and lost conversion."""
         import dataclasses
         root = _set_fake_project_root(monkeypatch, tmp_path)
-        files: dict = {"app": {}, "scan": {}, "srk": {}, "health": {}}
+        files: dict = {"app": {}, "scan": {}, "srk": {}, "health": {},
+                       "view": {}}
         expected: dict = {}
         for f in dataclasses.fields(app_config.AppConfig):
             label, key = _LOADER_SNAPSHOT[f.name]
@@ -581,7 +541,7 @@ class TestGenericLoaderEquivalence:
         bad = []
         for f in dataclasses.fields(app_config.AppConfig):
             got = getattr(cfg, f.name)
-            if got != expected[f.name]:
+            if (type(got), got) != (type(expected[f.name]), expected[f.name]):
                 bad.append(f"{f.name}: got {got!r}, want "
                            f"{expected[f.name]!r}")
             elif got == getattr(dc, f.name):
@@ -631,6 +591,20 @@ class TestGenericLoaderEquivalence:
         assert cfg.log_file_level == "INFO"
         _write_json(root / "config" / "app.json", {"ig2_hw_margin_pct": 95})
         assert app_config.load_app_config().ig2_hw_margin_pct == 90  # upper
+
+    def test_the_share_of_the_anode_current_range_is_clamped(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+    ) -> None:
+        """At the top of its anode current range the instrument trips, so
+        the share a run keeps under stays below it — and above nothing."""
+        root = _set_fake_project_root(monkeypatch, tmp_path)
+        assert app_config.AppConfig().ia_hw_margin_pct == 90
+        _write_json(root / "config" / "app.json", {"ia_hw_margin_pct": 5})
+        assert app_config.load_app_config().ia_hw_margin_pct == 10
+        _write_json(root / "config" / "app.json", {"ia_hw_margin_pct": 100})
+        assert app_config.load_app_config().ia_hw_margin_pct == 95
+        _write_json(root / "config" / "app.json", {"ia_hw_margin_pct": 85})
+        assert app_config.load_app_config().ia_hw_margin_pct == 85
 
 
 # ── AppConfig → ScanSettings wiring (app/main_window_scan.py) ─────────
@@ -691,3 +665,35 @@ class TestScanSettingsWiring:
         stale = [n for n in sorted(_UI_SOURCED_SCAN_FIELDS)
                  if f"scan_{n}" in kwargs.get(n, "")]
         assert stale == [], f"now wired from config, drop from whitelist: {stale}"
+
+
+class TestTheShippedFilesHoldWhatIsRequired:
+    """A key a config file is required to hold is one the program reads
+    and ships: a required key the shipped file lacks warns of "missing
+    keys" at every start, and one no field reads is a requirement of
+    nothing — the keys of the Health file nothing read were required
+    there."""
+
+    REQUIRED = (("scan", app_config.SCAN_REQUIRED_KEYS),
+                ("srk", app_config.SRK_REQUIRED_KEYS),
+                ("health", app_config.HEALTH_REQUIRED_KEYS))
+
+    @pytest.mark.parametrize("label, required", REQUIRED,
+                             ids=[label for label, _keys in REQUIRED])
+    def test_the_shipped_file_holds_them(self, label: str,
+                                         required: tuple) -> None:
+        shipped = Path(__file__).resolve().parents[1] / "config" / (
+            f"{label}.json")
+        data = json.loads(shipped.read_text(encoding="utf-8"))
+        assert sorted(set(required) - set(data)) == []
+
+    @pytest.mark.parametrize("label, required", REQUIRED,
+                             ids=[label for label, _keys in REQUIRED])
+    def test_each_is_the_key_of_a_field(self, label: str,
+                                        required: tuple) -> None:
+        from dataclasses import fields
+        read = {key for name in (item.name for item in fields(
+                    app_config.AppConfig))
+                for file_label, key in [app_config.config_file_and_key(name)]
+                if file_label == label}
+        assert sorted(set(required) - read) == []

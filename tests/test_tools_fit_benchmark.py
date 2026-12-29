@@ -1,22 +1,21 @@
-"""#23 pins for tools/fit_benchmark.py.
+"""tools/fit_benchmark.py does what its options say.
 
-The old benchmark passed tube_type="t" (lookup_tube("t") -> None), so Koren
-reference seeding NEVER engaged — with or without --no-ref — and the --no-ref
-monkeypatch targeted a module attribute the from-import consumers never read.
-Both documented behaviors were fiction; these pins keep the fixed semantics.
+A tube_type lookup_tube() does not know leaves Koren without its reference
+seed, with or without --no-ref; a patch of --no-ref on a module attribute the
+from-import consumers do not read changes nothing. Either would go unseen:
+the table is printed all the same.
 """
 
 from __future__ import annotations
 
 import importlib.util
-import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
+from lm19.constants import MODEL_TYPE_KOREN, TOPOLOGY_TRIODE
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(PROJECT_ROOT))
 
 
 def _load_module():
@@ -43,7 +42,7 @@ class TestRefNameSemantics:
         stub.rms_error, stub.max_error, stub.params = 1.0, 2.0, {}
         with patch.object(fb, "fit_and_export_spice",
                           return_value=stub) as spice:
-            out = fb._fit_safe([{"ua": 1.0}], "triode", "koren", "EL84",
+            out = fb._fit_safe([{"ua": 1.0}], TOPOLOGY_TRIODE, MODEL_TYPE_KOREN, "EL84",
                                use_ref=use_ref)
         assert out is not None
         return spice.call_args[0][1]
@@ -64,7 +63,7 @@ class TestRefNameSemantics:
         'FAIL' cell indistinguishable from a legit non-convergence."""
         with patch.object(fb, "fit_and_export_spice",
                           side_effect=RuntimeError("boom")):
-            out = fb._fit_safe([{"ua": 1.0}], "triode", "koren", "X",
+            out = fb._fit_safe([{"ua": 1.0}], TOPOLOGY_TRIODE, MODEL_TYPE_KOREN, "X",
                                use_ref=True)
         assert out is None
         assert "boom" in capsys.readouterr().out
@@ -75,7 +74,7 @@ class TestRefNameSemantics:
         with patch.object(fb, "fit_and_export_spice",
                           side_effect=AttributeError("api drift")):
             with pytest.raises(AttributeError):
-                fb._fit_safe([{"ua": 1.0}], "triode", "koren", "X",
+                fb._fit_safe([{"ua": 1.0}], TOPOLOGY_TRIODE, MODEL_TYPE_KOREN, "X",
                              use_ref=True)
 
 
@@ -88,7 +87,3 @@ class TestSmoke:
         assert "Summary:" in out
         assert "E88CC" in out
         assert "FAIL" not in out
-
-
-if __name__ == "__main__":
-    pytest.main([__file__, "-v"])

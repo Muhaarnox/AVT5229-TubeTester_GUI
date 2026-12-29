@@ -1,0 +1,18 @@
+{
+  "labels": true,
+  "label_detail": "number",
+  "label_levels": true,
+  "marker_every": 1,
+  "marker_hollow": false,
+  "scale_cut": false,
+  "tube_palette": "standard",
+  "grid": "normal",
+  "legend_corner": "top_left",
+  "legend_names": false,
+  "font_pt": 9,
+  "line_width": 2.0,
+  "overlay_style": 0,
+  "markers": false,
+  "marker_size": 7,
+  "colormap": "viridis"
+}

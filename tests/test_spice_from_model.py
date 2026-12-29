@@ -15,20 +15,15 @@ Pins:
   a model, radio buttons grey out, the choice reaches the export path.
 """
 
-import os
-import sys
-from pathlib import Path
-
 import pytest
 
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-
+from app.export_manager import export_spice
 from lm19.spice_export import export_spice_from_model, fit_and_export_spice
 from lm19.tube_params import KorenParams
 from lm19.tube_sim import TubeModel, quick_pentode, quick_triode
 from lm19.amplifier.constants import (
     CIRCUIT_SE,
+    CIRCUIT_PP,
 )
 from lm19.constants import (
     TOPOLOGY_PENTODE,
@@ -38,6 +33,10 @@ from lm19.tube_model_base import (
     MODEL_TYPE_DEMPWOLF,
     MODEL_TYPE_KOREN,
 )
+from tests._spice_rig import AModel, SpiceExport
+
+
+POINTS = [{"ua": 1.0, "ug1": -1.0, "ia": 1.0}]
 
 
 @pytest.fixture(scope="module")
@@ -73,7 +72,7 @@ class TestKorenEquivalence:
         r = fit_and_export_spice(str(fit_sub), "T1", triode_points,
                                  topology=TOPOLOGY_TRIODE)
         model_sub = tmp_path / "model.sub"
-        export_spice_from_model(str(model_sub), _koren_model(r, "triode"),
+        export_spice_from_model(str(model_sub), _koren_model(r, TOPOLOGY_TRIODE),
                                 tube_type="T1", fit_info=_fit_info(r))
         assert model_sub.read_bytes() == fit_sub.read_bytes()
 
@@ -82,7 +81,7 @@ class TestKorenEquivalence:
         r = fit_and_export_spice(str(fit_sub), "T1", pentode_points_no_ig2,
                                  topology=TOPOLOGY_PENTODE)
         model_sub = tmp_path / "model.sub"
-        export_spice_from_model(str(model_sub), _koren_model(r, "pentode"),
+        export_spice_from_model(str(model_sub), _koren_model(r, TOPOLOGY_PENTODE),
                                 tube_type="T1", fit_info=_fit_info(r))
         assert model_sub.read_bytes() == fit_sub.read_bytes()
 
@@ -91,7 +90,7 @@ class TestKorenEquivalence:
         must land in the .sub verbatim."""
         r = fit_and_export_spice(str(tmp_path / "fit.sub"), "T1",
                                  triode_points, topology=TOPOLOGY_TRIODE)
-        model = _koren_model(r, "triode")
+        model = _koren_model(r, TOPOLOGY_TRIODE)
         model.koren.mu = 123.4567
         out = tmp_path / "tweaked.sub"
         export_spice_from_model(str(out), model, tube_type="T1")
@@ -102,7 +101,7 @@ class TestKorenEquivalence:
         r = fit_and_export_spice(str(tmp_path / "fit.sub"), "T1",
                                  triode_points, topology=TOPOLOGY_TRIODE)
         out = tmp_path / "m.sub"
-        export_spice_from_model(str(out), _koren_model(r, "triode"),
+        export_spice_from_model(str(out), _koren_model(r, TOPOLOGY_TRIODE),
                                 tube_type="T1")
         text = out.read_text(encoding="utf-8")
         assert "Fit quality" not in text
@@ -185,7 +184,7 @@ class TestVerificationUsesLoadedModel:
         _, pts = quick_triode("12AU7")
         r = fit_and_export_spice(str(tmp_path / "f.sub"), "T1", pts,
                                  topology=TOPOLOGY_TRIODE)
-        model = _koren_model(r, "triode")
+        model = _koren_model(r, TOPOLOGY_TRIODE)
         model.koren.mu = 55.5555
 
         def _no_refit(*a, **k):
@@ -207,11 +206,6 @@ class TestVerificationUsesLoadedModel:
 
 
 class TestSpiceDialogLoadedModel:
-    @pytest.fixture(scope="class")
-    def qapp(self):
-        from PySide6.QtWidgets import QApplication
-        return QApplication.instance() or QApplication([])
-
     def test_checkbox_disabled_without_model(self, qapp):
         from app.export_manager import SpiceExportDialog
         dlg = SpiceExportDialog(loaded_models={})
@@ -224,14 +218,14 @@ class TestSpiceDialogLoadedModel:
         still be usable."""
         from app.export_manager import SpiceExportDialog
         dlg = SpiceExportDialog(series_labels={},
-                                loaded_models={5: "koren"})
+                                loaded_models={5: MODEL_TYPE_KOREN})
         assert dlg.cb_use_loaded.isEnabled()
 
     def test_checkbox_follows_selected_source(self, qapp):
         from app.export_manager import SpiceExportDialog
         dlg = SpiceExportDialog(
             series_labels={1: "lamp A", 2: "lamp B"},
-            loaded_models={1: "dempwolf"})
+            loaded_models={1: MODEL_TYPE_DEMPWOLF})
         dlg.pp_tube_a_combo.setCurrentIndex(0)   # sid 1 — has a model
         assert dlg.cb_use_loaded.isEnabled()
         dlg.cb_use_loaded.setChecked(True)
@@ -241,186 +235,40 @@ class TestSpiceDialogLoadedModel:
         assert not dlg.use_loaded_model          # auto-unchecked
         assert all(rb.isEnabled() for rb in dlg._model_radios)
 
-    def test_export_path_uses_loaded_model(self, qapp, tmp_path,
-                                           monkeypatch):
-        import app.export_manager as em
-        import lm19.spice_export as spx
-        from PySide6.QtWidgets import QDialog
+    @pytest.mark.parametrize("model_sid", [0, 5], ids=[
+        "of the source", "the only one and no list of sources to choose from"])
+    def test_export_path_uses_loaded_model(self, tmp_path, monkeypatch, model_sid):
+        """As it is, with no fit. The subcircuit is called after the file,
+        its reference data are those of the tube."""
+        model = AModel()
+        out = SpiceExport(monkeypatch, tmp_path, loaded=True)
+        export_spice(parent=None, points=POINTS, tube_type="T1",
+                     series_models={model_sid: model})
+        assert out.as_is == [("m.sub", model)] and not out.fits
+        assert out.named == [("m.sub", "m", "T1")]
 
-        sentinel = object()
-
-        class _FakeDlg:
-            def __init__(self, parent=None, series_labels=None,
-                         loaded_models=None):
-                self.loaded_models = loaded_models
-
-            def exec(self):
-                return QDialog.DialogCode.Accepted
-
-            model_type = MODEL_TYPE_KOREN
-            generate_test_schematic = False
-            generate_amp_schematic = False
-            amp_circuit = "se"
-            r_load = "8"
-            f_low = 20.0
-            pp_tube_a_sid = None
-            pp_tube_b_sid = None
-            use_loaded_model = True
-
-            def source_sid(self):
-                return 0
-
-        captured = {}
-
-        def _fake_export(path, model, tube_type=None, mfg_date=""):
-            captured["model"] = model
-            Path(path).write_text("; stub .sub", encoding="utf-8")
-            from lm19.spice_export import SpiceFitResult
-            return SpiceFitResult(model_type=TOPOLOGY_TRIODE, algorithm=MODEL_TYPE_KOREN,
-                                  params={}, rms_error=None, max_error=None,
-                                  n_points=0, path=path)
-
-        def _no_refit(*a, **k):
-            raise AssertionError("refit despite use_loaded_model")
-
-        monkeypatch.setattr(em, "SpiceExportDialog", _FakeDlg)
-        monkeypatch.setattr(spx, "export_spice_from_model", _fake_export)
-        monkeypatch.setattr(spx, "fit_and_export_spice", _no_refit)
-        monkeypatch.setattr(
-            em.QFileDialog, "getSaveFileName",
-            staticmethod(lambda *a, **k: (str(tmp_path / "m.sub"), "")))
-        monkeypatch.setattr(em.QMessageBox, "information",
-                            staticmethod(lambda *a, **k: None))
-
-        em.export_spice(parent=None, points=[{"ua": 1.0, "ug1": -1.0,
-                                              "ia": 1.0}],
-                        tube_type="T1", series_models={0: sentinel})
-        assert captured["model"] is sentinel
-
-        # single model under an overlay sid, source combo at default 0:
-        # the fallback must still find it (UX fix)
-        captured.clear()
-        em.export_spice(parent=None, points=[{"ua": 1.0, "ug1": -1.0,
-                                              "ia": 1.0}],
-                        tube_type="T1", series_models={5: sentinel})
-        assert captured["model"] is sentinel
-
-    def test_no_silent_model_swap_with_visible_combo(self, qapp, tmp_path,
-                                                     monkeypatch):
+    def test_no_silent_model_swap_with_visible_combo(self, tmp_path, monkeypatch):
         """With a VISIBLE source combo a modelless selection must refit,
         never silently borrow the single model of another series
         (defense-in-depth mirror of the dialog-side guard)."""
-        import app.export_manager as em
-        import lm19.spice_export as spx
-        from PySide6.QtWidgets import QDialog
+        out = SpiceExport(monkeypatch, tmp_path, loaded=True)
+        export_spice(parent=None, points=POINTS, tube_type="T1",
+                     series_labels={1: "lamp A", 5: "model B"},
+                     series_models={5: AModel()})
+        assert out.fits == [("m.sub", POINTS, None)] and not out.as_is
 
-        class _FakeDlg:
-            def __init__(self, parent=None, series_labels=None,
-                         loaded_models=None):
-                pass
-
-            def exec(self):
-                return QDialog.DialogCode.Accepted
-
-            model_type = MODEL_TYPE_KOREN
-            generate_test_schematic = False
-            generate_amp_schematic = False
-            amp_circuit = "se"
-            r_load = "8"
-            f_low = 20.0
-            pp_tube_a_sid = None
-            pp_tube_b_sid = None
-            use_loaded_model = True   # stale checkbox state
-
-            def source_sid(self):
-                return 0              # modelless source selected
-
-        fitted, from_model = [], []
-
-        def _fake_fit(path, *a, **k):
-            fitted.append(path)
-            Path(path).write_text("; fit stub", encoding="utf-8")
-            from lm19.spice_export import SpiceFitResult
-            return SpiceFitResult(model_type=TOPOLOGY_TRIODE, algorithm=MODEL_TYPE_KOREN,
-                                  params={}, rms_error=1.0, max_error=2.0,
-                                  n_points=3, path=path)
-
-        monkeypatch.setattr(em, "SpiceExportDialog", _FakeDlg)
-        monkeypatch.setattr(spx, "fit_and_export_spice", _fake_fit)
-        monkeypatch.setattr(spx, "export_spice_from_model",
-                            lambda *a, **k: from_model.append(a))
-        monkeypatch.setattr(
-            em.QFileDialog, "getSaveFileName",
-            staticmethod(lambda *a, **k: (str(tmp_path / "s.sub"), "")))
-        monkeypatch.setattr(em.QMessageBox, "information",
-                            staticmethod(lambda *a, **k: None))
-
-        em.export_spice(parent=None,
-                        points=[{"ua": 1.0, "ug1": -1.0, "ia": 1.0}],
-                        tube_type="T1",
-                        series_labels={1: "lamp A", 5: "model B"},
-                        series_models={5: object()})
-        assert fitted and not from_model
-
-    def test_pp_mismatched_exports_both_tubes_as_is(self, qapp, tmp_path,
-                                                    monkeypatch):
+    def test_pp_mismatched_exports_both_tubes_as_is(self, tmp_path, monkeypatch):
         """The checkbox covers BOTH tubes of a mismatched pair — an as-is
         tube A with a silently refitted tube B would mismatch the pair."""
-        import app.export_manager as em
-        import lm19.spice_export as spx
-        from PySide6.QtWidgets import QDialog
-
-        model_a, model_b = object(), object()
-
-        class _FakeDlg:
-            def __init__(self, parent=None, series_labels=None,
-                         loaded_models=None):
-                pass
-
-            def exec(self):
-                return QDialog.DialogCode.Accepted
-
-            model_type = MODEL_TYPE_KOREN
-            generate_test_schematic = False
-            generate_amp_schematic = False
-            amp_circuit = "pp"
-            r_load = "8"
-            f_low = 20.0
-            pp_tube_a_sid = 1
-            pp_tube_b_sid = 5
-            use_loaded_model = True
-
-            def source_sid(self):
-                return 1
-
-        exported = []
-
-        def _fake_export(path, model, tube_type=None, mfg_date=""):
-            exported.append((Path(path).name, model))
-            Path(path).write_text("; stub", encoding="utf-8")
-            from lm19.spice_export import SpiceFitResult
-            return SpiceFitResult(model_type=TOPOLOGY_PENTODE, algorithm=MODEL_TYPE_KOREN,
-                                  params={}, rms_error=None, max_error=None,
-                                  n_points=0, path=path)
-
-        def _no_refit(*a, **k):
-            raise AssertionError("refit despite use_loaded_model")
-
-        monkeypatch.setattr(em, "SpiceExportDialog", _FakeDlg)
-        monkeypatch.setattr(spx, "export_spice_from_model", _fake_export)
-        monkeypatch.setattr(spx, "fit_and_export_spice", _no_refit)
-        monkeypatch.setattr(
-            em.QFileDialog, "getSaveFileName",
-            staticmethod(lambda *a, **k: (str(tmp_path / "pair.sub"), "")))
-        monkeypatch.setattr(em.QMessageBox, "information",
-                            staticmethod(lambda *a, **k: None))
-
+        model_a, model_b = AModel(), AModel()
+        out = SpiceExport(monkeypatch, tmp_path, file="pair.sub", circuit=CIRCUIT_PP,
+                          source=1, tube_a=1, tube_b=5, loaded=True)
         all_points = [
             {"ua": 1.0, "ug1": -1.0, "ia": 1.0, "series_id": 1},
             {"ua": 2.0, "ug1": -1.0, "ia": 2.0, "series_id": 5},
         ]
-        em.export_spice(parent=None, points=all_points[:1], tube_type="T1",
-                        all_points=all_points,
-                        series_models={1: model_a, 5: model_b})
-        assert exported == [("pair.sub", model_a),
-                            ("pair_B.sub", model_b)]
+        export_spice(parent=None, points=all_points[:1], tube_type="T1",
+                     all_points=all_points,
+                     series_models={1: model_a, 5: model_b})
+        assert out.as_is == [("pair.sub", model_a), ("pair_B.sub", model_b)]
+        assert not out.fits

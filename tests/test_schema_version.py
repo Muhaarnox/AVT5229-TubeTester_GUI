@@ -19,7 +19,6 @@ from __future__ import annotations
 import json
 import logging
 
-import pytest
 
 from lm19.schema import (
     HEALTH_MEASUREMENT_SCHEMA_VERSION,
@@ -30,6 +29,7 @@ from lm19.schema import (
 )
 from lm19.constants import (
     TOPOLOGY_PENTODE,
+    VERDICT_GOOD,
 )
 
 
@@ -91,7 +91,7 @@ class TestCheckSchemaVersion:
 
     def test_old_version_no_warning(self, caplog):
         """Files with a lower version load silently — the version-0
-        path must not spam WARNINGs on every ``list_lamp_ids()`` call."""
+        path must not spam WARNINGs on every read of the store."""
         with caplog.at_level(logging.WARNING, logger="lm19.schema"):
             _check_schema_version(
                 {"_schema_version": 0}, current=1, label="x")
@@ -134,62 +134,42 @@ class TestMeasurementSchemaVersion:
             "points": [{"ua": 100, "ug1": -2, "ia": 30}],
         }
 
-    def test_save_stamps_current_version(self, tmp_path, monkeypatch):
+    def test_save_stamps_current_version(self):
         from lm19 import measurements
-        # Redirect _root() so saves land in tmp_path/measurements/...
-        monkeypatch.setattr(measurements, "_root", lambda: tmp_path)
         m = self._make_measurement()
         path = measurements.save_measurement("EL84", "TEST_001", m)
         loaded = _read_json(path)
         assert loaded["_schema_version"] == MEASUREMENT_SCHEMA_VERSION
 
-    def test_save_load_round_trip(self, tmp_path, monkeypatch):
+    def test_save_load_round_trip(self):
         from lm19 import measurements
-        monkeypatch.setattr(measurements, "_root", lambda: tmp_path)
         m = self._make_measurement()
         measurements.save_measurement("EL84", "TEST_001", m)
-        loaded = measurements.load_measurements("EL84", "TEST_001")
+        loaded = [e["data"] for e in measurements.list_measurement_entries()]
         assert len(loaded) == 1
         assert loaded[0]["lamp_id"] == "TEST_001"
         assert loaded[0]["_schema_version"] == MEASUREMENT_SCHEMA_VERSION
 
-    def test_load_pre_versioning_file_no_warning(
-            self, tmp_path, monkeypatch, caplog):
+    def test_load_pre_versioning_file_no_warning(self, stores, caplog):
         """A file written before the versioning scheme (no
         ``_schema_version`` field) loads silently as version 0. This
         is the path that handles the 173 pre-existing measurement files."""
         from lm19 import measurements
-        monkeypatch.setattr(measurements, "_root", lambda: tmp_path)
-        d = tmp_path / "measurements" / "EL84"
+        d = stores / "measurements" / "EL84"
         d.mkdir(parents=True)
         m = self._make_measurement()
         # Note: NO _schema_version in this file
         _write_json(d / "old.json", m)
         with caplog.at_level(logging.WARNING, logger="lm19.schema"):
-            loaded = measurements.load_measurements("EL84", "TEST_001")
+            loaded = [e["data"] for e in measurements.list_measurement_entries()]
         assert len(loaded) == 1
         assert "_schema_version" not in loaded[0]
         assert not [r for r in caplog.records if r.levelname == "WARNING"]
 
-    def test_load_future_version_warns(self, tmp_path, monkeypatch, caplog):
-        from lm19 import measurements
-        monkeypatch.setattr(measurements, "_root", lambda: tmp_path)
-        d = tmp_path / "measurements" / "EL84"
-        d.mkdir(parents=True)
-        m = self._make_measurement()
-        m["_schema_version"] = MEASUREMENT_SCHEMA_VERSION + 5
-        _write_json(d / "future.json", m)
-        with caplog.at_level(logging.WARNING, logger="lm19.schema"):
-            loaded = measurements.load_measurements("EL84", "TEST_001")
-        assert len(loaded) == 1  # still loads — forward-compat best effort
-        assert any("newer than this app" in r.message for r in caplog.records)
-
-    def test_list_measurement_entries_checks_version(
-            self, tmp_path, monkeypatch, caplog):
+    def test_list_measurement_entries_checks_version(self, stores, caplog):
         """The directory-walk path also routes through the check."""
         from lm19 import measurements
-        monkeypatch.setattr(measurements, "_root", lambda: tmp_path)
-        d = tmp_path / "measurements" / "EL84"
+        d = stores / "measurements" / "EL84"
         d.mkdir(parents=True)
         m = self._make_measurement()
         m["_schema_version"] = 999
@@ -209,38 +189,34 @@ class TestHealthMeasurementSchemaVersion:
             "tube_type": "EL84",
             "lamp_id": "H_001",
             "name": "health_test",
-            "verdict": "Good",
+            "verdict": VERDICT_GOOD,
         }
 
-    def test_save_stamps_current_version(self, tmp_path, monkeypatch):
+    def test_save_stamps_current_version(self):
         from lm19 import health_measurements as hm
-        monkeypatch.setattr(hm, "_root", lambda: tmp_path)
         path = hm.save_health_measurement("EL84", "H_001", self._make_health())
         loaded = _read_json(path)
         assert loaded["_schema_version"] == HEALTH_MEASUREMENT_SCHEMA_VERSION
 
-    def test_load_pre_versioning_file_no_warning(
-            self, tmp_path, monkeypatch, caplog):
+    def test_load_pre_versioning_file_no_warning(self, stores, caplog):
         from lm19 import health_measurements as hm
-        monkeypatch.setattr(hm, "_root", lambda: tmp_path)
-        d = tmp_path / "health_measurements" / "EL84"
+        d = stores / "health_measurements" / "EL84"
         d.mkdir(parents=True)
         _write_json(d / "old.json", self._make_health())
         with caplog.at_level(logging.WARNING, logger="lm19.schema"):
-            loaded = hm.load_health_measurements("EL84")
+            loaded = hm.list_health_entries("EL84")
         assert len(loaded) == 1
         assert not [r for r in caplog.records if r.levelname == "WARNING"]
 
-    def test_load_future_version_warns(self, tmp_path, monkeypatch, caplog):
+    def test_load_future_version_warns(self, stores, caplog):
         from lm19 import health_measurements as hm
-        monkeypatch.setattr(hm, "_root", lambda: tmp_path)
-        d = tmp_path / "health_measurements" / "EL84"
+        d = stores / "health_measurements" / "EL84"
         d.mkdir(parents=True)
         m = self._make_health()
         m["_schema_version"] = HEALTH_MEASUREMENT_SCHEMA_VERSION + 1
         _write_json(d / "future.json", m)
         with caplog.at_level(logging.WARNING, logger="lm19.schema"):
-            loaded = hm.load_health_measurements("EL84")
+            loaded = hm.list_health_entries("EL84")
         assert len(loaded) == 1
         assert any("newer than this app" in r.message for r in caplog.records)
 
@@ -248,7 +224,7 @@ class TestHealthMeasurementSchemaVersion:
 # ── settings file (Save/Load Settings dialog) ────────────────────────
 
 class TestSettingsSchemaVersionConstants:
-    """Settings save/load runs through main_window_settings — testing
+    """Settings save/load runs through scan_settings_file — testing
     the full UI flow needs a QMainWindow. Here we verify the contract
     by checking the constants are stable and the helper functions in
     lm19/schema work — UI integration is covered by a smoke test
@@ -259,44 +235,6 @@ class TestSettingsSchemaVersionConstants:
         format change must come with a migration entry."""
         assert SETTINGS_SCHEMA_VERSION == 1
 
-    def test_settings_known_keys_match_loader(self):
-        """The whitelist of recognised top-level keys must match what
-        ``_load_scan_settings`` actually reads. If a section is added
-        to the loader, it must be added to the whitelist (otherwise
-        the user gets a spurious "unknown key ignored" warning)."""
-        from app.main_window_settings import _SETTINGS_KNOWN_KEYS
-        # Loader reads: lamp_type, scan, preheat, plot. Plus version.
-        expected = {"_schema_version", "lamp_type", "scan", "preheat", "plot"}
-        assert _SETTINGS_KNOWN_KEYS == expected
-
-
-class TestSettingsUnknownKeyWarning:
-    """Settings file with a typo in a top-level key produces a WARNING.
-    Pure helper-level test — doesn't require QMainWindow."""
-
-    def test_unknown_top_level_keys_detected(self):
-        from app.main_window_settings import _SETTINGS_KNOWN_KEYS
-        bad_data = {
-            "_schema_version": 1,
-            "lamp_type": "EL84",
-            "scan": {},                # known
-            "scna": {},                # typo for "scan"
-            "Plot": {},                # case typo
-            "extra_thing": 42,         # legit unknown
-        }
-        unknown = sorted(set(bad_data.keys()) - _SETTINGS_KNOWN_KEYS)
-        assert unknown == ["Plot", "extra_thing", "scna"]
-
-
-class TestSchemaVersionsAreDistinct:
-    """Each format has its own version namespace. A future bump in one
-    must not auto-bump the others (different on-disk shapes evolve at
-    different rates)."""
-
-    def test_three_independent_constants(self):
-        # All three currently happen to be 1 — but they're independent
-        # variables so the ASSERTION is that they are addressable as
-        # separate identifiers, not that their values differ.
-        assert isinstance(MEASUREMENT_SCHEMA_VERSION, int)
-        assert isinstance(HEALTH_MEASUREMENT_SCHEMA_VERSION, int)
-        assert isinstance(SETTINGS_SCHEMA_VERSION, int)
+    def test_the_version_of_a_settings_file_is_no_unknown_setting(self):
+        from lm19.scan_settings import unknown_settings
+        assert unknown_settings(stamp_schema_version({}, SETTINGS_SCHEMA_VERSION)) == []

@@ -16,19 +16,20 @@ manual_heater_tolerance_pct``. Declining applies NOTHING.
 
 from __future__ import annotations
 
-import sys
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from i18n_setup import t
+from lm19.app_config import AppConfig
+from lm19.calibration import CalibrationData
+from lm19.constants import HEATER_NEAR_ZERO_A, HEATER_NEAR_ZERO_V
+from lm19.protocol import encode_ih, encode_uh
+from tests._fake_device import remembers
 
-from lm19.app_config import AppConfig  # noqa: E402
-from lm19.calibration import CalibrationData  # noqa: E402
-from lm19.constants import HEATER_NEAR_ZERO_A, HEATER_NEAR_ZERO_V  # noqa: E402
-from lm19.protocol import encode_ih, encode_uh  # noqa: E402
+pytestmark = pytest.mark.usefixtures("qapp")
+
 
 # ── module local constants ──
 _UH_SET = 6.3
@@ -56,8 +57,8 @@ class _Radio:
 
 
 def _lamp(uh: float = _UH_SET, ih: float = 0.0, tube_type: str = "EL84"):
-    """Lamp card stand-in — the gate reads only these three fields."""
-    return SimpleNamespace(tube_type=tube_type, uh=uh, ih=ih)
+    """Lamp card stand-in — the gates read only these fields."""
+    return SimpleNamespace(tube_type=tube_type, uh=uh, ih=ih, only_anode=1)
 
 
 def _client(uh: float = _UH_SET, ih: float = _IH_SET):
@@ -66,7 +67,7 @@ def _client(uh: float = _UH_SET, ih: float = _IH_SET):
     client.get_param.side_effect = lambda name, real=False: {
         "Uh": encode_uh(uh), "Ih": encode_ih(ih),
     }.get(name, 0)
-    return client
+    return remembers(client)
 
 
 def _stub(client, *, use_ih: bool = False, uh_set: float = _UH_SET,
@@ -88,13 +89,22 @@ def _stub(client, *, use_ih: bool = False, uh_set: float = _UH_SET,
         get_app_config=lambda: cfg,
         get_current_lamp=lambda: lamp,
         _can_write_or_warn=lambda: True,
-        _get_client_or_warn=lambda: client,
+        _client_to_write=lambda: client,
         _off_by_more_than_tolerance=ManualTab._off_by_more_than_tolerance,
     )
     stub._heater_setpoint_reasons = (
         lambda *a: ManualTab._heater_setpoint_reasons(stub, *a))
     stub._heater_ready_or_confirmed = (
         lambda c: ManualTab._heater_ready_or_confirmed(stub, c))
+    stub.on_write_failed = lambda channel, why: None
+    stub.on_written = lambda channel, value: None
+    stub.forget_what_waits = lambda: None
+    stub._write = (
+        lambda c, channel, value: ManualTab._write(stub, c, channel, value))
+    stub._write_all = lambda c, steps: ManualTab._write_all(stub, c, steps)
+    stub._move_to_anode = lambda c, anode: ManualTab._move_to_anode(stub, c, anode)
+    stub._on_its_anode_or_confirmed = (
+        lambda: ManualTab._on_its_anode_or_confirmed(stub))
     return stub
 
 
@@ -130,7 +140,7 @@ class TestHeaterReady:
         mb.question.assert_not_called()
         mb.warning.assert_not_called()
         names = [c.args[0] for c in client.set_param.call_args_list]
-        assert names == ["An", "Uh", "Ih", "Ug2", "Ua", "Ug1", "Ua", "Ug2"]
+        assert names == ["Ug2", "Ua", "An", "Uh", "Ih", "Ug1", "Ua", "Ug2"]
 
     @pytest.mark.parametrize("sign", (1.0, -1.0))
     def test_reading_inside_tolerance_passes(self, sign):
@@ -218,7 +228,7 @@ class TestReadingVersusSetpoint:
             mb.question.return_value = mb.Yes
             _apply_all(_stub(client))
         names = [c.args[0] for c in client.set_param.call_args_list]
-        assert names == ["An", "Uh", "Ih", "Ug2", "Ua", "Ug1", "Ua", "Ug2"]
+        assert names == ["Ug2", "Ua", "An", "Uh", "Ih", "Ug1", "Ua", "Ug2"]
 
     def test_over_driven_reading_also_asks(self):
         """Heater running above its own setpoint is not "ready" either."""
@@ -266,6 +276,35 @@ class TestZeroSetpoint:
         fires, since 0 V is not the rated heater either."""
         reasons = _ask(_client(uh=_UH_SET), uh_set=0.0)
         assert reasons.count("manual.Heater_reason_setpoint_zero") == 1
+
+
+class TestTheFiguresOfTheQuestion:
+    """What the user decides by: where the heater stands, where it was asked
+    to, what the tube is rated for, and how far the one is from the other."""
+
+    @pytest.mark.parametrize("stands, asked, reasons", [
+        (dict(uh=3.1), {}, [
+            ("reason_off_setpoint", dict(now="3.10", target="6.30", unit="V", pct="49"))]),
+        (dict(uh=7.9), dict(uh_set=7.9), [
+            ("reason_setpoint_off_lamp", dict(target="7.90", nominal="6.30", unit="V", tube="EL84", pct="125"))]),
+        (dict(uh=0.2), dict(uh_set=1.0), [
+            ("reason_setpoint_off_lamp", dict(target="1.00", nominal="6.30", unit="V", tube="EL84", pct="16")),
+            ("reason_off", dict(now="0.20", target="1.00", unit="V"))]),
+        (dict(uh=6.3), dict(uh_set=0.0), [
+            ("reason_setpoint_off_lamp", dict(target="0.00", nominal="6.30", unit="V", tube="EL84", pct="0")),
+            ("reason_setpoint_zero", dict(now="6.30", unit="V"))]),
+        (dict(ih=0.32), dict(use_ih=True, lamp=_lamp(uh=0.0, ih=0.8, tube_type="PL84")), [
+            ("reason_off_setpoint", dict(now="0.320", target="0.800", unit="A", pct="40"))]),
+        (dict(uh=6.3), dict(lamp=_lamp(uh=0.0, ih=0.3, tube_type="PCC84")), [
+            ("reason_channel_mismatch", dict(tube="PCC84", channel="Uh", nominal="Ih"))])],
+        ids=["it is cold", "asked too high", "both", "switched off", "by its current", "the other channel"])
+    def test_are_those_of_the_tester_and_of_the_card(self, stands, asked, reasons):
+        with patch("app.manual_tab.QMessageBox") as box:
+            box.question.return_value = box.No
+            _apply_all(_stub(_client(**stands), **asked))
+        assert box.question.call_args.args[2].split("\n\n") == [
+            *(t(f"manual.Heater_{reason}", **figures) for reason, figures in reasons),
+            t("manual.Heater_apply_anyway")]
 
 
 class TestToleranceFromConfig:
@@ -329,14 +368,28 @@ class TestGateCallSite:
 class TestOtherPathsUngated:
     """Deliberate scope pin: only Apply All asks."""
 
-    def test_single_set_paths_do_not_consult_the_gate(self):
-        import inspect
+    def test_single_set_paths_do_not_consult_the_gate(self, qapp, monkeypatch):
+        """A single Set writes its value without asking about the heater:
+        auto-apply would raise the dialog on every edit."""
         from app.manual_tab import ManualTab
-        for name in ("_set_ua", "_set_ug1", "_set_ug2"):
-            src = inspect.getsource(getattr(ManualTab, name))
-            assert "_heater_ready_or_confirmed" not in src, (
-                f"{name} gained the Apply All gate — auto-apply would pop "
-                "dialogs on every spinbox edit")
+        client = _client()
+        tab = ManualTab(
+            get_client=lambda: client,
+            get_app_config=lambda: AppConfig(),
+            get_calibration=lambda: CalibrationData(),
+            get_write_locked=lambda: False,
+            on_add_to_main_plot=lambda pts: None,
+            get_current_lamp=lambda: None, get_hw_busy=lambda: None)
+        asked = []
+        monkeypatch.setattr(tab, "_heater_ready_or_confirmed",
+                            lambda c: asked.append(c) or True)
+        for name, channel in (("_set_ua", "Ua"), ("_set_ug1", "Ug1"),
+                              ("_set_ug2", "Ug2")):
+            client.set_param.reset_mock()
+            getattr(tab, name)()
+            assert any(c.args[0] == channel
+                       for c in client.set_param.call_args_list), name
+        assert asked == []
 
 
 class TestInlineSetpointMarker:
@@ -350,10 +403,6 @@ class TestInlineSetpointMarker:
 
     @staticmethod
     def _tab(lamp=None):
-        import os
-        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-        from PySide6.QtWidgets import QApplication
-        QApplication.instance() or QApplication([])
         from app.manual_tab import ManualTab
         return ManualTab(
             get_client=lambda: None,
@@ -361,8 +410,7 @@ class TestInlineSetpointMarker:
             get_calibration=lambda: CalibrationData(),
             get_write_locked=lambda: False,
             on_add_to_main_plot=lambda pts: None,
-            get_current_lamp=lambda: lamp,
-        )
+            get_current_lamp=lambda: lamp, get_hw_busy=lambda: None)
 
     def test_no_marker_at_lamp_nominal(self):
         tab = self._tab(_lamp(uh=_UH_SET))
@@ -433,13 +481,16 @@ class TestInlineSetpointMarker:
         tab.refresh_heater_setpoint_warnings()
         assert not tab.uh_warn_lbl.isHidden()
 
-    def test_main_window_refreshes_markers_on_lamp_change(self):
-        """The lamp-apply path must call the refresh — a spinbox signal
+    def test_main_window_refreshes_markers_on_lamp_change(self, monkeypatch, window):
+        """Choosing another lamp refreshes the markers: a spinbox signal
         never fires when only the selected lamp changes."""
-        import inspect
-        from app.main_window_settings import MainWindowSettings
-        src = inspect.getsource(MainWindowSettings._apply_lamp)
-        assert "refresh_heater_setpoint_warnings" in src
+        refreshed = []
+        monkeypatch.setattr(
+            window.manual_tab, "refresh_heater_setpoint_warnings",
+            lambda *a, **k: refreshed.append(window.lamp_combo.currentText()))
+        other = (window.lamp_combo.currentIndex() + 1) % window.lamp_combo.count()
+        window.lamp_combo.setCurrentIndex(other)
+        assert refreshed and refreshed[-1] == window.lamp_combo.itemText(other)
 
 
 class TestMarkerLayoutStability:

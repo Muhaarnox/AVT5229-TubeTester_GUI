@@ -13,45 +13,56 @@ Usage:
 No Qt dependencies.
 """
 
-
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
-from typing import Dict, List, Optional, Tuple
-
-log = logging.getLogger(__name__)
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Callable, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 from scipy.optimize import least_squares
 
 from lm19.tube_model_base import (
-    TubeModelProtocol, ModelFitResult, register_model,
-    extract_arrays, build_fit_result, check_fit_convergence,
+    MODEL_ERR_NEEDS_A_SCREEN,
+    MODEL_ERR_NOT_FITTED,
+    MODEL_TYPE_REEFMAN,
+    MODEL_WARN_REEFMAN_FEW_UG2,
+    ModelFitError,
+    ModelFitResult,
+    Volts,
+    build_fit_result,
+    check_fit_convergence,
+    extract_arrays,
+    register_model,
+    same_shape,
+    scan_of,
+    stopped_by_a_range,
 )
-from lm19.tube_params import ReefmanParams, lookup_tube, list_tubes
+from lm19.tube_params import (
+    REEFMAN_BEAM,
+    REEFMAN_BTETRODE_D,
+    REEFMAN_BTETRODE_DE,
+    REEFMAN_EXPONENTIAL,
+    REEFMAN_VARIABLE_MU,
+    ReefmanParams,
+    lookup_tube,
+    tubes_with_a_set_of,
+)
+# (which registers Koren: the lists of models in the window go by the order of
+# MODEL_REGISTRY, and there it stands before Reefman)
 from lm19.tube_sim import ScanGrid
 from lm19.constants import (
     TOPOLOGY_PENTODE,
     TOPOLOGY_TRIODE,
     TOPOLOGY_TRIODE_CONNECTED,
-)
-from lm19.tube_model_base import (
-    MODEL_TYPE_REEFMAN,
-)
-from lm19.tube_model_base import (
-    MODEL_WARN_REEFMAN_FEW_UG2,
+    MA_PER_A,
+    EXP_ARGUMENT_MAX,
 )
 
+if TYPE_CHECKING:
+    from scipy.optimize import OptimizeResult
 
-# Clip argument to exp() to prevent float64 overflow (exp overflows at ~709;
-# 700 keeps headroom). A tight upper cap (e.g. +80)
-# would saturate the softplus in-range for kp/mu > 80 fits (same bug class as
-# the old ±50 clips in dempwolf.py / spice_export/koren.py; no benchmark
-# dataset was observed in the zone thanks to the sqrt(Kvb+Vg2^2) denominator,
-# fixed for consistency). The SPICE E1/E11 lines carry a mirroring
-# MIN(...,700). Pinned in tests/test_model_exp_clip_pins.py.
-_EXP_CLIP = 700.0
+log = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
@@ -79,7 +90,7 @@ def _koren_cathode(vg2: np.ndarray, vg1: np.ndarray,
     Returns Ip in arbitrary units (needs /Kg1 or splitting for actual current).
     """
     denom = np.sqrt(kvb + vg2 ** 2)
-    arg = np.clip(kp * (1.0 / mu + vg1 / denom), -_EXP_CLIP, _EXP_CLIP)
+    arg = np.clip(kp * (1.0 / mu + vg1 / denom), -EXP_ARGUMENT_MAX, EXP_ARGUMENT_MAX)
     e1 = (vg2 / kp) * np.log1p(np.exp(arg))
     e1_pos = np.maximum(e1, 0.0)
     return np.power(e1_pos, ex)
@@ -106,7 +117,7 @@ def _derk_ia_ig2(va: np.ndarray, vg1: np.ndarray, vg2: np.ndarray,
     Returns (Ia, Ig2) in Amperes.
     """
     # Cathode current
-    is_vmu = p.type in ("PenthodeVD", "PenthodeVDE")
+    is_vmu = p.type in REEFMAN_VARIABLE_MU
     if is_vmu and p.mu_b is not None and p.ex_b is not None:
         ip = _koren_cathode_vmu(vg2, vg1, p.mu, p.ex, p.kp, p.kvb,
                                 p.mu_b, p.ex_b, p.svar)
@@ -124,7 +135,7 @@ def _derk_ia_ig2(va: np.ndarray, vg1: np.ndarray, vg2: np.ndarray,
     alkg1_p_alskg2 = alpha / p.kg1 + p.als / p.kg2
 
     # Splitting function
-    is_de = p.type in ("BTetrodeDE", "PenthodeDE", "PenthodeVDE")
+    is_de = p.type in REEFMAN_EXPONENTIAL
     if is_de:
         # DerkE: exp(-(β·Va)^1.5)
         f_va = np.exp(-np.power(p.be * va_safe, 1.5))
@@ -142,7 +153,7 @@ def _derk_ia_ig2(va: np.ndarray, vg1: np.ndarray, vg2: np.ndarray,
     ia = ip * ia_split
 
     # Secondary emission (BTetrode types only)
-    is_bt = p.type in ("BTetrodeD", "BTetrodeDE")
+    is_bt = p.type in REEFMAN_BEAM
     if is_bt and p.Sc > 0:
         # Psec = Sc/Kg2 * Va * (1 + tanh(-ap*(Va - Vg2/lam + w + nu*Vg1)))
         # Theory.pdf eq. (43)-(46): the secondary-emission current LEAVES
@@ -162,8 +173,8 @@ def _derk_ia_ig2(va: np.ndarray, vg1: np.ndarray, vg2: np.ndarray,
     # crossover, secondary yield > 1) the net anode current physically
     # reverses — the paper (eq. 44/46), Reefman's own TubeLib.inc G1
     # sources and our SPICE export all permit Ia < 0, as does
-    # DempwolfModel in its kink (the old np.maximum(ia, 0)
-    # silently diverged from all three exactly there). Note the splitting
+    # DempwolfModel in its kink (held at zero it would silently diverge
+    # from all three exactly there). Note the splitting
     # algebra: alpha/kg1 + als/kg2 == 1/kg1 - 1/kg2, so for fitted models
     # (Sc = 0) ia = ip*((1/kg1 - 1/kg2)*(1 - f) + A*va/kg1) — negative
     # only for nonphysical kg1 > kg2 trials. Ig2 stays clamped (every
@@ -174,6 +185,12 @@ def _derk_ia_ig2(va: np.ndarray, vg1: np.ndarray, vg2: np.ndarray,
 # ---------------------------------------------------------------------------
 # ReefmanModel — satisfies TubeModelProtocol
 # ---------------------------------------------------------------------------
+
+# The parameters a model tells of itself (``params_dict``), by what has them.
+_CORE_NAMES = ("type", "mu", "ex", "kg1", "kg2", "kp", "kvb", "als", "be", "A")
+_BEAM_NAMES = ("Sc", "ap", "w", "nu", "lam")
+_VARIABLE_MU_NAMES = ("mu_b", "ex_b", "svar")
+
 
 @dataclass
 class ReefmanModel:
@@ -189,6 +206,8 @@ class ReefmanModel:
     ih: float = 0.3
     pa_max: float = 12.5
     model_type: str = MODEL_TYPE_REEFMAN
+    # what is wrong with the fit it came of (``tube_model_base.fit_warnings_of``)
+    fit_warnings: Tuple[Dict, ...] = field(default=(), repr=False, compare=False)
 
     def ia(self, ua: float, ug1: float, ug2: float = 0.0) -> float:
         """Compute Ia (mA) at a single operating point."""
@@ -196,19 +215,15 @@ class ReefmanModel:
         vg1 = np.array([ug1], dtype=float)
         vg2_arr = np.array([ug2], dtype=float)
         ia_a, _ = _derk_ia_ig2(va, vg1, vg2_arr, self.reefman)
-        return float(ia_a[0]) * 1000.0
+        return float(ia_a[0]) * MA_PER_A
 
-    def ia_array(self, ua, ug1, ug2=0.0) -> np.ndarray:
+    def ia_array(self, ua: Volts, ug1: Volts, ug2: Volts = 0.0) -> np.ndarray:
         """Vectorized Ia (mA) over broadcastable arrays — the Derk/DerkE
         kernel is already array-native; scalar ``ia()`` just wraps it in
         1-element arrays (optimizer hot path)."""
-        va, vg1, vg2 = np.broadcast_arrays(
-            np.asarray(ua, dtype=float),
-            np.asarray(ug1, dtype=float),
-            np.asarray(ug2, dtype=float),
-        )
+        va, vg1, vg2 = same_shape(ua, ug1, ug2)
         ia_a, _ = _derk_ia_ig2(va, vg1, vg2, self.reefman)
-        return np.asarray(ia_a, dtype=float) * 1000.0
+        return np.asarray(ia_a, dtype=float) * MA_PER_A
 
     def ig2(self, ua: float, ug1: float, ug2: float) -> float:
         """Compute Ig2 (mA). Returns 0 for triodes."""
@@ -218,64 +233,31 @@ class ReefmanModel:
         vg1 = np.array([ug1], dtype=float)
         vg2_arr = np.array([ug2], dtype=float)
         _, ig2_a = _derk_ia_ig2(va, vg1, vg2_arr, self.reefman)
-        return float(ig2_a[0]) * 1000.0
+        return float(ig2_a[0]) * MA_PER_A
 
-    def params_dict(self) -> Dict:
+    def ig2_array(self, ua: Volts, ug1: Volts, ug2: Volts = 0.0) -> np.ndarray:
+        """Vectorized Ig2 (mA) over broadcastable arrays — the same
+        array-native kernel the scalar ``ig2()`` wraps in 1-element
+        arrays. Zero for triodes."""
+        va, vg1, vg2 = same_shape(ua, ug1, ug2)
+        if self.topology == TOPOLOGY_TRIODE:
+            return np.zeros(va.shape, dtype=float)
+        _, ig2_a = _derk_ia_ig2(va, vg1, vg2, self.reefman)
+        return np.asarray(ig2_a, dtype=float) * MA_PER_A
+
+    def params_dict(self) -> Dict[str, object]:
         """Return Reefman parameters as a plain dict."""
-        d = {
-            "type": self.reefman.type,
-            "mu": self.reefman.mu,
-            "ex": self.reefman.ex,
-            "kg1": self.reefman.kg1,
-            "kg2": self.reefman.kg2,
-            "kp": self.reefman.kp,
-            "kvb": self.reefman.kvb,
-            "als": self.reefman.als,
-            "be": self.reefman.be,
-            "A": self.reefman.A,
-        }
-        if self.reefman.type in ("BTetrodeD", "BTetrodeDE"):
-            d.update(Sc=self.reefman.Sc, ap=self.reefman.ap,
-                     w=self.reefman.w, nu=self.reefman.nu,
-                     lam=self.reefman.lam)
-        if self.reefman.mu_b is not None:
-            d.update(mu_b=self.reefman.mu_b, ex_b=self.reefman.ex_b,
-                     svar=self.reefman.svar)
-        return d
+        p = self.reefman
+        names = _CORE_NAMES
+        if p.type in REEFMAN_BEAM:
+            names += _BEAM_NAMES
+        if p.mu_b is not None:
+            names += _VARIABLE_MU_NAMES
+        return {name: getattr(p, name) for name in names}
 
     def generate_scan(self, grid: ScanGrid) -> List[Dict]:
         """Generate measurement points matching LM19 scan format."""
-        points: List[Dict] = []
-        ua_values = np.arange(
-            grid.ua[0], grid.ua[1] + grid.ua[2] * 0.5, grid.ua[2])
-        ug1_values = np.arange(
-            grid.ug1[0], grid.ug1[1] + grid.ug1[2] * 0.5, grid.ug1[2])
-
-        if grid.ug2_track_ua:
-            ug2_values = [0.0]  # placeholder, actual = ua + offset
-        elif grid.ug2 is not None:
-            ug2_values = np.arange(
-                grid.ug2[0], grid.ug2[1] + grid.ug2[2] * 0.5, grid.ug2[2])
-        else:
-            ug2_values = [250.0]
-
-        for ug2_nom in ug2_values:
-            for ug1 in ug1_values:
-                for ua in ua_values:
-                    if grid.ug2_track_ua:
-                        ug2_actual = float(ua) + grid.ug2_offset
-                    else:
-                        ug2_actual = float(ug2_nom)
-
-                    ia_val = self.ia(float(ua), float(ug1), ug2_actual)
-                    ig2_val = self.ig2(float(ua), float(ug1), ug2_actual)
-                    points.append({
-                        "ua": float(ua), "ug1": float(ug1),
-                        "ug2": ug2_actual,
-                        "ia": ia_val, "ig2": ig2_val,
-                        "uh": grid.uh, "ih": grid.ih,
-                    })
-        return points
+        return scan_of(self, grid)
 
 
 # ---------------------------------------------------------------------------
@@ -299,18 +281,44 @@ def load_reefman_model(tube_name: str) -> Optional[ReefmanModel]:
 
 def _list_reefman_tubes() -> List[str]:
     """List tubes that have Reefman parameters."""
-    all_tubes = list_tubes()
-    result = []
-    for name in all_tubes:
-        ref = lookup_tube(name)
-        if ref and ref.reefman is not None:
-            result.append(name)
-    return result
+    return tubes_with_a_set_of(MODEL_TYPE_REEFMAN)
 
 
 # ---------------------------------------------------------------------------
 # Fitter
 # ---------------------------------------------------------------------------
+
+# How much the errors of the screen current count beside those of the anode.
+# (The errors themselves: their squares it weighs by 0.09. The other models
+# weigh the squares, ``tube_model_base.errors_of_both_currents``.)
+_IG2_ERROR_SHARE = 0.3
+# A screen current of which no reading passes this, mA, was not read at all.
+_IG2_READ_MA = 0.1
+# Fewer levels of the screen than these share the current out between the
+# electrodes by little.
+_UG2_LEVELS_WANTED = 3
+
+# The numbers of a fit, [mu, ex, kg1, kg2, kp, kvb, A, als, be], and the bounds
+# they keep to. Phase 1 finds those of the cathode, phase 2 those the current
+# is shared out by, each from the best of several starts; phase 3 all of them.
+_BOUNDS_LO = [3.0, 0.8, 10.0, 10.0, 5.0, 0.0, 0.0, 0.001, 0.0001]
+_BOUNDS_HI = [500.0, 2.5, 100000.0, 100000.0, 2000.0, 50000.0, 0.5, 30.0, 5.0]
+# ... and those the whole family of curves hangs on (``stopped_by_a_range``).
+_OF_THE_FAMILY = {0: "µ", 1: "Ex", 2: "Kg1", 3: "Kg2"}
+_CATHODE_INDEX = (0, 1, 2, 4, 5)            # mu, ex, kg1, kp, kvb
+_SPLIT_INDEX = (3, 6, 7, 8)                 # kg2, A, als, be
+_KP_STARTS = (30.0, 80.0, 150.0, 300.0, 600.0)
+_ALS_STARTS = (1.0, 3.0, 7.0, 15.0)
+
+
+def screen_needed() -> ModelFitError:
+    """The refusal of a tube without a screen of its own (a triode, a pentode
+    with its screen on the anode): the model shares the cathode current out
+    between the anode and the screen by voltages that are two."""
+    return ModelFitError(
+        MODEL_ERR_NEEDS_A_SCREEN,
+        "Reefman models require pentode data (independent Ug2)")
+
 
 def fit_reefman(points: List[Dict], topology: str) -> ModelFitResult:
     """Fit Reefman (Derk/DerkE) model to measured data.
@@ -326,44 +334,33 @@ def fit_reefman(points: List[Dict], topology: str) -> ModelFitResult:
         ModelFitResult with fitted ReefmanModel.
 
     Raises:
-        RuntimeError: if not enough valid data points.
+        ModelFitError: not enough valid data points, a tube without a screen
+            of its own, a fit no start of which came to anything.
     """
     if topology in (TOPOLOGY_TRIODE, TOPOLOGY_TRIODE_CONNECTED):
-        raise RuntimeError("Reefman models require pentode data "
-                           "(independent Ug2)")
+        raise screen_needed()
 
     data = extract_arrays(
         points, topology=TOPOLOGY_PENTODE, ia_thr_mA=0.1, min_count=10,
     )
     va, vg1, vg2 = data.ua, data.ug1, data.ug2
-    # Reefman's inner functions take mA arrays for ia_meas / ig2_meas;
-    # `_fit_variant` and the final error calculation below both expect
-    # this convention, so reconstruct mA arrays from the A-unit `data`.
-    ia_meas = data.ia * 1000.0
-    ig2_A_full = data.ig2 if data.ig2 is not None else np.zeros_like(data.ia)
-    ig2_meas = ig2_A_full * 1000.0
-    n_pts = data.n_points
+    # (the fit is made in milliamperes)
+    ia_meas = data.ia * MA_PER_A
+    ig2_meas = (np.zeros_like(data.ia) if data.ig2 is None else data.ig2) * MA_PER_A
+    has_ig2 = bool(np.any(ig2_meas > _IG2_READ_MA))
 
-    # Reefman current splitting works best with many Ug2 levels.
-    # With < 3 Ug2 levels, splitting parameters may not converge reliably.
-    fit_warnings: list = []
+    fit_warnings: List[Dict] = []
     ug2_levels = len(set(np.round(vg2, 0)))
-    if ug2_levels < 3:
+    if ug2_levels < _UG2_LEVELS_WANTED:
         log.warning(
             "Reefman: only %d Ug2 levels (recommend >= 3). "
             "Current splitting may be inaccurate.", ug2_levels,
         )
         fit_warnings.append({"code": MODEL_WARN_REEFMAN_FEW_UG2, "n": ug2_levels})
 
-    # Reefman's `has_ig2` threshold (0.1 mA) is stricter than the generic
-    # `extract_arrays` default (1e-5 A = 0.01 mA). Re-evaluate.
-    has_ig2 = bool(np.any(ig2_meas > 0.1))
-
-    # Try both D and DE, pick best
-    best_result = None
-    best_rms = np.inf
-
-    for variant in ("D", "DE"):
+    # Both ways of sharing the current out, and the nearer of the two
+    fits: List[Tuple[float, ReefmanParams, bool]] = []
+    for variant in (REEFMAN_BTETRODE_D, REEFMAN_BTETRODE_DE):
         try:
             params, rms_ia, converged = _fit_variant(
                 va, vg1, vg2, ia_meas, ig2_meas, has_ig2, variant)
@@ -373,44 +370,70 @@ def fit_reefman(points: List[Dict], topology: str) -> ModelFitResult:
             # Other ValueError/LinAlgError come from numpy on bad data.
             # Programming errors (AttributeError, TypeError, NameError)
             # propagate so a refactor regression isn't masked into
-            # "Reefman fitting failed for both D and DE variants".
+            # "Reefman fitting failed for both D and DE variants" below.
             log.warning(
                 "reefman variant=%s fit failed: %s: %s",
                 variant, type(e).__name__, e,
             )
             continue
-        if rms_ia < best_rms:
-            best_rms = rms_ia
-            best_result = (params, rms_ia, variant, converged)
+        if rms_ia < np.inf:
+            fits.append((rms_ia, _params_to_reefman(params, variant), converged))
+    if not fits:
+        raise ModelFitError(
+            MODEL_ERR_NOT_FITTED,
+            "Reefman fitting failed for both D and DE variants")
+    _rms, rp, converged = min(fits, key=lambda fit: fit[0])
+    fit_warnings.extend(stopped_by_a_range(
+        (rp.mu, rp.ex, rp.kg1, rp.kg2), (_BOUNDS_LO, _BOUNDS_HI), _OF_THE_FAMILY))
 
-    if best_result is None:
-        raise RuntimeError("Reefman fitting failed for both D and DE variants")
-
-    params, rms_ia, variant, converged = best_result
-
-    # Compute final errors via shared helper. _derk_ia_ig2 returns A-unit
-    # arrays; convert ia_meas / ig2_meas back to A for build_fit_result.
-    rp = _params_to_reefman(params, "BTetrode" + variant)
     ia_pred, ig2_pred = _derk_ia_ig2(va, vg1, vg2, rp)
-    model = ReefmanModel(name="fit", topology=TOPOLOGY_PENTODE, reefman=rp)
-
     return build_fit_result(
         warnings=fit_warnings,
         model_type=MODEL_TYPE_REEFMAN,
         topology=TOPOLOGY_PENTODE,
-        model=model,
+        model=ReefmanModel(name="fit", topology=TOPOLOGY_PENTODE, reefman=rp),
+        ua=va,
+        ug1=vg1,
         ia_pred_A=ia_pred,
-        ia_meas_A=ia_meas / 1000.0,
-        n_points=n_pts,
+        ia_meas_A=ia_meas / MA_PER_A,
+        n_points=data.n_points,
         ig2_pred_A=ig2_pred if has_ig2 else None,
-        ig2_meas_A=(ig2_meas / 1000.0) if has_ig2 else None,
+        ig2_meas_A=(ig2_meas / MA_PER_A) if has_ig2 else None,
         converged=converged,
     )
 
 
-def _fit_variant(va, vg1, vg2, ia_meas, ig2_meas, has_ig2,
-                 variant: str) -> Tuple[np.ndarray, float, bool]:
-    """Fit one variant (D or DE).
+def _from_the_best_start(
+    phase: str, residual: Callable[[np.ndarray], np.ndarray],
+    starts: Dict[str, List[float]], index: Tuple[int, ...],
+) -> Optional[np.ndarray]:
+    """The lowest of what the searches come to from each of the ``starts`` (by
+    what the log calls them), within the bounds of the numbers ``index`` names;
+    ``None`` — every one of them failed. One that fails or does not converge
+    is no loss: the others go on."""
+    bounds = ([_BOUNDS_LO[i] for i in index], [_BOUNDS_HI[i] for i in index])
+    best: Optional["OptimizeResult"] = None
+    for name, x0 in starts.items():
+        try:
+            res = least_squares(residual, x0, bounds=bounds, method="trf", max_nfev=5000)
+        except (ValueError, RuntimeError, np.linalg.LinAlgError) as e:
+            log.warning("reefman %s start %s failed: %s: %s",
+                        phase, name, type(e).__name__, e)
+            continue
+        if not res.success:
+            log.debug("reefman %s start %s did not converge "
+                      "(status=%s, cost=%.4g)", phase, name, res.status, res.cost)
+        if res.cost < (np.inf if best is None else best.cost):
+            best = res
+    return None if best is None else best.x
+
+
+def _fit_variant(
+    va: np.ndarray, vg1: np.ndarray, vg2: np.ndarray,
+    ia_meas: np.ndarray, ig2_meas: np.ndarray, has_ig2: bool,
+    variant: str,
+) -> Tuple[np.ndarray, float, bool]:
+    """Fit one variant (a beam tetrode, ``REEFMAN_BEAM``) to currents in mA.
 
     Returns ``(params_array, rms_ia_mA, all_converged)``. ``all_converged``
     is False iff the final phase-3 combined fit hit max_nfev. Phase 1/2
@@ -418,153 +441,64 @@ def _fit_variant(va, vg1, vg2, ia_meas, ig2_meas, has_ig2,
     expected — the loop picks the lowest-cost start), so they do NOT
     affect this flag.
     """
+    def errors(numbers: np.ndarray) -> np.ndarray:
+        """What phases 2 and 3 make small, mA."""
+        ia, ig2 = _derk_ia_ig2(va, vg1, vg2, _params_to_reefman(numbers, variant))
+        of_anode = ia * MA_PER_A - ia_meas
+        if not has_ig2:
+            return of_anode
+        return np.concatenate(
+            [of_anode, _IG2_ERROR_SHARE * (ig2 * MA_PER_A - ig2_meas)])
 
-    # Work in Amperes
-    ia_a = ia_meas / 1000.0
-    ig2_a = ig2_meas / 1000.0
+    # Phase 1: total current ≈ Ip * (1/Kg1) (rough: ignoring splitting details)
+    i_total = ia_meas / MA_PER_A
+    if has_ig2:
+        i_total = i_total + ig2_meas / MA_PER_A
 
-    # --- Phase 1: cathode current ---
-    # Total current ≈ Ip * (1/Kg1)  (rough: ignoring splitting details)
-    # Parameters: [mu, ex, kg1, kp, kvb]
-    i_total = ia_a + ig2_a if has_ig2 else ia_a
-
-    def residual_cathode(x):
+    def cathode_errors(x: np.ndarray) -> np.ndarray:
         mu, ex, kg1, kp, kvb = x
-        ip = _koren_cathode(vg2, vg1, mu, ex, kp, kvb)
-        pred = ip / kg1
-        return (pred - i_total) * 1000.0  # residual in mA
+        return (_koren_cathode(vg2, vg1, mu, ex, kp, kvb) / kg1 - i_total) * MA_PER_A
 
-    # Initial guess: try from TubeLib-like values
-    x0_cathode = [20.0, 1.3, 200.0, 100.0, 1000.0]
-    lo_cathode = [3.0, 0.8, 10.0, 5.0, 0.0]
-    hi_cathode = [500.0, 2.5, 100000.0, 2000.0, 50000.0]
-
-    best_phase1 = None
-    best_cost1 = np.inf
-
-    for kp_init in [30.0, 80.0, 150.0, 300.0, 600.0]:
-        x0_try = list(x0_cathode)
-        x0_try[3] = kp_init
-        try:
-            res = least_squares(residual_cathode, x0_try,
-                                bounds=(lo_cathode, hi_cathode),
-                                method="trf", max_nfev=5000)
-        except (ValueError, RuntimeError, np.linalg.LinAlgError) as e:
-            log.warning(
-                "reefman phase1 (cathode) start kp=%.0f failed: %s: %s",
-                kp_init, type(e).__name__, e,
-            )
-            continue
-        if not getattr(res, "success", True):
-            log.debug(
-                "reefman phase1 (cathode) start kp=%.0f did not converge "
-                "(status=%s, cost=%.4g)",
-                kp_init, getattr(res, "status", None), res.cost,
-            )
-        if res.cost < best_cost1:
-            best_cost1 = res.cost
-            best_phase1 = res.x
-
-    if best_phase1 is None:
+    cathode = _from_the_best_start(
+        "phase1 (cathode)", cathode_errors,
+        {f"kp={kp:.0f}": [20.0, 1.3, 200.0, kp, 1000.0] for kp in _KP_STARTS},
+        _CATHODE_INDEX)
+    if cathode is None:
         raise RuntimeError("Phase 1 (cathode) failed")
 
-    mu, ex, kg1, kp, kvb = best_phase1
+    # Phase 2: what the current is shared out by
+    numbers = np.empty(len(_BOUNDS_LO))
+    numbers[list(_CATHODE_INDEX)] = cathode
 
-    # --- Phase 2: splitting parameters ---
-    # Parameters: [kg2, A, als, be]
-    def residual_split(x):
-        kg2, A_val, als, be = x
-        p = ReefmanParams(
-            type="BTetrode" + variant,
-            mu=mu, ex=ex, kg1=kg1, kg2=kg2,
-            kp=kp, kvb=kvb, als=als, be=be, A=A_val)
-        ia_pred, ig2_pred = _derk_ia_ig2(va, vg1, vg2, p)
-        r_ia = (ia_pred * 1000.0 - ia_meas)
-        if has_ig2:
-            r_ig2 = (ig2_pred * 1000.0 - ig2_meas)
-            return np.concatenate([r_ia, 0.3 * r_ig2])
-        return r_ia
+    def split_errors(x: np.ndarray) -> np.ndarray:
+        whole = numbers.copy()
+        whole[list(_SPLIT_INDEX)] = x
+        return errors(whole)
 
-    x0_split = [2000.0, 0.001, 3.0, 0.1]
-    lo_split = [10.0, 0.0, 0.001, 0.0001]
-    hi_split = [100000.0, 0.5, 30.0, 5.0]
-
-    best_phase2 = None
-    best_cost2 = np.inf
-
-    for als_init in [1.0, 3.0, 7.0, 15.0]:
-        x0_try = list(x0_split)
-        x0_try[2] = als_init
-        try:
-            res = least_squares(residual_split, x0_try,
-                                bounds=(lo_split, hi_split),
-                                method="trf", max_nfev=5000)
-        except (ValueError, RuntimeError, np.linalg.LinAlgError) as e:
-            log.warning(
-                "reefman phase2 (split) start als=%.1f failed: %s: %s",
-                als_init, type(e).__name__, e,
-            )
-            continue
-        if not getattr(res, "success", True):
-            log.debug(
-                "reefman phase2 (split) start als=%.1f did not converge "
-                "(status=%s, cost=%.4g)",
-                als_init, getattr(res, "status", None), res.cost,
-            )
-        if res.cost < best_cost2:
-            best_cost2 = res.cost
-            best_phase2 = res.x
-
-    if best_phase2 is None:
+    split = _from_the_best_start(
+        "phase2 (split)", split_errors,
+        {f"als={als:.1f}": [2000.0, 0.001, als, 0.1] for als in _ALS_STARTS},
+        _SPLIT_INDEX)
+    if split is None:
         raise RuntimeError("Phase 2 (splitting) failed")
+    numbers[list(_SPLIT_INDEX)] = split
 
-    kg2, A_val, als, be = best_phase2
-
-    # --- Phase 3: combined optimization (all 9 params) ---
-    x0_combined = [mu, ex, kg1, kg2, kp, kvb, A_val, als, be]
-    lo_combined = [3.0, 0.8, 10.0, 10.0, 5.0, 0.0, 0.0, 0.001, 0.0001]
-    hi_combined = [500.0, 2.5, 100000.0, 100000.0, 2000.0, 50000.0,
-                   0.5, 30.0, 5.0]
-
-    def residual_combined(x):
-        mu_, ex_, kg1_, kg2_, kp_, kvb_, A_, als_, be_ = x
-        p = ReefmanParams(
-            type="BTetrode" + variant,
-            mu=mu_, ex=ex_, kg1=kg1_, kg2=kg2_,
-            kp=kp_, kvb=kvb_, als=als_, be=be_, A=A_)
-        ia_pred, ig2_pred = _derk_ia_ig2(va, vg1, vg2, p)
-        r_ia = (ia_pred * 1000.0 - ia_meas)
-        if has_ig2:
-            r_ig2 = (ig2_pred * 1000.0 - ig2_meas)
-            return np.concatenate([r_ia, 0.3 * r_ig2])
-        return r_ia
-
-    res = least_squares(residual_combined, x0_combined,
-                        bounds=(lo_combined, hi_combined),
+    # Phase 3: combined optimization (all 9 params)
+    res = least_squares(errors, numbers, bounds=(_BOUNDS_LO, _BOUNDS_HI),
                         method="trf", max_nfev=10000)
     check_fit_convergence(res, "reefman phase3 (combined)", log,
                           n_points=len(va), variant=variant)
-    converged = bool(getattr(res, "success", True))
-
-    params = res.x
-    # Compute RMS Ia
-    p_final = _params_to_reefman(params, "BTetrode" + variant)
-    ia_pred, _ = _derk_ia_ig2(va, vg1, vg2, p_final)
-    diff = ia_pred * 1000.0 - ia_meas
-    rms_ia = float(np.sqrt(np.mean(diff ** 2)))
-
-    return params, rms_ia, converged
+    rms_ia = float(np.sqrt(np.mean(errors(res.x)[:len(va)] ** 2)))
+    return res.x, rms_ia, bool(res.success)
 
 
-def _params_to_reefman(x: np.ndarray, model_type: str) -> ReefmanParams:
-    """Convert 9-element parameter array to ReefmanParams."""
-    mu, ex, kg1, kg2, kp, kvb, A_val, als, be = x
+def _params_to_reefman(x: Sequence[float], model_type: str) -> ReefmanParams:
+    """The nine numbers of a fit (``_BOUNDS_LO``) as a parameter set."""
+    mu, ex, kg1, kg2, kp, kvb, A_val, als, be = (float(value) for value in x)
     return ReefmanParams(
         type=model_type,
-        mu=float(mu), ex=float(ex),
-        kg1=float(kg1), kg2=float(kg2),
-        kp=float(kp), kvb=float(kvb),
-        als=float(als), be=float(be), A=float(A_val),
+        mu=mu, ex=ex, kg1=kg1, kg2=kg2, kp=kp, kvb=kvb,
+        als=als, be=be, A=A_val,
     )
 
 

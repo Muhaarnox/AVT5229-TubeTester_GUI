@@ -1,7 +1,7 @@
 """Tests for ``lm19.tube_model_base.check_fit_convergence`` helper.
 
 The helper makes scipy ``least_squares`` non-convergence visible in
-logs across the ~12 call sites in dempwolf / reefman / spice_export.
+logs across the call sites in dempwolf / reefman / koren.
 The fitters still return whatever scipy gave them — but a debugger
 sees the WARNING and knows the parameters are noise vs. a genuine fit.
 """
@@ -14,17 +14,21 @@ from types import SimpleNamespace
 
 import pytest
 
-# ML-148: paths anchored to the repo, not CWD — a pytest run
-# from outside lm19_app must not FileNotFoundError.
+# Paths anchored to the repo, not CWD — a pytest run
+# from another folder must not FileNotFoundError.
 _PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 from lm19.tube_model_base import (
     check_fit_convergence, compute_fit_quality, ConvergenceTracker,
-    FIT_QUALITY_GREEN_PCT, FIT_QUALITY_YELLOW_PCT,
+    FIT_QUALITY_GREEN_PCT, FIT_QUALITY_YELLOW_PCT, MODEL_ERR_FEW_POINTS_WITH_SCREEN,
+    MODEL_REGISTRY, ModelFitError,
 )
+from lm19.tube_sim import quick_pentode
 from lm19.constants import (
     TOPOLOGY_PENTODE,
     TOPOLOGY_TRIODE,
+    QUALITY_FAIR,
+    QUALITY_POOR,
 )
 
 
@@ -82,38 +86,37 @@ class TestCheckFitConvergence:
 
 
 class TestFittersUseHelper:
-    """Sanity: each fitter module imports + invokes ``check_fit_convergence``.
+    """Sanity: each fitter module imports + invokes ``check_fit_convergence``,
+    itself or through a ``ConvergenceTracker``.
 
     Guards against a refactor that drops the helper call (which would
     silently restore the previous swallow-all behaviour).
     """
 
-    @pytest.mark.parametrize("module", [
-        "lm19.dempwolf",
-        "lm19.reefman",
-        "lm19.spice_export.koren",
+    @pytest.mark.parametrize("module, helper", [
+        ("lm19.dempwolf", "ConvergenceTracker"),
+        ("lm19.reefman", "check_fit_convergence"),
+        ("lm19.koren", "check_fit_convergence"),
     ])
-    def test_module_imports_helper(self, module):
+    def test_module_imports_helper(self, module, helper):
         import importlib
         m = importlib.import_module(module)
-        assert hasattr(m, "check_fit_convergence"), (
-            f"{module} must import check_fit_convergence "
+        assert hasattr(m, helper), (
+            f"{module} must import {helper} "
             "(silent un-converged fits regression)"
         )
 
     @pytest.mark.parametrize("path,least_squares_count,convergence_check_count", [
-        # dempwolf: 8 least_squares (phases 1-5 incl. phase-5 multi-start,
-        # triode joint refine, phase-4 perturbed restarts, beam joint
-        # refine); 7 wrapped via tracker.check (through the _check helper
-        # that dispatches to ConvergenceTracker), 1 in the phase-4
-        # perturbed-restart loop logged at DEBUG.
-        ("lm19/dempwolf.py", 8, 7),
-        # reefman: 3 least_squares; 1 in phase3 wrapped (the converged
-        # signal that propagates to ModelFitResult), 2 in retry loops
-        # with their own log.debug per non-converged start.
-        ("lm19/reefman.py", 3, 1),
-        # spice_export: 2 (triode + pentode), both wrapped.
-        ("lm19/spice_export/koren.py", 2, 2),
+        # dempwolf: 2 least_squares; every phase searches through _search,
+        # wrapped via tracker.check, but for the phase-4 perturbed-restart
+        # loop, logged at DEBUG.
+        ("lm19/dempwolf.py", 2, 1),
+        # reefman: 2 least_squares; 1 in phase3 wrapped (the converged
+        # signal that propagates to ModelFitResult), 1 in the retry loop
+        # of phases 1-2 with its own log.debug per non-converged start.
+        ("lm19/reefman.py", 2, 1),
+        # koren: 2 (triode + pentode), both wrapped.
+        ("lm19/koren.py", 2, 2),
     ])
     def test_module_call_counts(self, path, least_squares_count,
                                  convergence_check_count):
@@ -121,7 +124,7 @@ class TestFittersUseHelper:
 
         Counts both forms of convergence reporting:
           - direct ``check_fit_convergence(...)`` call
-          - dispatched via ``_check(tracker, ...)`` → tracker.check → helper
+          - ``tracker.check(...)`` → helper
 
         Catches regressions where a new ``least_squares`` is added without
         any convergence reporting, OR an existing check is removed.
@@ -138,19 +141,9 @@ class TestFittersUseHelper:
         direct_helper = len(re.findall(
             r"check_fit_convergence\(\s*\w", src,
         ))
-        # 2. Via tracker dispatcher: ``_check(tracker, result, ...)``.
-        # Exclude the ``def _check(tracker, ...)`` definition itself.
-        tracker_check = len(re.findall(
-            r"(?<!def )_check\(tracker,\s*\w", src,
-        ))
-        # Subtract any matches inside the helper's own def body (the
-        # _check() dispatcher in dempwolf.py contains a fallback
-        # ``check_fit_convergence(result, phase_name, log, **ctx)`` —
-        # that's the helper's wiring, not a fit-phase call site).
-        in_helper_def = src.count(
-            "check_fit_convergence(result, phase_name, log, **ctx)"
-        )
-        actual_checks = direct_helper + tracker_check - in_helper_def
+        # 2. Via the tracker: ``tracker.check(result, ...)``.
+        tracker_check = len(re.findall(r"tracker\.check\(\s*\w", src))
+        actual_checks = direct_helper + tracker_check
         assert actual_ls == least_squares_count, (
             f"{path}: {actual_ls} least_squares calls, expected "
             f"{least_squares_count} (update test if intentional)"
@@ -165,7 +158,7 @@ class TestFittersUseHelper:
     @pytest.mark.parametrize("path", [
         "lm19/dempwolf.py",
         "lm19/reefman.py",
-        "lm19/spice_export/koren.py",
+        "lm19/koren.py",
     ])
     def test_no_silent_except_continue(self, path):
         """No fitter may use ``except Exception: continue``.
@@ -290,7 +283,7 @@ class TestReefmanVariantLevelExcept:
         import logging
         import numpy as np
         from lm19 import reefman
-        from lm19.tube_params import lookup_tube
+        from lm19.tube_params import REEFMAN_BTETRODE_D, lookup_tube
 
         # Build a known-good DE result using real EL84 params
         ref = lookup_tube("EL84")
@@ -299,7 +292,7 @@ class TestReefmanVariantLevelExcept:
                                  ref.reefman.A, ref.reefman.als, ref.reefman.be])
 
         def fake_fit_variant(va, vg1, vg2, ia, ig2, has_ig2, variant):
-            if variant == "D":
+            if variant == REEFMAN_BTETRODE_D:
                 raise RuntimeError("Phase 2 (splitting) failed")
             return good_params, 1.5, True  # (params, rms_ia_mA, converged)
 
@@ -312,10 +305,9 @@ class TestReefmanVariantLevelExcept:
         assert result.params["type"].endswith("DE")
         # D variant warning logged
         d_warnings = [r for r in caplog.records
-                      if "variant=D " in r.message and "RuntimeError" in r.message]
+                      if "variant=BTetrodeD " in r.message and "RuntimeError" in r.message]
         assert len(d_warnings) == 1, \
             f"Expected 1 warning for D variant failure: {[r.message for r in caplog.records]}"
-
 
 
 class TestComputeFitQuality:
@@ -331,25 +323,25 @@ class TestComputeFitQuality:
         # 5 mA RMS on 50 mA mean → 10% — exactly on YELLOW boundary should
         # round to "poor" (strict <), 4 mA → 8% is fair.
         rms_pct, verdict = compute_fit_quality(rms_error_mA=4.0, mean_ia_mA=50.0)
-        assert verdict == "fair"
+        assert verdict == QUALITY_FAIR
         assert abs(rms_pct - 8.0) < 0.01
 
     def test_poor_fit_above_yellow(self):
         # 7.5 mA on 50 mA → 15% — poor
         rms_pct, verdict = compute_fit_quality(rms_error_mA=7.5, mean_ia_mA=50.0)
-        assert verdict == "poor"
+        assert verdict == QUALITY_POOR
 
     def test_thresholds_at_boundaries(self):
         # GREEN < 2.0 — 1.999% → good, 2.0 → fair, 2.001 → fair
         _, v_below = compute_fit_quality(0.01999, 1.0)
         _, v_at = compute_fit_quality(0.02, 1.0)
         assert v_below == "good"
-        assert v_at == "fair"
+        assert v_at == QUALITY_FAIR
         # YELLOW < 10.0 — same logic
         _, v_below_y = compute_fit_quality(0.0999, 1.0)
         _, v_at_y = compute_fit_quality(0.10, 1.0)
-        assert v_below_y == "fair"
-        assert v_at_y == "poor"
+        assert v_below_y == QUALITY_FAIR
+        assert v_at_y == QUALITY_POOR
 
     def test_zero_mean_returns_unknown(self):
         # mean_ia=0 (e.g. tube fully cut off in measurement window) → unknown
@@ -406,7 +398,7 @@ class TestModelFitResultQualityFields:
         _, pts = quick_triode("12AU7")
         result = fit_dempwolf(pts, topology=TOPOLOGY_TRIODE)
         # Synthetic Koren data → Dempwolf fits well, should at least be fair
-        assert result.quality in ("good", "fair")
+        assert result.quality in ("good", QUALITY_FAIR)
         assert result.rms_pct > 0
         assert result.converged is True
 
@@ -415,7 +407,7 @@ class TestModelFitResultQualityFields:
         from lm19.dempwolf import fit_dempwolf
         _, pts = quick_pentode("EL84")
         result = fit_dempwolf(pts, topology=TOPOLOGY_PENTODE)
-        assert result.quality in ("good", "fair")
+        assert result.quality in ("good", QUALITY_FAIR)
         assert result.converged is True
 
     def test_reefman_fit_populates_quality(self):
@@ -423,7 +415,7 @@ class TestModelFitResultQualityFields:
         from lm19.reefman import fit_reefman
         _, pts = quick_pentode("EL84")
         result = fit_reefman(pts, topology=TOPOLOGY_PENTODE)
-        assert result.quality in ("good", "fair")
+        assert result.quality in ("good", QUALITY_FAIR)
         assert result.converged is True
 
     def test_dempwolf_passes_converged_false_when_phase_diverges(self,
@@ -434,8 +426,6 @@ class TestModelFitResultQualityFields:
         from lm19.tube_sim import quick_triode
         _, pts = quick_triode("12AU7")
 
-        original_ls = dempwolf.fit_dempwolf  # capture before patching
-
         def fake_ls(*args, **kwargs):
             # Return non-converged result with sane params (so fit completes)
             x0 = args[1] if len(args) > 1 else kwargs.get("x0", [50.0]*5)
@@ -443,9 +433,7 @@ class TestModelFitResultQualityFields:
                 x=list(x0), cost=0.5, success=False, status=0, nfev=5000,
             )
 
-        # Patch scipy.optimize.least_squares globally for this test
-        import scipy.optimize
-        monkeypatch.setattr(scipy.optimize, "least_squares", fake_ls)
+        monkeypatch.setattr(dempwolf, "least_squares", fake_ls)
 
         result = dempwolf.fit_dempwolf(pts, topology=TOPOLOGY_TRIODE)
         # At least one phase didn't converge → result.converged == False
@@ -457,3 +445,15 @@ class TestFitQualityConstants:
 
     def test_thresholds_ordered(self):
         assert 0 < FIT_QUALITY_GREEN_PCT < FIT_QUALITY_YELLOW_PCT
+
+
+@pytest.mark.parametrize("family", sorted(MODEL_REGISTRY))
+def test_a_pentode_without_its_screen_is_no_triode_connection(family: str) -> None:
+    """Points that say nothing of the screen are not read as those of a tube
+    with the screen on its anode, unless they are of that connection: a fit of
+    one of the families took them for that without a word."""
+    points = [{key: value for key, value in point.items() if key not in ("ug2", "ig2")}
+              for point in quick_pentode("EL84")[1]]
+    with pytest.raises(ModelFitError) as refused:
+        MODEL_REGISTRY[family].fitter(points, TOPOLOGY_PENTODE)
+    assert refused.value.code == MODEL_ERR_FEW_POINTS_WITH_SCREEN

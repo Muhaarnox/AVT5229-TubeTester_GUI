@@ -1,1583 +1,654 @@
-"""Tests for AmplifierEngine — pure computation, no Qt."""
+"""The engine of the amplifier tab -- pure computation, no Qt.
 
-import sys
-from pathlib import Path
-from unittest.mock import patch
+The triode is a law written out in ``tests/_fixtures.py``: what its stages
+give is computed there from the law itself, and the engine is held to it.
+The pentode is the reference EL84 in the stages of its sheet.
+"""
 
-import numpy as np
+from __future__ import annotations
+
+import logging
+from typing import Any, Dict, List, Optional
+
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-
-from lm19.amp_engine import AmplifierEngine, AmpParams, AnalysisResult, SourceResult
-from lm19.amplifier import (
-    ResistiveLoadLine, TransformerLoadLine, CathodeFollowerLoadLine, PushPullLoadLine,
-    UltralinearModelWrapper,
+import lm19.amp_engine as engine_module
+from lm19.amp_engine import (
+    ENGINE_ERR_PP_NO_TUBE_B,
+    VIEW_ERR_NEEDS_UG2,
+    VIEW_ERR_NO_DATA,
+    WARN_DFT_NO_MODEL,
+    WARN_HD_FALLBACK_5POINT,
+    AmplifierEngine,
+    AmpParams,
+    SourceResult,
+    bias_resistor_ohm,
 )
-
-
-# ═══════════════════════════════════════════════════════════════════
-#  Test data helpers
-# ═══════════════════════════════════════════════════════════════════
-
-from tests._fixtures import (  # noqa: E402
-    make_triode_points as _make_triode_points,
-    make_pentode_points as _make_pentode_points,
+from lm19.amplifier import (
+    CathodeFollowerLoadLine, PushPullLoadLine, ResistiveLoadLine, TransformerLoadLine,
 )
 from lm19.amplifier.constants import (
     CIRCUIT_CF,
     CIRCUIT_PP,
     CIRCUIT_SE,
     CIRCUIT_SE_XFMR,
+    DIST_ERR_BIAS_AT_EDGE,
+    DIST_ERR_BIAS_OUTSIDE,
+    DIST_ERR_MANUAL_SWING_SMALL,
+    DIST_ERR_NO_SIGNAL,
+    DIST_ERR_PP_NO_LEVEL_BETWEEN,
     HD_METHOD_5POINT,
     HD_METHOD_AUTO,
     HD_METHOD_CHEBYSHEV,
     HD_METHOD_DFT,
+    HD_METHOD_DFT_PP,
+    SRK_CHECK_DIVERGENCE,
+    SRK_CHECK_OK,
 )
+from lm19.analysis import MeasuredSrk, Zone
+from lm19.constants import (
+    DEFAULT_UG2_V,
+    MODEL_TYPE_KOREN,
+    SOURCE_MEASUREMENTS,
+)
+from lm19.tube_sim import ScanGrid, load_model, quick_pentode, quick_triode
+from tests._fixtures import LawTriode, make_triode_points, stage_of
+
+# ── module local constants ──
+SERIES = 1
+# The triode in a resistive stage: its levels leave 3 V below the bias.
+TRIODE = dict(ub=250.0, ra=5.0, ug1_bias=-7.0, series_id=SERIES)
+TRIODE_SWING_V = 3.0
+TOP_LEVEL = max(p["ug1"] for p in make_triode_points())
+# An EL84 in the stages of its sheet: single-ended at 250 V with 5.2 kOhm,
+# a pair with 8 kOhm from anode to anode.
+EL84 = dict(ub=250.0, ra=5.2, ug1_bias=-7.3, circuit=CIRCUIT_SE_XFMR,
+            series_id=SERIES, ug2_filter=250.0)
+EL84_PAIR = dict(EL84, ug1_bias=-9.0, circuit=CIRCUIT_PP, pp_raa=8.0)
+# Optimum taps of the ultra-linear connection lie about here.
+UL_TAP = 0.43
 
 
-class SimpleModel:
-    """Minimal tube model for testing."""
-    topology = "triode"
-    model_type = "koren"
-    name = "Koren fit"
-    pa_max = 12.0
-    uh = 6.3
-    ih = 0.7
-
-    def __init__(self, func=None):
-        self._func = func or (lambda ug1: max(0.0, 10.0 + 2.0 * (ug1 + 7.0) + 0.2 * (ug1 + 7.0) ** 2))
-
-    def ia(self, ua, ug1, ug2=0.0):
-        return max(0.0, self._func(ug1))
-
-    def ig2(self, ua, ug1, ug2):
-        return 0.0
-
-    def generate_scan(self, grid):
-        return []
-
-    def params_dict(self):
-        return {}
+# The zone of an S/R/K measured where the stages of the EL84 rest.
+EL84_ZONE = Zone(ua_min=240.0, ua_max=260.0, ug1_min=-7.5, ug1_max=-7.1, ug2=250.0)
 
 
-# ═══════════════════════════════════════════════════════════════════
-#  Engine creation & data management
-# ═══════════════════════════════════════════════════════════════════
-
-class TestEngineCreation:
-    """Engine init and data management."""
-
-    def test_empty_engine_has_no_data(self):
-        e = AmplifierEngine()
-        assert not e.has_data
-
-    def test_set_data_makes_has_data_true(self):
-        e = AmplifierEngine()
-        e.set_data(_make_triode_points())
-        assert e.has_data
-
-    def test_set_data_with_models(self):
-        e = AmplifierEngine()
-        model = SimpleModel()
-        e.set_data(_make_triode_points(), series_models={1: model})
-        avail = e.available_models()
-        assert "koren" in avail
-
-    def test_available_models_empty_initially(self):
-        e = AmplifierEngine()
-        assert e.available_models() == {}
-
-    def test_analyze_no_data_returns_error(self):
-        e = AmplifierEngine()
-        r = e.analyze(AmpParams())
-        assert r.error == "no_data"
+def _engine(points: List[Dict], model: Any = None,
+            srk: Optional[Dict] = None) -> AmplifierEngine:
+    engine = AmplifierEngine()
+    engine.set_data(points, series_models={SERIES: model} if model else None,
+                    srk={SERIES: [MeasuredSrk(**srk, zone=EL84_ZONE)]} if srk else None)
+    return engine
 
 
-# ═══════════════════════════════════════════════════════════════════
-#  SE analysis
-# ═══════════════════════════════════════════════════════════════════
+def _triode_engine(model: Any = None, **scan: int) -> AmplifierEngine:
+    return _engine(make_triode_points(series_id=SERIES, **scan), model)
 
-class TestSEAnalysis:
-    """Single-ended resistive analysis pipeline."""
 
-    def _engine_with_data(self):
-        e = AmplifierEngine()
-        e.set_data(_make_triode_points(series_id=1))
-        return e
+def _of_series(points: List[Dict]) -> List[Dict]:
+    return [dict(p, series_id=SERIES) for p in points]
 
-    def test_se_basic_returns_result(self):
-        e = self._engine_with_data()
-        r = e.analyze(AmpParams(ub=250, ra=5, ug1_bias=-7.0, series_id=1))
-        assert r.error is None
-        assert r.circuit == CIRCUIT_SE
-        assert "measurements" in r.per_source
 
-    def test_se_has_distortion(self):
-        e = self._engine_with_data()
-        r = e.analyze(AmpParams(ub=250, ra=5, ug1_bias=-7.0, series_id=1))
-        sr = r.per_source["measurements"]
-        assert sr.dist is not None
-        assert "thd" in sr.dist
-        assert "hd2" in sr.dist
+@pytest.fixture(scope="module")
+def el84() -> AmplifierEngine:
+    """The scan of an EL84 with the model it was fitted by."""
+    model, points = quick_pentode("EL84")
+    return _engine(_of_series(points), model)
 
-    def test_se_has_headroom(self):
-        e = self._engine_with_data()
-        r = e.analyze(AmpParams(ub=250, ra=5, ug1_bias=-7.0, series_id=1))
-        sr = r.per_source["measurements"]
-        assert sr.headroom is not None
 
-    def test_se_has_stage_params(self):
-        e = self._engine_with_data()
-        r = e.analyze(AmpParams(ub=250, ra=5, ug1_bias=-7.0, series_id=1))
-        sr = r.per_source["measurements"]
-        assert sr.stage is not None
+def _by_hand(ra: float = TRIODE["ra"], swing: float = TRIODE_SWING_V) -> Dict[str, float]:
+    """The stage of the triode, worked out beside the engine."""
+    return stage_of(LawTriode(), TRIODE["ub"], ra, TRIODE["ug1_bias"], swing)
 
-    def test_se_has_imd(self):
-        e = self._engine_with_data()
-        r = e.analyze(AmpParams(ub=250, ra=5, ug1_bias=-7.0, series_id=1))
-        sr = r.per_source["measurements"]
-        assert sr.imd is not None
 
-    def test_se_has_sweep_amp(self):
-        e = self._engine_with_data()
-        r = e.analyze(AmpParams(ub=250, ra=5, ug1_bias=-7.0, series_id=1, amp_steps=10))
-        sr = r.per_source["measurements"]
-        assert len(sr.sweep_amp) > 0
-
-    def test_se_has_sweep_ra(self):
-        e = self._engine_with_data()
-        r = e.analyze(AmpParams(ub=250, ra=5, ug1_bias=-7.0, series_id=1, ra_steps=10))
-        sr = r.per_source["measurements"]
-        assert len(sr.sweep_ra) > 0
-
-    def test_se_load_line_is_resistive(self):
-        e = self._engine_with_data()
-        r = e.analyze(AmpParams(ub=250, ra=5, ug1_bias=-7.0, series_id=1))
-        assert isinstance(r.load_line, ResistiveLoadLine)
-
-    def test_se_with_half_swing(self):
-        e = self._engine_with_data()
-        r = e.analyze(AmpParams(ub=250, ra=5, ug1_bias=-7.0, half_swing=2.0, series_id=1))
-        sr = r.per_source["measurements"]
-        assert sr.dist is not None
+def _figures(engine: AmplifierEngine, source: str = SOURCE_MEASUREMENTS,
+             **params: Any) -> SourceResult:
+    result = engine.analyze(AmpParams(sources=[source], **params))
+    assert result.error is None
+    return result.per_source[source]
 
 
 # ═══════════════════════════════════════════════════════════════════
-#  SE Transformer
+#  Data of the engine
 # ═══════════════════════════════════════════════════════════════════
 
-class TestSETransformer:
-    """SE Transformer circuit."""
+class TestTheDataOfTheEngine:
 
-    def test_xfmr_load_line(self):
-        e = AmplifierEngine()
-        e.set_data(_make_triode_points(series_id=1))
-        r = e.analyze(AmpParams(
-            ub=250, ra=5, ug1_bias=-7.0, circuit=CIRCUIT_SE_XFMR,
-            ra_dc=0.05, series_id=1,
-        ))
-        assert isinstance(r.load_line, TransformerLoadLine)
+    def test_an_engine_without_points(self) -> None:
+        engine = AmplifierEngine()
+        assert not engine.has_data
+        assert engine.available_models() == {}
+        assert engine.analyze(AmpParams()).error == VIEW_ERR_NO_DATA
 
-    def test_xfmr_has_results(self):
-        e = AmplifierEngine()
-        e.set_data(_make_triode_points(series_id=1))
-        r = e.analyze(AmpParams(
-            ub=250, ra=5, ug1_bias=-7.0, circuit=CIRCUIT_SE_XFMR,
-            ra_dc=0.05, series_id=1,
-        ))
-        assert "measurements" in r.per_source
-        sr = r.per_source["measurements"]
-        assert sr.dist is not None
+    def test_points_and_the_model_fitted_to_them(self) -> None:
+        engine = _triode_engine(LawTriode())
+        assert engine.has_data
+        assert set(engine.available_models()) == {MODEL_TYPE_KOREN}
 
+    def test_new_data_replace_the_old_with_their_models(self) -> None:
+        engine = _triode_engine(LawTriode())
+        engine.set_data(make_triode_points(series_id=SERIES, n_ug1=10))
+        assert engine.available_models() == {}
+        assert _figures(engine, **TRIODE).dist["ia_0"] == pytest.approx(
+            _figures(_triode_engine(n_ug1=10), **TRIODE).dist["ia_0"])
 
-# ═══════════════════════════════════════════════════════════════════
-#  Cathode Follower
-# ═══════════════════════════════════════════════════════════════════
-
-class TestCathodeFollower:
-    """CF circuit specifics."""
-
-    def test_cf_load_line(self):
-        e = AmplifierEngine()
-        e.set_data(_make_triode_points(series_id=1))
-        r = e.analyze(AmpParams(
-            ub=250, ra=5, ug1_bias=-7.0, circuit=CIRCUIT_CF,
-            cf_rk=10.0, cf_rl=10.0, series_id=1,
-        ))
-        assert isinstance(r.load_line, CathodeFollowerLoadLine)
-
-    def test_cf_no_sweep_ra(self):
-        """CF should not produce sweep_ra."""
-        e = AmplifierEngine()
-        e.set_data(_make_triode_points(series_id=1))
-        r = e.analyze(AmpParams(
-            ub=250, ra=5, ug1_bias=-7.0, circuit=CIRCUIT_CF,
-            cf_rk=10.0, cf_rl=10.0, series_id=1,
-        ))
-        sr = r.per_source["measurements"]
-        assert sr.sweep_ra == []
+    def test_a_model_that_does_not_name_its_type(self) -> None:
+        """It is offered all the same, under the number of its series."""
+        nameless = type("Nameless", (), {
+            name: value for name, value in vars(LawTriode).items()
+            if name != "model_type" and not name.startswith("__")})()
+        assert set(_triode_engine(nameless).available_models()) == {f"model_{SERIES}"}
 
 
 # ═══════════════════════════════════════════════════════════════════
-#  Push-Pull
+#  The triode against its law
 # ═══════════════════════════════════════════════════════════════════
 
-class TestPushPull:
-    """PP circuit."""
+# the curves are straight between readings 10 V apart, a model is exact
+_READINGS = dict(hd2=0.03, pout_mw=0.01, ia_0=0.002, gain=0.005, zout=0.005)
+_MODEL = dict(hd2=0.001, pout_mw=0.001, ia_0=0.001, gain=0.001, zout=0.001)
 
-    def test_pp_load_line(self):
-        e = AmplifierEngine()
-        e.set_data(_make_triode_points(series_id=1))
-        r = e.analyze(AmpParams(
-            ub=250, ra=5, ug1_bias=-7.0, circuit=CIRCUIT_PP,
-            pp_raa=8.0, series_id=1,
-        ))
-        assert isinstance(r.load_line, PushPullLoadLine)
-        assert r.circuit == CIRCUIT_PP
 
-    def test_pp_has_pp_dist(self):
-        e = AmplifierEngine()
-        e.set_data(_make_triode_points(series_id=1))
-        r = e.analyze(AmpParams(
-            ub=250, ra=5, ug1_bias=-7.0, circuit=CIRCUIT_PP,
-            pp_raa=8.0, series_id=1,
-        ))
-        assert r.pp_dist is not None
+def _far_from_the_law(sr: SourceResult, within: Dict[str, float],
+                      law: Dict[str, float]) -> Dict[str, Any]:
+    """The figures that do not agree with the law, each with both values."""
+    read = {**sr.dist, "gain": sr.stage["gain"], "zout": sr.stage["zout"]}
+    return {name: (read[name], law[name]) for name, rel in within.items()
+            if read[name] != pytest.approx(law[name], rel=rel)}
 
-    def test_pp_matched(self):
-        e = AmplifierEngine()
-        e.set_data(_make_triode_points(series_id=1))
-        r = e.analyze(AmpParams(
-            ub=250, ra=5, ug1_bias=-7.0, circuit=CIRCUIT_PP,
-            pp_raa=8.0, pp_matched=True, series_id=1,
-        ))
-        assert r.error is None
 
-    def test_pp_unmatched_no_tube_b(self):
-        """Unmatched PP without Tube B data → error.
+class TestAStageOfTheTriode:
 
-        select_analysis_points falls back to all points, so we need
-        pp_tube_b_sid different from any series_id in the data AND
-        no series_id=0 fallback. Use series_id=5 in data, request sid=99.
-        But fallback returns all points. So we use an empty engine instead.
-        """
-        e = AmplifierEngine()
-        # Only series_id=5 points, no series_id=0
-        pts = _make_triode_points(series_id=5)
-        e.set_data(pts)
-        # select_analysis_points(all_points, 99) → tries sid=99 (none), tries sid=0 (none),
-        # falls back to all. So this won't error.
-        # To truly test, we'd need select_analysis_points to return [].
-        # Instead, test that unmatched PP WITH tube_b_sid=None skips Tube B lookup:
-        r = e.analyze(AmpParams(
-            ub=250, ra=5, ug1_bias=-7.0, circuit=CIRCUIT_PP,
-            pp_raa=8.0, pp_matched=False, pp_tube_b_sid=None, series_id=5,
-        ))
-        # pp_tube_b_sid=None → points_b stays None (no lookup)
-        assert r.error is None
+    LAW = _by_hand()
+
+    @pytest.mark.parametrize("asked, used", [
+        (HD_METHOD_AUTO, HD_METHOD_CHEBYSHEV),
+        (HD_METHOD_5POINT, HD_METHOD_5POINT),
+        (HD_METHOD_CHEBYSHEV, HD_METHOD_CHEBYSHEV)])
+    def test_on_the_curves(self, asked: str, used: str) -> None:
+        sr = _figures(_triode_engine(), hd_method=asked, **TRIODE)
+        assert sr.method_used == used
+        assert (sr.dist_error, sr.warnings, sr.model_fallback) == (None, [], False)
+        assert sr.dist["half_swing"] == pytest.approx(TRIODE_SWING_V)
+        assert _far_from_the_law(sr, _READINGS, self.LAW) == {}
+
+    @pytest.mark.parametrize("asked, used", [
+        (HD_METHOD_AUTO, HD_METHOD_DFT),
+        (HD_METHOD_DFT, HD_METHOD_DFT),
+        (HD_METHOD_5POINT, HD_METHOD_5POINT),
+        (HD_METHOD_CHEBYSHEV, HD_METHOD_CHEBYSHEV)])
+    def test_on_the_model(self, asked: str, used: str) -> None:
+        sr = _figures(_triode_engine(LawTriode()), MODEL_TYPE_KOREN,
+                      hd_method=asked, **TRIODE)
+        assert sr.method_used == used
+        assert (sr.dist_error, sr.warnings, sr.model_fallback) == (None, [], False)
+        assert _far_from_the_law(sr, _MODEL, self.LAW) == {}
+
+    @pytest.mark.parametrize("ra, swing, within", [
+        (0.5, 2.5, 0.01), (50.0, 3.0, 0.03), (200.0, 3.0, 0.15)])
+    def test_a_load_far_from_the_tube(self, ra: float, swing: float,
+                                      within: float) -> None:
+        """Half a kilohm: a line almost upright, at whose top the scan ended
+        at the limit of the tube. Two hundred: the rest point half a volt
+        from the cutoff, where the slopes of the neighbouring levels say
+        less of it."""
+        sr = _figures(_triode_engine(n_ua=79), **dict(TRIODE, ra=ra))
+        assert sr.dist["half_swing"] == pytest.approx(swing)
+        law = _by_hand(ra, swing)
+        assert _far_from_the_law(sr, dict(pout_mw=0.02, ia_0=0.005, gain=within,
+                                          zout=within), law) == {}
+
+    def test_every_figure_of_a_stage_is_there(self) -> None:
+        result = _triode_engine().analyze(AmpParams(**TRIODE))
+        assert (result.error, result.circuit) == (None, CIRCUIT_SE)
+        assert isinstance(result.load_line, ResistiveLoadLine)
+        assert set(result.per_source) == {SOURCE_MEASUREMENTS}
+        figures = result.per_source[SOURCE_MEASUREMENTS]
+        assert [name for name in ("dist", "headroom", "stage", "imd", "sweep_amp",
+                                  "sweep_ra") if not getattr(figures, name)] == []
+        assert figures.nfb is None
+
+    def test_the_swing_asked_for_is_the_one_read(self) -> None:
+        sr = _figures(_triode_engine(), half_swing=2.0, **TRIODE)
+        assert sr.dist["half_swing"] == pytest.approx(2.0)
+        law = _by_hand(swing=2.0)
+        assert sr.dist["pout_mw"] == pytest.approx(law["pout_mw"], rel=0.01)
+
+    def test_the_swing_is_held_by_the_levels_of_the_scan(self) -> None:
+        """-10 V lies 3 V below the bias, -1 V 6 V above it."""
+        headroom = _figures(_triode_engine(), **TRIODE).headroom
+        assert (headroom["swing_neg"], headroom["swing_pos"], headroom["max_swing"]) == (
+            pytest.approx(3.0), pytest.approx(6.0), pytest.approx(3.0))
+
+
+class TestTheSweepsOfAStage:
+    """Every row of a sweep is a stage of its own."""
+
+    def test_over_the_swing(self) -> None:
+        rows = _figures(_triode_engine(LawTriode()), MODEL_TYPE_KOREN, **TRIODE).sweep_amp
+        assert len(rows) == AmpParams().amp_steps
+        assert rows[-1]["half_swing"] == pytest.approx(TRIODE_SWING_V)
+        for row in rows:
+            law = _by_hand(swing=row["half_swing"])
+            assert (row["hd2"], row["hd3"], row["thd"], row["pout_mw"]) == (
+                pytest.approx(law["hd2"], rel=1e-3), pytest.approx(law["hd3"], abs=1e-3),
+                pytest.approx(law["thd"], rel=1e-3), pytest.approx(law["pout_mw"], rel=1e-3))
+            # the fourth and the fifth of so small a swing are hundredths
+            assert 0.0 <= row["hd5"] < row["hd4"] < row["hd3"]
+
+    def test_over_the_load(self) -> None:
+        rows = _figures(_triode_engine(LawTriode()), MODEL_TYPE_KOREN, **TRIODE).sweep_ra
+        params = AmpParams(**TRIODE)
+        # the steps of the sweep and the load of the stage itself
+        assert len(rows) == params.ra_steps + 1
+        assert params.ra in [row["ra"] for row in rows]
+        assert (rows[0]["ra"], rows[-1]["ra"]) == (
+            pytest.approx(params.ra * params.ra_min_factor),
+            pytest.approx(params.ra * params.ra_max_factor))
+        for row in rows:
+            law = _by_hand(row["ra"])
+            assert {name: row[name] for name in ("thd", "gain", "zout")} == pytest.approx(
+                {name: law[name] for name in ("thd", "gain", "zout")}, rel=1e-2)
+            assert row["pa_mw"] == pytest.approx(law["ua_0"] * law["ia_0"], rel=1e-3)
+            assert row["hd4"] > row["hd5"] >= 0.0
+
+    def test_a_cathode_follower_has_no_sweep_over_the_anode_load(self) -> None:
+        sr = _figures(_triode_engine(), circuit=CIRCUIT_CF, cf_rk=10.0, cf_rl=10.0, **TRIODE)
+        assert sr.sweep_amp and sr.sweep_ra == []
+
+
+class TestHowManyHarmonics:
+    """Chebyshev reads as many harmonics as the levels in the swing give:
+    nine at most, and with too few levels it gives way to five ordinates
+    and says so."""
+
+    @pytest.mark.parametrize("levels, method, harmonics", [
+        (21, HD_METHOD_CHEBYSHEV, 9), (19, HD_METHOD_CHEBYSHEV, 8),
+        (12, HD_METHOD_CHEBYSHEV, 6), (8, HD_METHOD_CHEBYSHEV, 4),
+        (5, HD_METHOD_CHEBYSHEV, 3), (4, HD_METHOD_5POINT, None)])
+    def test_of_the_levels_of_the_scan(self, levels: int, method: str,
+                                       harmonics: Optional[int]) -> None:
+        sr = _figures(_triode_engine(n_ug1=levels), hd_method=HD_METHOD_CHEBYSHEV, **TRIODE)
+        assert (sr.method_used, sr.dist.get("max_harmonic")) == (method, harmonics)
+        said = {w["code"] for w in sr.warnings}
+        assert (WARN_HD_FALLBACK_5POINT in said) is (harmonics is None)
+        assert sr.dist["hd2"] == pytest.approx(TestAStageOfTheTriode.LAW["hd2"], rel=0.03)
+
+    def test_a_model_gives_all_of_them(self) -> None:
+        sr = _figures(_triode_engine(LawTriode(), n_ug1=5), MODEL_TYPE_KOREN,
+                      hd_method=HD_METHOD_CHEBYSHEV, **TRIODE)
+        assert {f"hd{n}" for n in range(2, 10)} <= set(sr.dist)
+        assert sr.dist["max_harmonic"] == 9
+
+
+class TestNoFiguresAndWhy:
+
+    def test_the_spectrum_of_a_model_that_is_not_there(self) -> None:
+        """hd_method='dft' on the curves alone: five ordinates, and it is
+        said."""
+        sr = _figures(_triode_engine(), hd_method=HD_METHOD_DFT, **TRIODE)
+        assert sr.method_used == HD_METHOD_5POINT
+        assert {"code": WARN_DFT_NO_MODEL} in sr.warnings
+
+    @pytest.mark.parametrize("params, why", [
+        (dict(ug1_bias=TOP_LEVEL), DIST_ERR_BIAS_AT_EDGE),
+        (dict(ug1_bias=TOP_LEVEL + 0.5), DIST_ERR_BIAS_OUTSIDE),
+        (dict(half_swing=0.05), DIST_ERR_MANUAL_SWING_SMALL)],
+        ids=["a bias on the top level", "a bias past it", "a swing too small"])
+    def test_the_reason_is_named(self, params: Dict, why: str) -> None:
+        """With no harmonics the loop has none to reduce either."""
+        sr = _figures(_triode_engine(), nfb_db=6.0, **{**TRIODE, **params})
+        assert (sr.dist, sr.dist_error, sr.nfb_loop) == (None, why, None)
+
+    @staticmethod
+    def _hardly_steered(per_volt: float) -> List[Dict[str, Any]]:
+        """Curves one on another but for that much current per volt of grid."""
+        return [{"ua": float(ua), "ug1": float(ug1), "ia": ua / 25.0 + per_volt * ug1,
+                 "series_id": SERIES}
+                for ug1 in range(-14, 0) for ua in range(50, 301, 25)]
+
+    @pytest.mark.parametrize("hd_method", [HD_METHOD_5POINT, HD_METHOD_CHEBYSHEV])
+    def test_curves_one_on_another_show_the_flat_window(self, hd_method: str) -> None:
+        """A grid that does not steer: the line crosses every level at one
+        current. The crossings look sound, the signal is less than one count
+        of the current they were read with."""
+        sr = _figures(_engine(self._hardly_steered(0.001)), hd_method=hd_method, **TRIODE)
+        assert (sr.dist, sr.dist_error) == (None, DIST_ERR_NO_SIGNAL)
+        shown = sr.dist_error_params
+        assert abs(shown["imax"] - shown["imin"]) < 0.01
+        assert 0.0 < float(shown["b1"]) <= 0.01
+
+    @pytest.mark.parametrize("hd_method", [HD_METHOD_5POINT, HD_METHOD_CHEBYSHEV])
+    @pytest.mark.parametrize("per_volt, error", [(0.0005, DIST_ERR_NO_SIGNAL), (0.5, None)],
+                             ids=["less than a count", "a signal"])
+    def test_a_pair_of_them_has_no_signal_either(
+            self, hd_method: str, per_volt: float, error: Optional[str]) -> None:
+        result = _engine(self._hardly_steered(per_volt)).analyze(AmpParams(
+            circuit=CIRCUIT_PP, pp_raa=8.0, hd_method=hd_method, half_swing=4.0, **TRIODE))
+        assert (result.pp_dist is None, result.pp_dist_error) == (error is not None, error)
 
 
 # ═══════════════════════════════════════════════════════════════════
-#  Model source
+#  Circuits
 # ═══════════════════════════════════════════════════════════════════
 
-class TestModelSource:
-    """Analysis using fitted model as data source."""
+class TestTheCircuits:
 
-    def test_model_source_uses_dft(self):
-        e = AmplifierEngine()
-        model = SimpleModel()
-        pts = _make_triode_points(series_id=1)
-        e.set_data(pts, series_models={1: model})
-        r = e.analyze(AmpParams(
-            ub=250, ra=5, ug1_bias=-7.0, series_id=1,
-            sources=["koren"], hd_method=HD_METHOD_AUTO,
-        ))
-        sr = r.per_source.get("koren")
-        assert sr is not None
-        # auto → dft for model source
+    def test_a_transformer_rests_near_the_supply(self) -> None:
+        """Its winding drops half a volt; the tube sees the load of the
+        signal all the same."""
+        result = _triode_engine().analyze(AmpParams(
+            circuit=CIRCUIT_SE_XFMR, ra_dc=0.05, **TRIODE))
+        assert isinstance(result.load_line, TransformerLoadLine)
+        sr = result.per_source[SOURCE_MEASUREMENTS]
+        tube = LawTriode()
+        rest = sr.dist["ua_0"]
+        assert rest == pytest.approx(250.0 - 0.05 * tube.ia(rest, -7.0), abs=0.1)
+        r = tube.r(rest, -7.0)
+        assert sr.stage["gain"] == pytest.approx(
+            tube.s(rest, -7.0) * r * 5.0 / (r + 5.0), rel=0.01)
+
+    def test_a_cathode_follower(self) -> None:
+        """Its gain is S*Z/(1 + S*Z*(1 + 1/mu)) on the load of the signal,
+        10 kOhm beside 10: below one."""
+        result = _triode_engine().analyze(AmpParams(
+            circuit=CIRCUIT_CF, cf_rk=10.0, cf_rl=10.0, **TRIODE))
+        assert isinstance(result.load_line, CathodeFollowerLoadLine)
+        sr = result.per_source[SOURCE_MEASUREMENTS]
+        tube, rest = LawTriode(), sr.dist["ua_0"]
+        loaded = tube.s(rest, -7.0) * 5.0
+        assert sr.stage["gain"] == pytest.approx(
+            loaded / (1.0 + loaded * (1.0 + 1.0 / 20.0)), rel=0.01)
+
+    def test_a_pair_of_one_tube_twice(self) -> None:
+        """The even harmonics of the two cancel; the pair gives more than
+        the tube alone on the same supply."""
+        result = _triode_engine().analyze(AmpParams(
+            circuit=CIRCUIT_PP, pp_raa=8.0, **TRIODE))
+        assert isinstance(result.load_line, PushPullLoadLine)
+        assert (result.error, result.circuit) == (None, CIRCUIT_PP)
+        alone = _figures(_triode_engine(), **TRIODE).dist
+        assert result.pp_dist["hd2"] < 1e-6
+        assert 0.0 < result.pp_dist["hd3"] < alone["hd2"]
+        assert result.pp_dist["pout_mw"] > 2.0 * alone["pout_mw"]
+        assert result.pp_dist["iq_per_tube"] == pytest.approx(
+            LawTriode().ia(250.0 - 0.1 * 12.0, -7.0), rel=0.01)
+
+    @pytest.mark.parametrize("second, error", [(99, ENGINE_ERR_PP_NO_TUBE_B), (6, None)],
+                             ids=["no points of the second", "its twin"])
+    def test_a_pair_of_two_takes_the_points_of_both(self, second: int,
+                                                    error: Optional[str]) -> None:
+        """Without points of the second tube neither the analysis nor the
+        live line takes the scan beside it for that tube."""
+        engine = _engine(make_triode_points(series_id=5) + make_triode_points(series_id=6))
+        params = AmpParams(circuit=CIRCUIT_PP, pp_raa=8.0, pp_matched=False,
+                           pp_tube_b_sid=second, **dict(TRIODE, series_id=5))
+        result = engine.analyze(params)
+        assert result.error == error
+        assert (result.pp_dist is None) is (error is not None)
+        assert engine.compute_working_line(params).error == error
+
+
+class TestTheSourcesOfAnAnalysis:
+
+    @pytest.mark.parametrize("sources", [
+        [SOURCE_MEASUREMENTS], [MODEL_TYPE_KOREN],
+        [SOURCE_MEASUREMENTS, MODEL_TYPE_KOREN]], ids="+".join)
+    def test_a_column_for_each_that_is_asked(self, sources: List[str]) -> None:
+        result = _triode_engine(LawTriode()).analyze(AmpParams(sources=sources, **TRIODE))
+        assert list(result.per_source) == sources
+        assert isinstance(result.load_line, ResistiveLoadLine)
+        for sr in result.per_source.values():
+            assert _far_from_the_law(sr, _MODEL, TestAStageOfTheTriode.LAW) == {}
+
+    def test_a_model_that_is_gone_is_said_to_be_the_curves(self, caplog) -> None:
+        """Refitted by another type, removed: the column of the model is
+        read off the curves, and neither the result nor the log is silent
+        about it."""
+        with caplog.at_level(logging.WARNING, logger=engine_module.__name__):
+            sr = _figures(_triode_engine(), MODEL_TYPE_KOREN, **TRIODE)
+        assert sr.model_fallback is True
+        assert "falling back to raw measurements" in caplog.text
+        assert _far_from_the_law(sr, _READINGS, TestAStageOfTheTriode.LAW) == {}
+
+
+# ═══════════════════════════════════════════════════════════════════
+#  Feedback
+# ═══════════════════════════════════════════════════════════════════
+
+def test_the_loop_divides_the_gain_of_the_stage() -> None:
+    """Six decibels are a half, of the output impedance too: the resistor in
+    the anode is a part of the stage, no load is known."""
+    sr = _figures(_triode_engine(LawTriode()), MODEL_TYPE_KOREN, nfb_db=6.0206, **TRIODE)
+    assert (sr.nfb["gain_closed"], sr.nfb["zout_closed"]) == pytest.approx(
+        (sr.stage["gain"] / 2.0, sr.stage["zout"] / 2.0), rel=1e-4)
+    assert (sr.stage["df"], sr.nfb["df_closed"]) == (None, None)
+
+
+def test_a_loop_around_a_pentode_behind_a_transformer(el84: AmplifierEngine) -> None:
+    """The load hides the gain of the tube from the loop, and hides nothing of
+    its resistance: at the six decibels that halve the gain the loudspeaker,
+    not damped at all without them, sees its own resistance."""
+    sr = _figures(el84, MODEL_TYPE_KOREN, nfb_db=6.0206, **EL84)
+    assert sr.nfb["gain_closed"] == pytest.approx(sr.stage["gain"] / 2.0, rel=1e-4)
+    assert sr.stage["df"] < 0.15 and 0.9 < sr.nfb["df_closed"] < 1.2
+
+
+# ═══════════════════════════════════════════════════════════════════
+#  A pentode on its model
+# ═══════════════════════════════════════════════════════════════════
+
+class TestTheStageOfAPentode:
+
+    def test_the_stage_of_the_sheet(self, el84: AmplifierEngine) -> None:
+        """Philips gives 48 mA at rest and 5.7 W at 10 % for 250 V and
+        5.2 kOhm."""
+        sr = _figures(el84, MODEL_TYPE_KOREN, half_swing=6.0, **EL84)
         assert sr.method_used == HD_METHOD_DFT
+        assert sr.dist["ia_0"] == pytest.approx(48.0, rel=0.1)
+        assert 4000.0 < sr.dist["pout_mw"] < 6500.0
+        assert 5.0 < sr.dist["thd"] < 15.0
 
-    def test_model_source_has_distortion(self):
-        e = AmplifierEngine()
-        model = SimpleModel()
-        pts = _make_triode_points(series_id=1)
-        e.set_data(pts, series_models={1: model})
-        r = e.analyze(AmpParams(
-            ub=250, ra=5, ug1_bias=-7.0, series_id=1,
-            sources=["koren"],
-        ))
-        sr = r.per_source.get("koren")
-        assert sr is not None
+    def test_the_figures_of_the_model_hold_together(self, el84: AmplifierEngine) -> None:
+        """gain = S * (R beside the load); the load sees the tube alone."""
+        stage = _figures(el84, MODEL_TYPE_KOREN, **EL84).stage
+        assert stage["method"] == "model"
+        assert stage["gain"] == pytest.approx(
+            stage["gm"] * stage["ra"] * 5.2 / (stage["ra"] + 5.2))
+        assert (stage["zout"], stage["load"]) == pytest.approx((stage["ra"], 5.2))
+        assert 9.0 < stage["gm"] < 13.0
+
+    def test_a_model_needs_neither_srk_nor_many_points(self) -> None:
+        """Three levels of three readings: the stage is that of the model."""
+        model = load_model("EL84")
+        few = model.generate_scan(ScanGrid(ua=(100, 300, 100), ug1=(-12, -4, 4),
+                                           ug2=(250, 250, 1), uh=6.3, ih=0.76))
+        stage = _figures(_engine(_of_series(few), model), MODEL_TYPE_KOREN, **EL84).stage
+        assert stage["method"] == "model"
+        assert stage["gm"] == pytest.approx(
+            _figures(_engine(_of_series(quick_pentode("EL84")[1]), model),
+                     MODEL_TYPE_KOREN, **EL84).stage["gm"], rel=2e-3)
+
+    @pytest.mark.parametrize("srk, check", [
+        (dict(s=10.8, r=98.0, k=1058.0), SRK_CHECK_OK),
+        (dict(s=2.0, r=7.0, k=14.0), SRK_CHECK_DIVERGENCE)],
+        ids=["of this tube", "of some triode"])
+    def test_a_measured_srk_is_checked_not_used(self, srk: Dict, check: str) -> None:
+        model, points = quick_pentode("EL84")
+        stage = _figures(_engine(_of_series(points), model, srk=srk),
+                         MODEL_TYPE_KOREN, **EL84).stage
+        assert (stage["method"], stage["srk_check"]) == ("model", check)
+        assert 9.0 < stage["gm"] < 13.0
+
+    @pytest.mark.parametrize("asked", [250.0, 240.0], ids=["of the scan", "of none"])
+    def test_a_screen_level_the_scan_does_not_hold(self, asked: float,
+                                                   el84: AmplifierEngine) -> None:
+        """Asked at a screen the tube was not measured at, the curves give
+        what they hold, and that is said."""
+        sr = _figures(el84, **dict(EL84, ug2_filter=asked))
+        assert sr.dist is not None
+        assert bool(sr.warnings) is (asked == 240.0)
+
+
+class TestTheTapOfAPentode:
+    """The screen on a tap of the winding: between the pentode and the
+    triode."""
+
+    @pytest.mark.parametrize("srk", [None, dict(s=11.0, r=38.0, k=418.0)],
+                             ids=["no S/R/K", "the S/R/K of the sheet"])
+    def test_a_single_ended_stage(self, srk: Optional[Dict]) -> None:
+        """The anode resistance falls from that of the pentode to a few
+        kilohms, the distortion and the power with it."""
+        model, points = quick_pentode("EL84")
+        engine = _engine(_of_series(points), model, srk=srk)
+        plain, tapped = (_figures(engine, MODEL_TYPE_KOREN, ul_tap=tap, half_swing=6.0, **EL84)
+                         for tap in (None, UL_TAP))
+        assert (plain.stage["method"], tapped.stage["method"]) == ("model", "model")
+        assert plain.stage["ra"] > 40.0 and 2.0 < tapped.stage["ra"] < 8.0
+        assert tapped.stage["zout"] < plain.stage["zout"] / 2.0
+        assert tapped.dist["thd"] < plain.dist["thd"] / 2.0
+        assert tapped.dist["pout_mw"] < plain.dist["pout_mw"]
+
+    def test_the_loop_is_closed_around_the_tapped_stage(self, el84: AmplifierEngine) -> None:
+        sr = _figures(el84, MODEL_TYPE_KOREN, ul_tap=UL_TAP, nfb_db=10.0, **EL84)
+        assert sr.nfb["gain_closed"] == pytest.approx(sr.stage["gain"] / 10.0 ** 0.5)
+        assert sr.stage["gain"] < _figures(el84, MODEL_TYPE_KOREN, **EL84).stage["gain"] / 1.5
+
+    def test_a_pair(self, el84: AmplifierEngine) -> None:
+        plain, tapped = (el84.analyze(AmpParams(ul_tap=tap, half_swing=6.0, **EL84_PAIR))
+                         for tap in (None, UL_TAP))
+        for result in (plain, tapped):
+            assert result.error is None
+            assert result.pp_dist["method"] == HD_METHOD_DFT_PP
+            assert 0.0 < result.pp_dist["thd"] < 15.0
+        assert tapped.pp_dist["thd"] < plain.pp_dist["thd"] / 2.0
+        reached = [r.per_source[SOURCE_MEASUREMENTS].headroom["ia_max"]
+                   for r in (plain, tapped)]
+        assert reached[1] < 0.9 * reached[0]
+
+    def test_a_triode_has_no_screen_to_tap(self) -> None:
+        engine = _triode_engine(LawTriode())
+        params = dict(TRIODE, circuit=CIRCUIT_SE_XFMR)
+        assert _figures(engine, MODEL_TYPE_KOREN, ul_tap=UL_TAP, **params).stage == (
+            _figures(engine, MODEL_TYPE_KOREN, **params).stage)
+
+
+class TestTheAnodeUnderSignal:
+    """The dissipation of a cycle, from the model, at the swing the
+    harmonics were read at."""
+
+    def test_it_is_what_the_supply_gives_less_what_goes_out(
+            self, el84: AmplifierEngine) -> None:
+        sr = _figures(el84, MODEL_TYPE_KOREN, half_swing=6.0, **EL84)
+        pa, dist = sr.pa_avg, sr.dist
+        assert pa["pdc_avg_mw"] - pa["pa_avg_mw"] == pytest.approx(
+            dist["pout_fund_mw"], rel=0.05)
+        assert pa["pa_avg_mw"] < pa["pa_peak_mw"]
+        assert pa["pa_avg_mw"] < dist["ua_0"] * dist["ia_0"]
+
+    @pytest.mark.parametrize("stage, source, method, asked", [
+        (EL84, MODEL_TYPE_KOREN, HD_METHOD_AUTO, None),
+        (EL84, SOURCE_MEASUREMENTS, HD_METHOD_5POINT, 30.0)],
+        ids=["on auto", "wider than the curves"])
+    def test_it_is_at_the_swing_that_was_read(
+            self, stage: Dict, source: str, method: str, asked: Optional[float],
+            el84: AmplifierEngine) -> None:
+        """A swing not asked for, and one the curves hold narrower."""
+        def run(swing: Optional[float]):
+            result = el84.analyze(AmpParams(sources=[source], half_swing=swing,
+                                            hd_method=method, **stage))
+            sr = result.per_source[source]
+            return sr.pa_avg, sr.dist["half_swing"]
+
+        pa, read_at = run(asked)
+        assert read_at > 0 and (asked is None or read_at < asked)
+        assert pa is not None and pa == pytest.approx(run(read_at)[0])
+
+
+class TestAPairOnItsCurves:
+
+    def test_the_stage_of_a_tube_of_it(self, el84: AmplifierEngine) -> None:
+        """At rest both conduct: each works into a half of 8 kOhm, and into a
+        quarter only while the other is closed."""
+        stage = _figures(el84, **EL84_PAIR).stage
+        assert stage["method"] == "model"
+        assert (stage["zout"], stage["load"]) == pytest.approx((stage["ra"], 4.0))
+
+    @pytest.mark.parametrize("levels, bias_level, error", [
+        (3, 1, DIST_ERR_PP_NO_LEVEL_BETWEEN), (4, 1, None)], ids=["three points", "five"])
+    def test_too_few_grid_levels_are_said(self, levels: int, bias_level: int,
+                                          error: Optional[str]) -> None:
+        """The composite of a pair stands on the grid levels of either tube:
+        three points of it (three levels, the bias in the middle) leave none
+        between the bias and the ends of the swing, and the analysis says so
+        instead of a figure; five (four
+        levels, the bias on the second: two above it, and each again as the
+        other tube comes to it) are enough."""
+        grid = [-13.0 + 2.0 * level for level in range(levels)]
+        points = load_model("EL84").generate_scan(ScanGrid(
+            ua=(0, 300, 10), ug1=(grid[0], grid[-1], 2.0), ug2=(250, 250, 1),
+            uh=6.3, ih=0.76))
+        result = _engine(_of_series(points)).analyze(AmpParams(
+            hd_method=HD_METHOD_5POINT, **dict(EL84_PAIR, ug1_bias=grid[bias_level])))
+        assert result.pp_dist_error == error
+        assert (result.pp_dist is None) is (error is not None)
+
+
+# ═══════════════════════════════════════════════════════════════════
+#  A pentode model asks for a screen voltage
+# ═══════════════════════════════════════════════════════════════════
+
+class TestAModelOfAPentodeNeedsItsScreen:
+    """Points with no screen voltage -- a triode's file, a dead reading --
+    would put the model at 0 V on the screen: cut off, and every figure
+    silently zero. The analysis asks for the voltage instead."""
+
+    STAGE = dict(circuit=CIRCUIT_SE, ub=300.0, ra=4.0, ug1_bias=-8.0,
+                 sources=[MODEL_TYPE_KOREN], series_id=SERIES)
+
+    @staticmethod
+    def _without_a_screen(which: Any) -> AmplifierEngine:
+        model, points = quick_pentode("EL84")
+        return _engine([dict(p, ug2=0.0) if which(i) else p
+                        for i, p in enumerate(_of_series(points))], model)
+
+    @pytest.mark.parametrize("params, suggested", [
+        (dict(), DEFAULT_UG2_V),
+        (dict(lamp_ug2_default=425.0), 425.0),
+        (dict(lamp_ug2_default=2.0), DEFAULT_UG2_V),
+        (dict(lamp_ug2_default=425.0, ug2_filter=0.0), 425.0)],
+        ids=["nothing to go by", "the card of the tube", "a card that cannot be true",
+             "zero chosen by hand"])
+    def test_it_is_asked_for(self, params: Dict, suggested: float) -> None:
+        result = self._without_a_screen(lambda i: True).analyze(
+            AmpParams(**self.STAGE, **params))
+        assert (result.error, result.suggested_ug2) == (VIEW_ERR_NEEDS_UG2, suggested)
+
+    @pytest.mark.parametrize("which, params", [
+        (lambda i: False, dict()),
+        (lambda i: i % 2 == 0, dict()),
+        (lambda i: True, dict(ug2_filter=250.0))],
+        ids=["every reading has it", "half of them do", "it was said"])
+    def test_where_there_is_one_the_stage_is_computed_at_it(self, which: Any,
+                                                            params: Dict) -> None:
+        result = self._without_a_screen(which).analyze(AmpParams(**self.STAGE, **params))
+        assert result.error is None
+        whole = self._without_a_screen(lambda i: False).analyze(AmpParams(**self.STAGE))
+        assert result.per_source[MODEL_TYPE_KOREN].dist["ia_0"] == pytest.approx(
+            whole.per_source[MODEL_TYPE_KOREN].dist["ia_0"])
+
+    def test_a_triode_has_none_to_ask_for(self) -> None:
+        model, points = quick_triode("12AU7")
+        sr = _figures(_engine(_of_series([dict(p, ug2=0.0) for p in points]), model),
+                      MODEL_TYPE_KOREN, **dict(TRIODE, ra=10.0))
         assert sr.dist is not None
 
-    def test_measurements_source_uses_chebyshev_auto(self):
-        e = AmplifierEngine()
-        pts = _make_triode_points(series_id=1)
-        e.set_data(pts)
-        r = e.analyze(AmpParams(
-            ub=250, ra=5, ug1_bias=-7.0, series_id=1,
-            sources=["measurements"], hd_method=HD_METHOD_AUTO,
-        ))
-        sr = r.per_source["measurements"]
-        assert sr.method_used == HD_METHOD_CHEBYSHEV
 
-
-# ═══════════════════════════════════════════════════════════════════
-#  Multiple sources
-# ═══════════════════════════════════════════════════════════════════
-
-class TestMultipleSources:
-    """Analysis with multiple sources in parallel."""
-
-    def test_two_sources(self):
-        e = AmplifierEngine()
-        model = SimpleModel()
-        pts = _make_triode_points(series_id=1)
-        e.set_data(pts, series_models={1: model})
-        r = e.analyze(AmpParams(
-            ub=250, ra=5, ug1_bias=-7.0, series_id=1,
-            sources=["measurements", "koren"],
-        ))
-        assert "measurements" in r.per_source
-        assert "koren" in r.per_source
-
-    def test_multiple_sources_share_load_line(self):
-        e = AmplifierEngine()
-        model = SimpleModel()
-        pts = _make_triode_points(series_id=1)
-        e.set_data(pts, series_models={1: model})
-        r = e.analyze(AmpParams(
-            ub=250, ra=5, ug1_bias=-7.0, series_id=1,
-            sources=["measurements", "koren"],
-        ))
-        # Single load line for all sources
-        assert r.load_line is not None
-        assert isinstance(r.load_line, ResistiveLoadLine)
-
-
-# ═══════════════════════════════════════════════════════════════════
-#  HD method selection
-# ═══════════════════════════════════════════════════════════════════
-
-class TestHDMethod:
-    """Explicit HD method selection."""
-
-    def test_force_5point(self):
-        e = AmplifierEngine()
-        pts = _make_triode_points(series_id=1)
-        e.set_data(pts)
-        r = e.analyze(AmpParams(
-            ub=250, ra=5, ug1_bias=-7.0, series_id=1,
-            hd_method=HD_METHOD_5POINT,
-        ))
-        sr = r.per_source["measurements"]
-        assert sr.method_used == HD_METHOD_5POINT
-
-    def test_force_chebyshev(self):
-        e = AmplifierEngine()
-        pts = _make_triode_points(series_id=1)
-        e.set_data(pts)
-        r = e.analyze(AmpParams(
-            ub=250, ra=5, ug1_bias=-7.0, series_id=1,
-            hd_method=HD_METHOD_CHEBYSHEV,
-        ))
-        sr = r.per_source["measurements"]
-        assert sr.method_used == HD_METHOD_CHEBYSHEV
-
-
-# ═══════════════════════════════════════════════════════════════════
-#  NFB
-# ═══════════════════════════════════════════════════════════════════
-
-class TestNFB:
-    """Negative feedback calculation."""
-
-    def test_nfb_disabled_by_default(self):
-        e = AmplifierEngine()
-        e.set_data(_make_triode_points(series_id=1))
-        r = e.analyze(AmpParams(ub=250, ra=5, ug1_bias=-7.0, series_id=1))
-        sr = r.per_source["measurements"]
-        assert sr.nfb is None
-
-    def test_nfb_enabled(self):
-        e = AmplifierEngine()
-        e.set_data(_make_triode_points(series_id=1))
-        r = e.analyze(AmpParams(
-            ub=250, ra=5, ug1_bias=-7.0, series_id=1, nfb_db=6.0,
-        ))
-        sr = r.per_source["measurements"]
-        # NFB may or may not compute depending on gain/distortion values
-        # but if distortion and gain exist, nfb should be computed
-        assert sr.dist and sr.stage and (sr.stage.get('gain', 0) > 0), "guard de-vacuated 2026-07-12: value must be present"
-        assert sr.nfb is not None
-
-
-# ═══════════════════════════════════════════════════════════════════
-#  Ug2 filter (pentode)
-# ═══════════════════════════════════════════════════════════════════
-
-class TestUg2Filter:
-    """Ug2 filtering for pentode data."""
-
-    def test_ug2_filter_passes_matching(self):
-        e = AmplifierEngine()
-        pts = _make_pentode_points(ug2=200.0, series_id=1)
-        e.set_data(pts, is_triode=False)
-        r = e.analyze(AmpParams(
-            ub=250, ra=5, ug1_bias=-7.0, series_id=1,
-            ug2_filter=200.0,
-        ))
-        assert r.error is None
-
-    def test_ug2_filter_rejects_mismatched(self):
-        """Points with ug2=200 filtered by ug2_filter=100 → no matching points for stage."""
-        e = AmplifierEngine()
-        pts = _make_pentode_points(ug2=200.0, series_id=1)
-        e.set_data(pts, is_triode=False)
-        # The analysis still runs (intersections use all points), but stage uses filtered
-        r = e.analyze(AmpParams(
-            ub=250, ra=5, ug1_bias=-7.0, series_id=1,
-            ug2_filter=100.0,
-        ))
-        # Should still produce result (intersections don't filter by ug2 strictly)
-        assert r.error is None
-
-
-# ═══════════════════════════════════════════════════════════════════
-#  Dataclass defaults
-# ═══════════════════════════════════════════════════════════════════
-
-class TestDataclasses:
-    """AmpParams and result dataclass defaults."""
-
-    def test_amp_params_defaults(self):
-        p = AmpParams()
-        assert p.ub == 250.0
-        assert p.ra == 5.0
-        assert p.circuit == CIRCUIT_SE
-        assert p.sources == ["measurements"]
-        assert p.hd_method == HD_METHOD_AUTO
-
-    def test_source_result_defaults(self):
-        sr = SourceResult()
-        assert sr.dist is None
-        assert sr.sweep_amp == []
-        assert sr.method_used == HD_METHOD_5POINT
-
-    def test_analysis_result_defaults(self):
-        ar = AnalysisResult()
-        assert ar.per_source == {}
-        assert ar.error is None
-        assert ar.circuit == CIRCUIT_SE
-
-
-# ═══════════════════════════════════════════════════════════════════
-#  Multi-source end-to-end
-# ═══════════════════════════════════════════════════════════════════
-
-class TestMultiSourceE2E:
-    """End-to-end multi-source tests: measurements + model → compare."""
-
-    def _engine_with_model(self):
-        e = AmplifierEngine()
-        model = SimpleModel()
-        pts = _make_triode_points(series_id=1)
-        e.set_data(pts, series_models={1: model})
-        return e
-
-    def test_each_source_has_dist(self):
-        e = self._engine_with_model()
-        r = e.analyze(AmpParams(
-            ub=250, ra=5, ug1_bias=-7.0, series_id=1,
-            sources=["measurements", "koren"],
-        ))
-        for name in ("measurements", "koren"):
-            sr = r.per_source[name]
-            assert sr.dist is not None or sr.method_used, f"{name} missing dist"
-
-    def test_each_source_has_sweep_amp(self):
-        e = self._engine_with_model()
-        r = e.analyze(AmpParams(
-            ub=250, ra=5, ug1_bias=-7.0, series_id=1,
-            sources=["measurements", "koren"],
-        ))
-        for name in ("measurements", "koren"):
-            sr = r.per_source[name]
-            assert isinstance(sr.sweep_amp, list)
-
-    def test_each_source_has_headroom(self):
-        e = self._engine_with_model()
-        r = e.analyze(AmpParams(
-            ub=250, ra=5, ug1_bias=-7.0, series_id=1,
-            sources=["measurements", "koren"],
-        ))
-        for name in ("measurements", "koren"):
-            sr = r.per_source[name]
-            assert sr.headroom is not None or sr.dist is None
-
-    def test_single_source_only_measurements(self):
-        """When sources=['measurements'], model source is absent."""
-        e = self._engine_with_model()
-        r = e.analyze(AmpParams(
-            ub=250, ra=5, ug1_bias=-7.0, series_id=1,
-            sources=["measurements"],
-        ))
-        assert "measurements" in r.per_source
-        assert "koren" not in r.per_source
-
-    def test_single_source_only_model(self):
-        """When sources=['koren'], measurements source is absent."""
-        e = self._engine_with_model()
-        r = e.analyze(AmpParams(
-            ub=250, ra=5, ug1_bias=-7.0, series_id=1,
-            sources=["koren"],
-        ))
-        assert "koren" in r.per_source
-        assert "measurements" not in r.per_source
-
-    def test_unknown_source_falls_back(self):
-        """Unknown model name still produces an entry (falls back to measurements data)."""
-        e = self._engine_with_model()
-        r = e.analyze(AmpParams(
-            ub=250, ra=5, ug1_bias=-7.0, series_id=1,
-            sources=["measurements", "nonexistent_model"],
-        ))
-        assert "measurements" in r.per_source
-        assert "nonexistent_model" in r.per_source
-
-    def test_method_differs_per_source(self):
-        """Measurements use chebyshev by default, model uses dft."""
-        e = self._engine_with_model()
-        r = e.analyze(AmpParams(
-            ub=250, ra=5, ug1_bias=-7.0, series_id=1,
-            sources=["measurements", "koren"],
-            hd_method=HD_METHOD_AUTO,
-        ))
-        meas = r.per_source["measurements"]
-        model = r.per_source["koren"]
-        # auto → chebyshev for measurements, dft for model
-        assert meas.method_used in (HD_METHOD_CHEBYSHEV, HD_METHOD_5POINT)
-        assert model.method_used in (HD_METHOD_DFT, HD_METHOD_5POINT)
-
-
-# ═══════════════════════════════════════════════════════════════════
-#  Edge cases & error paths
-# ═════════════════════════════════════════════════════════════════════
-
-class TestEdgeCases:
-    """Error handling and boundary conditions."""
-
-    def test_analyze_without_data_returns_error(self):
-        """analyze() on empty engine → error."""
-        e = AmplifierEngine()
-        r = e.analyze(AmpParams(ub=250, ra=5, ug1_bias=-7.0))
-        assert r.error is not None
-
-    def test_extreme_bias_few_intersections(self):
-        """Bias far from data range → few intersections → still no crash."""
-        e = AmplifierEngine()
-        e.set_data(_make_triode_points(series_id=1))
-        r = e.analyze(AmpParams(
-            ub=250, ra=5, ug1_bias=-0.1, series_id=1,  # very close to 0
-        ))
-        # Should produce some result or degrade gracefully
-        assert r.error is None or r.per_source.get("measurements") is not None
-
-    def test_very_small_ra(self):
-        """Very small Ra → steep load line → still works."""
-        e = AmplifierEngine()
-        e.set_data(_make_triode_points(series_id=1))
-        r = e.analyze(AmpParams(ub=250, ra=0.5, ug1_bias=-7.0, series_id=1))
-        assert r.error is None
-
-    def test_very_large_ra(self):
-        """Very large Ra → flat load line → may have few intersections."""
-        e = AmplifierEngine()
-        e.set_data(_make_triode_points(series_id=1))
-        r = e.analyze(AmpParams(ub=250, ra=200.0, ug1_bias=-7.0, series_id=1))
-        # Should not crash
-        assert isinstance(r, AnalysisResult)
-
-    def test_half_swing_near_zero_treated_as_auto(self):
-        """half_swing=0.05 (< 0.1 threshold) → engine treats as auto."""
-        e = AmplifierEngine()
-        e.set_data(_make_triode_points(series_id=1))
-        r = e.analyze(AmpParams(
-            ub=250, ra=5, ug1_bias=-7.0, series_id=1, half_swing=0.05,
-        ))
-        assert r.error is None
-
-    def test_dist_error_set_when_dist_none(self):
-        """When compute_distortion returns None, dist_error is populated."""
-        e = AmplifierEngine()
-        e.set_data(_make_triode_points(series_id=1))
-        # Pick a bias far outside the measured Ug1 range so compute fails
-        r = e.analyze(AmpParams(
-            ub=250, ra=5, ug1_bias=-50.0, series_id=1,
-        ))
-        sr = r.per_source.get("measurements")
-        assert sr is not None and sr.dist is None, "guard de-vacuated 2026-07-12: value must be present"
-        assert sr.dist_error is not None
-        assert sr.dist_error  # non-empty
-        assert sr.dist_error in (
-            "few_intersections", "bias_outside_data",
-            "bias_at_data_edge", "manual_swing_small",
-            "manual_swing_clipped", "no_signal", "unknown",
-        )
-        if sr.dist_error in ("bias_outside_data", "bias_at_data_edge"):
-            # diagnostic payload: the measured Ug1 span the message
-            # shows to the user
-            p = sr.dist_error_params
-            assert p is not None
-            assert p["lo"] <= p["hi"] < 0     # negative Ug1 domain
-            assert p["bias"] == -50.0
-            assert not (p["lo"] <= p["bias"] <= p["hi"])
-
-    def test_no_signal_diagnosed_with_window_payload(self):
-        """Identical curves → the load line crosses every Ug1 at the SAME
-        current: visually fine crossings, zero fundamental. Must say
-        no_signal with the flat-window numbers,
-        not the catch-all 'unknown'."""
-        e = AmplifierEngine()
-        pts = []
-        for ug1 in (-2.0, -4.0, -6.0, -8.0, -10.0, -12.0):
-            for ua in range(50, 301, 25):
-                pts.append({"ua": float(ua), "ug1": ug1,
-                            "ia": ua / 25.0, "series_id": 1})
-        e.set_data(pts, is_triode=True)
-        r = e.analyze(AmpParams(ub=250, ra=5, ug1_bias=-7.0, series_id=1))
-        sr = r.per_source.get("measurements")
-        assert sr is not None and sr.dist is None
-        assert sr.dist_error == "no_signal"
-        p = sr.dist_error_params
-        assert p is not None
-        assert abs(p["imax"] - p["imin"]) < 0.01   # the flat window shown
-        assert float(p["b1"]) <= 0.01              # pre-formatted string
-
-    def test_dist_error_none_when_dist_succeeds(self):
-        """When dist is computed successfully, dist_error stays None."""
-        e = AmplifierEngine()
-        e.set_data(_make_triode_points(series_id=1))
-        r = e.analyze(AmpParams(
-            ub=250, ra=5, ug1_bias=-7.0, series_id=1,
-        ))
-        sr = r.per_source.get("measurements")
-        assert sr is not None and sr.dist is not None, "guard de-vacuated 2026-07-12: value must be present"
-        assert sr.dist_error is None
-
-    def test_nfb_without_gain_no_crash(self):
-        """NFB enabled but stage gain missing → nfb is None, no crash."""
-        e = AmplifierEngine()
-        # Use very few points so stage calc may fail
-        pts = _make_triode_points(n_ug1=5, n_ua=5, series_id=1)
-        e.set_data(pts)
-        r = e.analyze(AmpParams(
-            ub=250, ra=5, ug1_bias=-7.0, series_id=1, nfb_db=6.0,
-        ))
-        # Should not crash; nfb might be None if stage failed
-        assert isinstance(r, AnalysisResult)
-
-    def test_dft_without_model_falls_back(self):
-        """hd_method='dft' but no model → falls back to 5point."""
-        e = AmplifierEngine()
-        e.set_data(_make_triode_points(series_id=1))
-        r = e.analyze(AmpParams(
-            ub=250, ra=5, ug1_bias=-7.0, series_id=1,
-            hd_method=HD_METHOD_DFT,
-        ))
-        sr = r.per_source["measurements"]
-        # DFT needs a model; without one it should fall back
-        assert sr.method_used in (HD_METHOD_DFT, HD_METHOD_5POINT, HD_METHOD_CHEBYSHEV)
-
-    def test_set_data_replaces_previous(self):
-        """set_data() called twice replaces data."""
-        e = AmplifierEngine()
-        pts1 = _make_triode_points(n_ug1=5, n_ua=5, series_id=1)
-        pts2 = _make_triode_points(n_ug1=21, n_ua=20, series_id=2)
-        e.set_data(pts1)
-        e.set_data(pts2)
-        r = e.analyze(AmpParams(ub=250, ra=5, ug1_bias=-7.0, series_id=2))
-        assert r.error is None
-
-    def test_model_without_model_type_attr(self):
-        """Model missing model_type attribute → still usable."""
-        class BareModel:
-            topology = "triode"
-            name = "Bare"
-            pa_max = 10.0
-            uh = 6.3
-            ih = 0.7
-
-            def ia(self, ua, ug1, ug2=0.0):
-                return max(0.0, 10.0 + 2.0 * (ug1 + 7.0))
-
-            def ig2(self, ua, ug1, ug2):
-                return 0.0
-
-            def generate_scan(self, grid):
-                return []
-
-            def params_dict(self):
-                return {}
-
-        e = AmplifierEngine()
-        pts = _make_triode_points(series_id=1)
-        e.set_data(pts, series_models={1: BareModel()})
-        models = e.available_models()
-        # model_type not found → key is "model_1"
-        assert len(models) == 1
-        assert "model_1" in models
-
-
-class TestSweepEdgeCases:
-    """Sweep computation edge cases."""
-
-    def test_sweep_amp_produces_list(self):
-        e = AmplifierEngine()
-        e.set_data(_make_triode_points(series_id=1))
-        r = e.analyze(AmpParams(ub=250, ra=5, ug1_bias=-7.0, series_id=1))
-        sr = r.per_source["measurements"]
-        assert isinstance(sr.sweep_amp, list)
-        if sr.sweep_amp:
-            assert "half_swing" in sr.sweep_amp[0]
-            assert "thd" in sr.sweep_amp[0]
-
-    def test_sweep_ra_produces_list(self):
-        e = AmplifierEngine()
-        e.set_data(_make_triode_points(series_id=1))
-        r = e.analyze(AmpParams(ub=250, ra=5, ug1_bias=-7.0, series_id=1))
-        sr = r.per_source["measurements"]
-        assert isinstance(sr.sweep_ra, list)
-        if sr.sweep_ra:
-            assert "ra" in sr.sweep_ra[0]
-            assert "thd" in sr.sweep_ra[0]
-
-    def test_cf_no_ra_sweep(self):
-        """Cathode follower doesn't sweep Ra (no resistive load)."""
-        e = AmplifierEngine()
-        e.set_data(_make_triode_points(series_id=1))
-        r = e.analyze(AmpParams(
-            ub=250, ra=5, ug1_bias=-7.0, series_id=1, circuit=CIRCUIT_CF,
-        ))
-        sr = r.per_source["measurements"]
-        assert sr.sweep_ra == []
-
-
-class TestSweepHD45:
-    """Verify that sweep_amp and sweep_ra propagate hd4/hd5 keys."""
-
-    def test_sweep_amp_contains_hd4_hd5_keys(self):
-        e = AmplifierEngine()
-        e.set_data(_make_triode_points(series_id=1))
-        r = e.analyze(AmpParams(ub=250, ra=5, ug1_bias=-7.0, series_id=1))
-        sr = r.per_source["measurements"]
-        assert sr.sweep_amp, "guard de-vacuated 2026-07-12: value must be present"
-        assert "hd4" in sr.sweep_amp[0]
-        assert "hd5" in sr.sweep_amp[0]
-
-    def test_sweep_ra_contains_hd4_hd5_keys(self):
-        e = AmplifierEngine()
-        e.set_data(_make_triode_points(series_id=1))
-        r = e.analyze(AmpParams(ub=250, ra=5, ug1_bias=-7.0, series_id=1))
-        sr = r.per_source["measurements"]
-        assert sr.sweep_ra, "guard de-vacuated 2026-07-12: value must be present"
-        assert "hd4" in sr.sweep_ra[0]
-        assert "hd5" in sr.sweep_ra[0]
-
-    def test_sweep_hd4_hd5_are_float(self):
-        e = AmplifierEngine()
-        e.set_data(_make_triode_points(series_id=1))
-        r = e.analyze(AmpParams(ub=250, ra=5, ug1_bias=-7.0, series_id=1))
-        sr = r.per_source["measurements"]
-        for d in sr.sweep_amp[:3]:
-            assert isinstance(d["hd4"], float)
-            assert isinstance(d["hd5"], float)
-            assert d["hd4"] >= 0.0
-            assert d["hd5"] >= 0.0
-
-    def test_show_hd45_in_amp_params(self):
-        p = AmpParams(show_hd45=True)
-        assert p.show_hd45 is True
-        p2 = AmpParams()
-        assert p2.show_hd45 is False
-
-    def test_sweep_ra_contains_gain_zout_pa(self):
-        e = AmplifierEngine()
-        e.set_data(_make_triode_points(series_id=1))
-        r = e.analyze(AmpParams(ub=250, ra=5, ug1_bias=-7.0, series_id=1))
-        sr = r.per_source["measurements"]
-        assert sr.sweep_ra, "guard de-vacuated 2026-07-12: value must be present"
-        d = sr.sweep_ra[0]
-        assert "gain" in d
-        assert "zout" in d
-        assert "pa_mw" in d
-        assert isinstance(d["gain"], float)
-        assert isinstance(d["zout"], float)
-        assert d["pa_mw"] >= 0.0
-
-    def test_show_gzp_in_amp_params(self):
-        p = AmpParams(show_gzp=True)
-        assert p.show_gzp is True
-        p2 = AmpParams()
-        assert p2.show_gzp is False
-
-
-class TestChebyshevIntegration:
-    """Integration tests for Chebyshev distortion analysis."""
-
-    def _engine_with_model(self):
-        e = AmplifierEngine()
-        model = SimpleModel()
-        pts = _make_triode_points(series_id=1)
-        e.set_data(pts, series_models={1: model})
-        return e
-
-    def test_chebyshev_model_produces_hd9(self):
-        """Chebyshev + model → dense grid → HD2-HD9 available."""
-        e = self._engine_with_model()
-        r = e.analyze(AmpParams(
-            ub=250, ra=5, ug1_bias=-7.0, series_id=1,
-            sources=["koren"], hd_method=HD_METHOD_CHEBYSHEV,
-        ))
-        sr = r.per_source.get("koren")
-        assert sr is not None
-        assert sr.dist is not None
-        assert sr.dist.get("method") == HD_METHOD_CHEBYSHEV
-        assert sr.dist.get("max_harmonic") == 9
-        # All harmonics present
-        for n in range(2, 10):
-            assert f"hd{n}" in sr.dist
-
-    def test_chebyshev_measurements_few_curves_auto_reduces(self):
-        """Chebyshev with few Ug1 curves → max_harmonic auto-reduced."""
-        e = AmplifierEngine()
-        # Only 5 Ug1 levels → at most max_harmonic=4
-        pts = _make_triode_points(n_ug1=5, series_id=1)
-        e.set_data(pts)
-        r = e.analyze(AmpParams(
-            ub=250, ra=5, ug1_bias=-7.0, series_id=1,
-            sources=["measurements"], hd_method=HD_METHOD_CHEBYSHEV,
-        ))
-        sr = r.per_source.get("measurements")
-        assert sr is not None
-        if sr.dist is not None:
-            assert sr.dist["max_harmonic"] < 9
-            assert "hd2" in sr.dist
-
-    def test_chebyshev_measurements_many_curves_hd9(self):
-        """Chebyshev with enough Ug1 curves → full HD2-HD9."""
-        e = AmplifierEngine()
-        pts = _make_triode_points(n_ug1=21, series_id=1)
-        e.set_data(pts)
-        r = e.analyze(AmpParams(
-            ub=250, ra=5, ug1_bias=-7.0, series_id=1,
-            sources=["measurements"], hd_method=HD_METHOD_CHEBYSHEV,
-        ))
-        sr = r.per_source.get("measurements")
-        assert sr is not None
-        assert sr.dist is not None
-        assert sr.dist["max_harmonic"] == 9
-
-    def test_chebyshev_model_more_isects_than_raw(self):
-        """Chebyshev with model generates more intersections than raw Ug1."""
-        e = self._engine_with_model()
-        # Force chebyshev for model source
-        r = e.analyze(AmpParams(
-            ub=250, ra=5, ug1_bias=-7.0, series_id=1,
-            sources=["koren"], hd_method=HD_METHOD_CHEBYSHEV,
-        ))
-        sr = r.per_source.get("koren")
-        assert sr is not None
-        assert sr.dist is not None
-        # Dense grid should produce HD9 — model has no data limitation
-        assert sr.dist["max_harmonic"] == 9
-
-    def test_chebyshev_model_vs_dft_both_produce_results(self):
-        """Both Chebyshev and DFT work on model and produce similar THD."""
-        e = self._engine_with_model()
-        r_cheb = e.analyze(AmpParams(
-            ub=250, ra=5, ug1_bias=-7.0, series_id=1,
-            sources=["koren"], hd_method=HD_METHOD_CHEBYSHEV,
-        ))
-        r_dft = e.analyze(AmpParams(
-            ub=250, ra=5, ug1_bias=-7.0, series_id=1,
-            sources=["koren"], hd_method=HD_METHOD_DFT,
-        ))
-        cheb = r_cheb.per_source["koren"].dist
-        dft = r_dft.per_source["koren"].dist
-        assert cheb is not None
-        assert dft is not None
-        # Both should give finite positive THD
-        assert cheb["thd"] > 0
-        assert dft["thd"] > 0
-
-
-# ═══════════════════════════════════════════════════════════════════
-#  Pentode model (Ug2-dependent) for UL tests
-# ═══════════════════════════════════════════════════════════════════
-
-class PentodeModel:
-    """Minimal pentode model where Ia depends on Ug2.
-
-    Ia = max(0, gm * (Ug1 + cutoff)^1.5 * (1 + Ua/500) * (Ug2/Ug2_ref))
-    Ig2 = 0.15 * Ia  (screen current ~15% of anode current)
-
-    The ^1.5 gives a realistic curved characteristic with moderate
-    current levels (~10-50 mA) in the operating range Ug1 = -7..0V.
-    """
-    topology = "pentode"
-    model_type = "koren"
-    name = "Koren fit"
-    pa_max = 12.0
-    uh = 6.3
-    ih = 0.76
-
-    UG2_REF = 250.0
-    CUTOFF = 10.0   # V (Ug1 cutoff, gives 0 at Ug1=-10)
-
-    def ia(self, ua: float, ug1: float, ug2: float = 0.0) -> float:
-        x = max(0.0, ug1 + self.CUTOFF)
-        ug2_factor = ug2 / self.UG2_REF if self.UG2_REF > 0 else 1.0
-        # k=0.5 mA/V^1.5 gives ~11 mA at Ug1=-7 (x=3), Ua=250, Ug2=250
-        return 0.5 * (x ** 1.5) * (1.0 + ua / 500.0) * max(ug2_factor, 0.0)
-
-    def ig2(self, ua: float, ug1: float, ug2: float) -> float:
-        return 0.15 * self.ia(ua, ug1, ug2)
-
-    def generate_scan(self, grid):
-        return []
-
-    def params_dict(self):
-        return {"cutoff": self.CUTOFF}
-
-
-class _DempwolfParams:
-    """Minimal Dempwolf params with grid current fields."""
-    Gg = 6.177e-4   # A (12AX7-like)
-    xi = 1.314
-    Cg = 9.901
-
-
-class DempwolfPentodeModel(PentodeModel):
-    """PentodeModel with Dempwolf grid current parameters attached."""
-    model_type = "dempwolf"
-    name = "Dempwolf fit"
-    params = _DempwolfParams()
-
-
-# ═══════════════════════════════════════════════════════════════════
-#  Ultralinear integration through AmplifierEngine
-# ═══════════════════════════════════════════════════════════════════
-
-class TestUltralinearEngine:
-    """Integration tests: UL through AmplifierEngine.analyze().
-
-    These test the REAL pipeline path, including SRK handling,
-    to catch bugs that unit tests on isolated functions miss.
-    """
-
-    def _pentode_engine(self, srk=None):
-        """Create engine with pentode data + model."""
-        e = AmplifierEngine()
-        model = PentodeModel()
-        pts = _make_pentode_points(n_ug1=11, n_ua=20, ug2=250.0, series_id=1)
-        e.set_data(
-            pts,
-            series_models={1: model},
-            srk=srk,
-            is_triode=False,
-        )
-        return e
-
-    def _pp_params(self, ul_tap=None, **kw):
-        defaults = dict(
-            ub=300, ra=5, ug1_bias=-7.0, circuit=CIRCUIT_PP,
-            pp_raa=8.0, series_id=1,
-            ug2_filter=250.0,
-            sources=["koren"],
-            ul_tap=ul_tap,
-        )
-        defaults.update(kw)
-        return AmpParams(**defaults)
-
-    # ── UL activates without SRK ────────────────────────────────
-
-    def test_ul_engine_no_srk_no_crash(self):
-        """UL with no SRK → engine should not crash."""
-        e = self._pentode_engine(srk=None)
-        r = e.analyze(self._pp_params(ul_tap=0.43))
-        assert isinstance(r, AnalysisResult)
-
-    def test_ul_engine_no_srk_has_distortion(self):
-        """UL with no SRK → distortion still computed (from intersections)."""
-        e = self._pentode_engine(srk=None)
-        r = e.analyze(self._pp_params(ul_tap=0.43))
-        sr = r.per_source.get("koren")
-        # PP pipeline uses pp_dist, not per-source dist for now
-        # But the engine should at least not error
-        assert r.error is None
-
-    # ── UL with SRK: stage params use SRK, not UL ───────────────
-
-    def test_ul_stage_uses_model_not_srk(self):
-        """Model source → stage uses model_gm_ra, even with SRK present.
-
-        With model available, compute_stage_params uses model as primary
-        source for gm/ra. SRK is cross-checked but not used.
-        UL wrapper gives UL-corrected gm/ra automatically.
-        """
-        srk_pentode = {"s": 11.0, "r": 50.0, "k": 550.0}
-        e = self._pentode_engine(srk=srk_pentode)
-
-        params_no_ul = AmpParams(
-            ub=300, ra=5, ug1_bias=-7.0, circuit=CIRCUIT_SE,
-            series_id=1, ug2_filter=250.0,
-            sources=["koren"], ul_tap=None,
-        )
-        params_ul = AmpParams(
-            ub=300, ra=5, ug1_bias=-7.0, circuit=CIRCUIT_SE,
-            series_id=1, ug2_filter=250.0,
-            sources=["koren"], ul_tap=0.43,
-        )
-
-        r_no_ul = e.analyze(params_no_ul)
-        r_ul = e.analyze(params_ul)
-
-        sr_no_ul = r_no_ul.per_source.get("koren")
-        sr_ul = r_ul.per_source.get("koren")
-        assert sr_no_ul is not None and sr_ul is not None
-
-        # Model source → method="model", stage is not None
-        assert sr_no_ul.stage is not None, "model source should produce stage"
-        assert sr_ul.stage is not None, "UL model source should produce stage"
-        assert sr_no_ul.stage["method"] == "model"
-        assert sr_ul.stage["method"] == "model"
-
-        # UL should give DIFFERENT gm/ra than pentode
-        assert sr_no_ul.stage["ra"] != pytest.approx(sr_ul.stage["ra"], rel=0.01), (
-            "UL ra should differ from pentode ra"
-        )
-
-    def test_ul_distortion_differs_from_pentode(self):
-        """UL changes intersections → distortion should differ from pentode."""
-        e = self._pentode_engine(srk=None)
-
-        params_pent = AmpParams(
-            ub=300, ra=5, ug1_bias=-7.0, circuit=CIRCUIT_SE,
-            series_id=1, ug2_filter=250.0,
-            sources=["koren"], ul_tap=None,
-        )
-        params_ul = AmpParams(
-            ub=300, ra=5, ug1_bias=-7.0, circuit=CIRCUIT_SE,
-            series_id=1, ug2_filter=250.0,
-            sources=["koren"], ul_tap=0.43,
-        )
-
-        r_pent = e.analyze(params_pent)
-        r_ul = e.analyze(params_ul)
-
-        sr_pent = r_pent.per_source.get("koren")
-        sr_ul = r_ul.per_source.get("koren")
-
-        assert sr_pent and sr_pent.dist and sr_ul and sr_ul.dist, "guard de-vacuated 2026-07-12: value must be present"
-        pent_thd = sr_pent.dist["thd"]
-        ul_thd = sr_ul.dist["thd"]
-        pent_ua = sr_pent.dist["ua_0"]
-        ul_ua = sr_ul.dist["ua_0"]
-        assert (
-            abs(pent_ua - ul_ua) > 0.1 or abs(pent_thd - ul_thd) > 0.01
-        ), "UL should change distortion characteristics"
-
-    # ── UL without SRK: numerical fallback uses raw points ─────
-
-    def test_ul_no_srk_stage_still_uses_model(self):
-        """Without SRK, model source still uses model_gm_ra (not numerical).
-
-        Model is highest priority regardless of SRK presence.
-        """
-        e = self._pentode_engine(srk=None)
-
-        params_no_ul = AmpParams(
-            ub=300, ra=5, ug1_bias=-7.0, circuit=CIRCUIT_SE,
-            series_id=1, ug2_filter=250.0,
-            sources=["koren"], ul_tap=None,
-        )
-        params_ul = AmpParams(
-            ub=300, ra=5, ug1_bias=-7.0, circuit=CIRCUIT_SE,
-            series_id=1, ug2_filter=250.0,
-            sources=["koren"], ul_tap=0.43,
-        )
-
-        r_no_ul = e.analyze(params_no_ul)
-        r_ul = e.analyze(params_ul)
-
-        sr_no_ul = r_no_ul.per_source.get("koren")
-        sr_ul = r_ul.per_source.get("koren")
-
-        assert sr_no_ul is not None and sr_ul is not None
-        assert sr_no_ul.stage is not None, "model source should produce stage"
-        assert sr_ul.stage is not None, "UL model source should produce stage"
-        assert sr_no_ul.stage["method"] == "model"
-        assert sr_ul.stage["method"] == "model"
-        # UL should lower ra
-        assert sr_ul.stage["ra"] < sr_no_ul.stage["ra"]
-
-    # ── SRK correctness matters ─────────────────────────────────
-
-    def test_wrong_srk_detected_via_cross_check(self):
-        """Wrong SRK is detected: model is used for gm/ra, SRK is cross-checked.
-
-        With model available, compute_stage_params uses model_gm_ra.
-        Wrong SRK triggers srk_check="divergence".
-        """
-        # Wildly wrong SRK (triode-like values for a pentode)
-        srk_bad = {"s": 2.0, "r": 7.0, "k": 14.0}
-        e = self._pentode_engine(srk=srk_bad)
-
-        params = AmpParams(
-            ub=300, ra=5, ug1_bias=-7.0, circuit=CIRCUIT_SE,
-            series_id=1, ug2_filter=250.0, sources=["koren"],
-        )
-
-        r = e.analyze(params)
-        sr = r.per_source.get("koren")
-        assert sr is not None and sr.stage is not None
-
-        # Model is used, not SRK
-        assert sr.stage["method"] == "model"
-        # Wrong SRK triggers divergence warning
-        assert sr.stage["srk_check"] == "divergence"
-
-    def test_no_srk_no_points_stage_is_none(self):
-        """Without SRK and without raw points, stage is None."""
-        e = AmplifierEngine()
-        model = PentodeModel()
-        # No measurement points at all — only model
-        pts = _make_pentode_points(n_ug1=3, n_ua=3, ug2=250.0, series_id=1)
-        e.set_data(pts, series_models={1: model}, srk=None, is_triode=False)
-        r = e.analyze(AmpParams(
-            ub=300, ra=5, ug1_bias=-7.0, circuit=CIRCUIT_SE,
-            series_id=1, ug2_filter=250.0, sources=["koren"],
-        ))
-        sr = r.per_source.get("koren")
-        # With very few points, numerical method may fail
-        # stage could be None — that's acceptable, not a crash
-        assert isinstance(r, AnalysisResult)
-
-    # ── UL only wraps for pentode, not triode ───────────────────
-
-    def test_ul_tap_ignored_for_triode(self):
-        """UL tap set but triode model → no wrapping (topology check)."""
-        e = AmplifierEngine()
-        model = SimpleModel()  # triode
-        pts = _make_triode_points(series_id=1)
-        e.set_data(pts, series_models={1: model})
-
-        r = e.analyze(AmpParams(
-            ub=250, ra=5, ug1_bias=-7.0, circuit=CIRCUIT_SE,
-            series_id=1, sources=["koren"], ul_tap=0.43,
-        ))
-        # Should run fine — ul_tap ignored for triode topology
-        assert r.error is None
-
-    # ── UL + NFB chain ──────────────────────────────────────────
-
-    def test_ul_nfb_chain_uses_model_stage(self):
-        """NFB with UL uses model-derived stage params (UL-corrected).
-
-        NFB reads gain_open from stage["gain"], which comes from
-        model_gm_ra (UL-wrapped). SRK is cross-checked.
-        """
-        srk = {"s": 11.0, "r": 50.0, "k": 550.0}
-        e = self._pentode_engine(srk=srk)
-
-        params = AmpParams(
-            ub=300, ra=5, ug1_bias=-7.0, circuit=CIRCUIT_SE,
-            series_id=1, ug2_filter=250.0,
-            sources=["koren"], ul_tap=0.43, nfb_db=10.0,
-        )
-
-        r = e.analyze(params)
-        sr = r.per_source.get("koren")
-
-        assert sr is not None
-        assert sr.stage is not None, "model source should produce stage"
-        assert sr.stage["method"] == "model"
-        if sr.nfb:
-            assert sr.nfb["gain_open"] == pytest.approx(sr.stage["gain"])
-
-    # ── Pa_avg engine integration ────────────────────────────────
-
-    def test_pa_avg_populated_with_model_and_swing(self):
-        """Engine populates pa_avg when model + swing are available."""
-        e = self._pentode_engine(srk=None)
-        params = AmpParams(
-            ub=300, ra=5, ug1_bias=-7.0, circuit=CIRCUIT_SE,
-            series_id=1, ug2_filter=250.0,
-            sources=["koren"], half_swing=3.0,
-        )
-        r = e.analyze(params)
-        sr = r.per_source.get("koren")
-        assert sr is not None
-        assert sr.pa_avg is not None, "pa_avg should be computed with model + swing"
-        assert sr.pa_avg["pa_avg_mw"] > 0
-
-    def test_pa_avg_none_without_swing(self):
-        """Engine does NOT compute pa_avg when swing is None (auto)."""
-        e = self._pentode_engine(srk=None)
-        params = AmpParams(
-            ub=300, ra=5, ug1_bias=-7.0, circuit=CIRCUIT_SE,
-            series_id=1, ug2_filter=250.0,
-            sources=["koren"], half_swing=None,
-        )
-        r = e.analyze(params)
-        sr = r.per_source.get("koren")
-        assert sr is not None
-        # Without explicit swing, pa_avg is not computed
-        assert sr.pa_avg is None
-
-    def test_pa_avg_with_measurements_source(self):
-        """Measurements source with series model → pa_avg computed.
-
-        The engine resolves a per-series model for the measurements
-        source via ``series_id``, so ``pa_avg`` is available whenever
-        a model exists for that series.
-        """
-        e = self._pentode_engine(srk=None)
-        params = AmpParams(
-            ub=300, ra=5, ug1_bias=-7.0, circuit=CIRCUIT_SE,
-            series_id=1, ug2_filter=250.0,
-            sources=["measurements"], half_swing=3.0,
-        )
-        r = e.analyze(params)
-        sr = r.per_source.get("measurements")
-        assert sr is not None
-        # Model is resolved from series_models → pa_avg is computed
-        assert sr.pa_avg is not None
-
-    # ── Grid current engine integration ──────────────────────────
-
-    def test_grid_current_params_extraction_none_for_koren(self):
-        """Koren model doesn't have Dempwolf grid params → None."""
-        gc = AmplifierEngine._get_grid_current_params(PentodeModel())
-        assert gc is None  # PentodeModel has no .params with Gg
-
-    def test_grid_current_params_extraction_with_dempwolf(self):
-        """Dempwolf model with Gg/xi/Cg → gc params extracted."""
-        gc = AmplifierEngine._get_grid_current_params(DempwolfPentodeModel())
-        assert gc is not None
-        assert gc["Gg"] > 0
-        assert "xi" in gc and "Cg" in gc
-
-    def test_grid_current_quantified_in_headroom_via_engine(self):
-        """Full engine pipeline: Dempwolf model → headroom includes ig1_ma."""
-        e = AmplifierEngine()
-        model = DempwolfPentodeModel()
-        pts = _make_pentode_points(n_ug1=11, n_ua=20, ug2=250.0, series_id=1)
-        e.set_data(pts, series_models={1: model}, srk=None, is_triode=False)
-
-        # Use SE with Dempwolf model source
-        params = AmpParams(
-            ub=300, ra=5, ug1_bias=-3.0, circuit=CIRCUIT_SE,
-            series_id=1, ug2_filter=250.0,
-            sources=["dempwolf"], half_swing=2.5,
-        )
-        r = e.analyze(params)
-        sr = r.per_source.get("dempwolf")
-        assert sr is not None
-        if sr.headroom is not None:
-            # Dempwolf grid current should be quantified
-            assert "ig1_ma" in sr.headroom, (
-                "Headroom should include ig1_ma with Dempwolf model"
-            )
-            assert sr.headroom["ig1_ma"] >= 0
-
-
-# ═══════════════════════════════════════════════════════════════════
-#  PP pipeline: UL, stage params, pa_avg, grid current
-# ═══════════════════════════════════════════════════════════════════
-
-class TestPPPipelineFeatures:
-    """Integration tests: PP pipeline uses UL, model_gm_ra, pa_avg, grid current."""
-
-    def _pp_engine(self, model_cls=PentodeModel, srk=None):
-        """Engine with pentode model for PP tests."""
-        e = AmplifierEngine()
-        model = model_cls()
-        pts = _make_pentode_points(n_ug1=11, n_ua=20, ug2=250.0, series_id=1)
-        e.set_data(pts, series_models={1: model}, srk=srk, is_triode=False)
-        return e
-
-    def _pp_params(self, **kw):
-        defaults = dict(
-            ub=300, ra=5, ug1_bias=-7.0, circuit=CIRCUIT_PP,
-            pp_raa=8.0, series_id=1, ug2_filter=250.0,
-        )
-        defaults.update(kw)
-        return AmpParams(**defaults)
-
-    # ── PP has stage params ──────────────────────────────────────
-
-    def test_pp_has_stage_params(self):
-        """PP analysis should compute stage params."""
-        e = self._pp_engine()
-        r = e.analyze(self._pp_params())
-        sr = r.per_source.get("measurements")
-        assert sr is not None
-        # Stage may be None if numerical fails on sparse data,
-        # but should not crash
-        assert isinstance(r, AnalysisResult)
-
-    def test_pp_stage_params_with_model(self):
-        """PP with model source → stage uses model_gm_ra."""
-        e = self._pp_engine()
-        # PP uses SOURCE_MEASUREMENTS in _get_intersections;
-        # the model is resolved via series_id on the engine.
-        r = e.analyze(self._pp_params())
-        sr = r.per_source.get("measurements")
-        assert sr is not None
-        if sr.stage is not None:
-            # Model should be found via series_id → method="model"
-            assert sr.stage["method"] in ("model", "numerical", "srk")
-
-    # ── PP has grid current ──────────────────────────────────────
-
-    def test_pp_headroom_has_grid_current_with_dempwolf(self):
-        """PP + Dempwolf model → headroom includes ig1_ma."""
-        e = self._pp_engine(model_cls=DempwolfPentodeModel)
-        r = e.analyze(self._pp_params(ug1_bias=-3.0, half_swing=2.5))
-        sr = r.per_source.get("measurements")
-        assert sr is not None
-        if sr.headroom is not None:
-            assert "ig1_ma" in sr.headroom
-
-    def test_pp_headroom_no_grid_current_without_dempwolf(self):
-        """PP + Koren model (no Dempwolf) → no ig1_ma."""
-        e = self._pp_engine()
-        r = e.analyze(self._pp_params())
-        sr = r.per_source.get("measurements")
-        assert sr is not None
-        if sr.headroom is not None:
-            assert "ig1_ma" not in sr.headroom
-
-    # ── PP has pa_avg ────────────────────────────────────────────
-
-    def test_pp_pa_avg_with_model_and_swing(self):
-        """PP + model + explicit swing → pa_avg computed."""
-        e = self._pp_engine()
-        r = e.analyze(self._pp_params(half_swing=3.0))
-        sr = r.per_source.get("measurements")
-        assert sr is not None
-        if sr.pa_avg is not None:
-            assert sr.pa_avg["pa_avg_mw"] > 0
-
-    def test_pp_pa_avg_none_without_swing(self):
-        """PP without swing → pa_avg is None."""
-        e = self._pp_engine()
-        r = e.analyze(self._pp_params(half_swing=None))
-        sr = r.per_source.get("measurements")
-        assert sr is not None
-        assert sr.pa_avg is None
-
-    # ── PP + UL ──────────────────────────────────────────────────
-
-    def test_pp_ul_no_crash(self):
-        """PP + UL tap → no crash."""
-        e = self._pp_engine()
-        r = e.analyze(self._pp_params(ul_tap=0.43))
-        assert r.error is None
-
-    def test_pp_ul_changes_headroom(self):
-        """PP + UL should change headroom vs pure pentode."""
-        e = self._pp_engine()
-        r_pent = e.analyze(self._pp_params(ul_tap=None))
-        r_ul = e.analyze(self._pp_params(ul_tap=0.43))
-        sr_pent = r_pent.per_source.get("measurements")
-        sr_ul = r_ul.per_source.get("measurements")
-        assert sr_pent is not None and sr_ul is not None
-        # Both should have headroom, UL may change swing values
-        if sr_pent.headroom and sr_ul.headroom:
-            # At minimum, both should be valid
-            assert sr_pent.headroom["max_swing"] > 0
-            assert sr_ul.headroom["max_swing"] > 0
-
-
-
-# ═══════════════════════════════════════════════════════════════════
-#  Pentode Q-point validation — needs_ug2 signal to UI
-# ═══════════════════════════════════════════════════════════════════
-
-class TestPentodeUg2Validation:
-    """Engine must signal UI when pentode model has no valid Ug2 source.
-
-    The trap: if measurements have ``ug2=0`` (sensor failure or
-    triode-format import), naive ``np.median(ug2_vals)`` returns 0 and
-    gets fed to ``model.ia(ua, ug1, 0)`` (pentode at screen=0 V → fully
-    cut off, silent garbage output). ``_resolve_intersections`` must
-    detect this and raise ``_NeedsUg2``; ``analyze`` catches it and
-    returns ``AnalysisResult(error="needs_ug2", suggested_ug2=...)`` so
-    the UI can prompt the user for a screen voltage.
-    """
-
-    def _make_pentode_model_engine(self, broken_ug2: bool):
-        """Build an engine with EL84 model + measurements (optionally
-        with all ug2 zeroed to simulate sensor failure)."""
-        from lm19.tube_sim import quick_pentode
-        model, pts = quick_pentode("EL84")
-        if broken_ug2:
-            pts = [dict(p, ug2=0.0) for p in pts]
-        engine = AmplifierEngine()
-        engine.set_data(pts)
-        engine._series_models = {0: model}
-        return engine, model
-
-    @pytest.mark.timeout(60)
-    def test_zero_ug2_no_filter_raises_needs_ug2(self):
-        """Pentode + all ug2=0 + no filter → engine signals needs_ug2."""
-        engine, _ = self._make_pentode_model_engine(broken_ug2=True)
-        params = AmpParams(circuit=CIRCUIT_SE, ub=300, ra=4.0, ug1_bias=-8.0,
-                            sources=["koren"], series_id=0)
-        r = engine.analyze(params)
-        assert r.error == "needs_ug2",             f"Expected error=needs_ug2 for pentode with bad data, got {r.error}"
-        assert r.suggested_ug2 is not None and r.suggested_ug2 > 0
-        # No lamp default → falls back to DEFAULT_UG2_V (250)
-        from lm19.constants import DEFAULT_UG2_V
-        assert r.suggested_ug2 == DEFAULT_UG2_V
-
-    @pytest.mark.timeout(60)
-    def test_lamp_default_used_as_suggestion(self):
-        """When lamp_ug2_default is set, engine uses it (e.g. 425V for KT88)."""
-        engine, _ = self._make_pentode_model_engine(broken_ug2=True)
-        params = AmpParams(circuit=CIRCUIT_SE, ub=300, ra=4.0, ug1_bias=-8.0,
-                            sources=["koren"], series_id=0,
-                            lamp_ug2_default=425.0)
-        r = engine.analyze(params)
-        assert r.error == "needs_ug2"
-        assert r.suggested_ug2 == 425.0,             f"lamp_ug2_default=425 should be used as suggested, got {r.suggested_ug2}"
-
-    @pytest.mark.timeout(60)
-    def test_too_low_lamp_default_falls_back_to_global(self):
-        """If lamp_ug2_default is also invalid (<= MIN_VALID_UG2_V),
-        suggested falls back to DEFAULT_UG2_V."""
-        engine, _ = self._make_pentode_model_engine(broken_ug2=True)
-        params = AmpParams(circuit=CIRCUIT_SE, ub=300, ra=4.0, ug1_bias=-8.0,
-                            sources=["koren"], series_id=0,
-                            lamp_ug2_default=2.0)  # below threshold
-        r = engine.analyze(params)
-        from lm19.constants import DEFAULT_UG2_V
-        assert r.suggested_ug2 == DEFAULT_UG2_V
-
-    @pytest.mark.timeout(60)
-    def test_valid_ug2_in_measurements_no_error(self):
-        """Real Ug2 values in measurements → no signal, normal analysis."""
-        engine, _ = self._make_pentode_model_engine(broken_ug2=False)
-        params = AmpParams(circuit=CIRCUIT_SE, ub=300, ra=4.0, ug1_bias=-8.0,
-                            sources=["koren"], series_id=0)
-        r = engine.analyze(params)
-        assert r.error is None, f"Valid data should not error, got {r.error}"
-        assert r.per_source, "Expected populated per_source"
-
-    @pytest.mark.timeout(60)
-    def test_explicit_ug2_filter_overrides(self):
-        """User-supplied ug2_filter wins even when measurements are bad."""
-        engine, _ = self._make_pentode_model_engine(broken_ug2=True)
-        params = AmpParams(circuit=CIRCUIT_SE, ub=300, ra=4.0, ug1_bias=-8.0,
-                            sources=["koren"], series_id=0,
-                            ug2_filter=250.0)  # explicit
-        r = engine.analyze(params)
-        assert r.error is None
-        assert r.per_source
-
-    @pytest.mark.timeout(60)
-    def test_zero_ug2_filter_still_signals(self):
-        """If user explicitly picks ug2_filter=0 (e.g., from a corrupt combo
-        listing only zero), engine still signals — zero is never valid for
-        a pentode regardless of who supplied it."""
-        engine, _ = self._make_pentode_model_engine(broken_ug2=True)
-        params = AmpParams(circuit=CIRCUIT_SE, ub=300, ra=4.0, ug1_bias=-8.0,
-                            sources=["koren"], series_id=0,
-                            ug2_filter=0.0,  # user picked the bad value
-                            lamp_ug2_default=425.0)
-        r = engine.analyze(params)
-        assert r.error == "needs_ug2"
-        assert r.suggested_ug2 == 425.0
-
-    @pytest.mark.timeout(60)
-    def test_triode_topology_no_validation(self):
-        """Triode model with same broken data → no needs_ug2 signal
-        (triodes don't use screen voltage)."""
-        from lm19.tube_sim import quick_triode
-        model, pts = quick_triode("12AU7")
-        # zero ug2 in triode data shouldn't matter
-        pts = [dict(p, ug2=0.0) for p in pts]
-        engine = AmplifierEngine()
-        engine.set_data(pts)
-        engine._series_models = {0: model}
-        params = AmpParams(circuit=CIRCUIT_SE, ub=250, ra=10.0, ug1_bias=-7.0,
-                            sources=["koren"], series_id=0)
-        r = engine.analyze(params)
-        assert r.error is None,             f"Triode topology should not require Ug2, got error={r.error}"
-
-    @pytest.mark.timeout(60)
-    def test_partial_zeros_filtered_not_error(self):
-        """Mix of zero and valid ug2 → median over valid only, no error."""
-        from lm19.tube_sim import quick_pentode
-        model, pts = quick_pentode("EL84")
-        # Half points have ug2=0 (sensor flicker), half have ug2=250
-        for i, p in enumerate(pts):
-            if i % 2 == 0:
-                p["ug2"] = 0.0
-        engine = AmplifierEngine()
-        engine.set_data(pts)
-        engine._series_models = {0: model}
-        params = AmpParams(circuit=CIRCUIT_SE, ub=300, ra=4.0, ug1_bias=-8.0,
-                            sources=["koren"], series_id=0)
-        r = engine.analyze(params)
-        assert r.error is None,             f"Partial zeros should be filtered, not error: {r.error}"
-
-    @pytest.mark.timeout(60)
-    def test_amp_params_lamp_default_field_exists(self):
-        """AmpParams has lamp_ug2_default field with default=None."""
-        params = AmpParams()
-        assert hasattr(params, "lamp_ug2_default")
-        assert params.lamp_ug2_default is None
-
-    @pytest.mark.timeout(60)
-    def test_analysis_result_suggested_ug2_field_exists(self):
-        """AnalysisResult has suggested_ug2 field with default=None."""
-        from lm19.amp_engine import AnalysisResult
-        r = AnalysisResult()
-        assert hasattr(r, "suggested_ug2")
-        assert r.suggested_ug2 is None
-
-
-class TestModelFallbackVisibility:
-    """ML-094: requesting a MODEL source whose model is gone (refit under a
-    different type / removed) silently ran the analysis on raw measurements
-    while the result kept the model's name. Now: WARNING + model_fallback
-    flag on the SourceResult."""
-
-    def test_missing_model_source_flagged_and_warns(self, caplog):
-        import logging
-        e = AmplifierEngine()
-        e.set_data(_make_triode_points(series_id=1))   # no models registered
-        with caplog.at_level(logging.WARNING, logger="lm19.amp_engine"):
-            r = e.analyze(AmpParams(ub=250, ra=5, ug1_bias=-7.0,
-                                    series_id=1, sources=["koren"]))
-        sr = r.per_source.get("koren")
-        assert sr is not None
-        assert sr.model_fallback is True,             "model->measurements substitution not flagged"
-        assert any("falling back to raw measurements" in rec.getMessage()
-                   for rec in caplog.records)
-
-    def test_present_model_not_flagged(self):
-        e = AmplifierEngine()
-        e.set_data(_make_triode_points(series_id=1),
-                   series_models={1: SimpleModel()})
-        r = e.analyze(AmpParams(ub=250, ra=5, ug1_bias=-7.0,
-                                series_id=1, sources=["koren"]))
-        sr = r.per_source.get("koren")
-        assert sr is not None
-        assert sr.model_fallback is False
+@pytest.mark.parametrize("ug1, ia, ig2, ohm", [
+    (-7.3, 48.0, 5.5, 136.4), (-2.0, 1.2, None, 1666.7), (-2.0, 0.08, 0.04, 16666.7),
+    (-8.0, 0.012, None, None), (-8.0, 0.0, 0.0, None)],
+    ids=["a pentode, its screen with it", "a triode", "a starved one", "cut off", "nothing at all"])
+def test_the_resistor_that_sets_a_bias(
+        ug1: float, ia: float, ig2: Optional[float], ohm: Optional[float]) -> None:
+    found = bias_resistor_ohm(ug1, ia, ig2)
+    assert found == (None if ohm is None else pytest.approx(ohm, rel=1e-3))

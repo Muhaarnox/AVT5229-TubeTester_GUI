@@ -1,16 +1,13 @@
 """Tests for dead-data detection and cleanup in quality module."""
 
 import json
-import sys
 from pathlib import Path
+from typing import Dict, List, Sequence
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-
-from lm19.quality import (  # noqa: E402
+from lm19.quality import (
     detect_dead_data, clean_dead_points, DeadDataReport,
-    IA_DEAD_THR,
 )
 from lm19.constants import (
     TOPOLOGY_TRIODE,
@@ -174,24 +171,21 @@ class TestDetectDeadData:
         so grouping by Ug2 would create single-point 'levels' with low Ia
         that look dead but are just normal cutoff.
         """
-        # Simulate triode-connected: Ug2 = Ua + 5V offset
-        offset = 5.0
-        points = []
-        for ug1 in [-8, -6, -4, -2]:
-            for ua in [50, 100, 150, 200, 250]:
-                ug2 = ua + offset
-                ia = max(0.01, (ua / 100.0) * (10.0 + ug1) / 5.0)
-                points.append({"ua": ua, "ug1": ug1, "ug2": ug2, "ia": ia})
-
+        # an EL84 as a triode, Ug2 = Ua + 5 V: a volt of the grid is worth
+        # 19 V of the anode, 2.4 kOhm; it is cut off at three of the anode
+        # voltages at -8 V, at two at -6 V and at the lowest one at -4 V
+        points = [{"ua": ua, "ug1": ug1, "ug2": ua + 5.0,
+                   "ia": max(0.01, (ua + 19.0 * ug1) / 2.4)}
+                  for ug1 in (-8.0, -6.0, -4.0)
+                  for ua in (50.0, 100.0, 150.0, 200.0, 250.0)]
         # With topology=TOPOLOGY_TRIODE_CONNECTED — no dead data
         report_tc = detect_dead_data(points, topology=TOPOLOGY_TRIODE_CONNECTED)
         assert not report_tc.has_dead_data
         assert report_tc.dead_ug2_levels == []
         assert report_tc.partial_ug2_levels == []
 
-        # Verify triode_connected path counts individual dead points
-        # (Ia=0.01 at ua=50,ug1=-8 is below default threshold)
-        assert report_tc.dead_points >= 0  # just counting, no level analysis
+        # the points without a current are counted, no level is made of them
+        assert report_tc.dead_points == 3 + 2 + 1
 
     def test_topology_triode(self):
         """topology='triode' skips level analysis, only counts dead points."""
@@ -226,19 +220,41 @@ class TestDetectDeadData:
         )
         report = detect_dead_data(points)
         assert report.dead_pct == pytest.approx(50.0)
-        assert report.live_points == 4
+        assert (report.total_points, report.dead_points) == (8, 4)
 
-    def test_all_levels_dead(self):
-        """All Ug2 levels are dead."""
+    @staticmethod
+    def _small_pentode(levels: Dict[float, Sequence[float]]) -> List[Dict]:
+        """An EF86 at these grid voltages of each screen level: 3 mA at
+        140 V and -2 V, a couple of tenths at 60 V."""
+        return [{"ua": float(ua), "ug1": ug1, "ug2": ug2,
+                 "ia": 3.0 * max(0.0, (ug1 + ug2 / 38.0) / 1.68) ** 1.5}
+                for ug2, grid in levels.items() for ug1 in grid for ua in (100, 200)]
+
+    def test_a_level_a_small_pentode_is_cut_off_at_is_none(self) -> None:
+        """0.2 mA was all the tube draws there, and the points were to be
+        taken out of the file as those of a protection."""
+        points = self._small_pentode({60.0: (-2.0, -1.5, -1.25), 100.0: (-2.0, -1.5),
+                                      140.0: (-2.0, -1.5)})
+        assert 0.1 < max(p["ia"] for p in points if p["ug2"] == 60.0) < 0.3
+        report = detect_dead_data(points)
+        assert report.dead_ug2_levels == [] and report.dead_points == 0
+        assert clean_dead_points(points) == points
+
+    @pytest.mark.parametrize("grid, dead", [((-2.0, -1.5), [140.0]), ((-6.0, -4.5), [])])
+    def test_a_level_above_one_that_conducts_is_one_where_it_has_to_conduct_too(
+            self, grid: Sequence[float], dead: List[float]) -> None:
+        points = self._small_pentode({100.0: (-2.0, -1.5)}) + [
+            {"ua": ua, "ug1": ug1, "ug2": 140.0, "ia": 0.05} for ug1 in grid for ua in (100.0, 200.0)]
+        assert detect_dead_data(points).dead_ug2_levels == dead
+
+    def test_no_level_is_one_where_no_other_conducted(self) -> None:
         points = _make_pentode_points(
             ug2_values=[100, 200, 300],
             ug1_values=[-4, -2],
             ua_values=[50, 100],
             dead_ug2={100, 200, 300},
         )
-        report = detect_dead_data(points)
-        assert report.dead_pct == pytest.approx(100.0)
-        assert report.live_points == 0
+        assert not detect_dead_data(points).has_dead_data
 
 
 # ------------------------------------------------------------------
@@ -309,16 +325,6 @@ class TestCleanDeadPoints:
         cleaned = clean_dead_points(points, report=report)
         assert len(cleaned) == 4
 
-    def test_all_dead_returns_empty(self):
-        points = _make_pentode_points(
-            ug2_values=[100, 200],
-            ug1_values=[-4, -2],
-            ua_values=[50],
-            dead_ug2={100, 200},
-        )
-        cleaned = clean_dead_points(points)
-        assert len(cleaned) == 0
-
 
 # ------------------------------------------------------------------
 # Tests for DeadDataReport properties
@@ -345,11 +351,6 @@ class TestDeadDataReport:
         r = DeadDataReport(total_points=0, dead_points=0)
         assert r.dead_pct == 0.0
 
-    def test_live_points(self):
-        r = DeadDataReport(total_points=100, dead_points=30)
-        assert r.live_points == 70
-
-
 # ------------------------------------------------------------------
 # Test with real measurement data (EL84 pentode with protection)
 # ------------------------------------------------------------------
@@ -361,7 +362,6 @@ _EL84_PATH = (
 )
 
 
-@pytest.mark.skipif(not _EL84_PATH.exists(), reason="EL84 hw-protected fixture missing")
 class TestRealEL84Data:
     """Realism smoke-check for the dead-data detector on an EL84 pentode
     scan with hardware Ig2 protection tripped at Ug2 >= 174 V.
@@ -387,10 +387,9 @@ class TestRealEL84Data:
         report = detect_dead_data(self.points)
         # Ug2 >= ~174V are dead from hardware protection
         assert len(report.dead_ug2_levels) > 0
-        # Working levels (Ug2 ~99, ~124) should NOT be flagged
-        # Ug2=0 is legitimately dead (no screen voltage)
-        for ug2 in report.dead_ug2_levels:
-            assert ug2 < 1 or ug2 > 130  # no false positives on working levels
+        # neither the working levels (Ug2 ~99, ~124) nor the one of no screen
+        # voltage, which has no current of its own
+        assert min(report.dead_ug2_levels) > 130
 
     def test_clean_reduces_points(self):
         report = detect_dead_data(self.points)
@@ -406,7 +405,12 @@ class TestRealEL84Data:
         assert max_ia > 1.0  # mA
 
     def test_custom_threshold(self):
-        """Higher threshold catches more points."""
+        """A level is dead when nothing on it reads over the threshold: some
+        of those the protection had taken still read more than 0.1 mA, none
+        of them 1 mA, and the two that worked read tens of mA."""
         report_low = detect_dead_data(self.points, ia_thr=0.1)
         report_high = detect_dead_data(self.points, ia_thr=1.0)
-        assert report_high.dead_points >= report_low.dead_points
+        assert set(report_low.dead_ug2_levels) < set(report_high.dead_ug2_levels)
+        assert report_low.dead_points < report_high.dead_points
+        assert report_high.dead_points == sum(
+            round(p["ug2"]) not in (0, 99, 124) for p in self.points)

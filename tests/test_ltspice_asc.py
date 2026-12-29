@@ -1,20 +1,25 @@
-"""Tests for LTSpice test schematic generation.
+"""Tests for LTSpice test schematic generation."""
 
-Run:  py -m pytest tests/test_ltspice_asc.py -v
-"""
-
-import sys
+import math
+import re
 from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-
-from lm19.ltspice_asc import generate_test_schematic, _extract_sweep_params
+from lm19.ltspice_asc import (
+    _TEMPLATES_DIR,
+    AmpSchematicParams,
+    _extract_sweep_params,
+    _parse_resistance,
+    generate_amp_schematic,
+    generate_test_schematic,
+)
 from lm19.tube_sim import quick_pentode, quick_triode
 from lm19.amplifier.constants import (
+    CIRCUIT_CF,
     CIRCUIT_PP,
     CIRCUIT_SE,
+    CIRCUIT_SE_XFMR,
 )
 from lm19.constants import (
     TOPOLOGY_PENTODE,
@@ -65,7 +70,7 @@ def pentode_sub(tmp_path, pentode_data):
 class TestExtractSweepParams:
 
     def test_triode_basic(self, triode_data):
-        params = _extract_sweep_params(triode_data, "triode")
+        params = _extract_sweep_params(triode_data, TOPOLOGY_TRIODE)
         assert "ua_max" in params
         assert "ug1_start" in params
         assert "ug1_stop" in params
@@ -75,12 +80,12 @@ class TestExtractSweepParams:
         assert "ug2" not in params
 
     def test_pentode_has_ug2(self, pentode_data):
-        params = _extract_sweep_params(pentode_data, "pentode")
+        params = _extract_sweep_params(pentode_data, TOPOLOGY_PENTODE)
         assert "ug2" in params
         assert float(params["ug2"]) > 10
 
     def test_step_positive(self, triode_data):
-        params = _extract_sweep_params(triode_data, "triode")
+        params = _extract_sweep_params(triode_data, TOPOLOGY_TRIODE)
         assert float(params["ua_step"]) >= 1
         assert float(params["ug1_step"]) > 0
 
@@ -91,9 +96,9 @@ class TestExtractSweepParams:
 
 class TestTriodeSchematic:
 
-    def test_generates_asc_file(self, triode_sub, triode_data, tmp_path):
+    def test_generates_asc_file(self, triode_sub, triode_data):
         result = generate_test_schematic(
-            str(triode_sub), "12AX7", triode_data, "triode")
+            str(triode_sub), "12AX7", triode_data, TOPOLOGY_TRIODE)
         assert result is not None
         asc_path = Path(result)
         assert asc_path.exists()
@@ -101,32 +106,32 @@ class TestTriodeSchematic:
 
     def test_generates_asy_file(self, triode_sub, triode_data, tmp_path):
         generate_test_schematic(
-            str(triode_sub), "12AX7", triode_data, "triode")
+            str(triode_sub), "12AX7", triode_data, TOPOLOGY_TRIODE)
         asy_path = tmp_path / "12AX7.asy"
         assert asy_path.exists()
 
     def test_asc_contains_dc_sweep(self, triode_sub, triode_data):
         result = generate_test_schematic(
-            str(triode_sub), "12AX7", triode_data, "triode")
+            str(triode_sub), "12AX7", triode_data, TOPOLOGY_TRIODE)
         content = Path(result).read_text(encoding="utf-8")
         assert ".dc V1" in content
         assert "V2" in content
 
     def test_asc_contains_include(self, triode_sub, triode_data):
         result = generate_test_schematic(
-            str(triode_sub), "12AX7", triode_data, "triode")
+            str(triode_sub), "12AX7", triode_data, TOPOLOGY_TRIODE)
         content = Path(result).read_text(encoding="utf-8")
-        assert ".include 12AX7.sub" in content
+        assert '.include "12AX7.sub"' in content
 
     def test_asc_contains_tube_symbol(self, triode_sub, triode_data):
         result = generate_test_schematic(
-            str(triode_sub), "12AX7", triode_data, "triode")
+            str(triode_sub), "12AX7", triode_data, TOPOLOGY_TRIODE)
         content = Path(result).read_text(encoding="utf-8")
         assert "SYMBOL 12AX7" in content
 
     def test_asc_no_unsubstituted_placeholders(self, triode_sub, triode_data):
         result = generate_test_schematic(
-            str(triode_sub), "12AX7", triode_data, "triode")
+            str(triode_sub), "12AX7", triode_data, TOPOLOGY_TRIODE)
         content = Path(result).read_text(encoding="utf-8")
         # No remaining {placeholder} patterns (except LTSpice {} expressions)
         import re
@@ -135,13 +140,13 @@ class TestTriodeSchematic:
 
     def test_no_pentode_elements(self, triode_sub, triode_data):
         result = generate_test_schematic(
-            str(triode_sub), "12AX7", triode_data, "triode")
+            str(triode_sub), "12AX7", triode_data, TOPOLOGY_TRIODE)
         content = Path(result).read_text(encoding="utf-8")
         assert "V3" not in content
 
     def test_asy_has_3_pins(self, triode_sub, triode_data, tmp_path):
         generate_test_schematic(
-            str(triode_sub), "12AX7", triode_data, "triode")
+            str(triode_sub), "12AX7", triode_data, TOPOLOGY_TRIODE)
         asy = (tmp_path / "12AX7.asy").read_text(encoding="utf-8")
         assert "PinName A" in asy
         assert "PinName G" in asy
@@ -155,33 +160,33 @@ class TestTriodeSchematic:
 
 class TestPentodeSchematic:
 
-    def test_generates_asc_file(self, pentode_sub, pentode_data, tmp_path):
+    def test_generates_asc_file(self, pentode_sub, pentode_data):
         result = generate_test_schematic(
-            str(pentode_sub), "EL84", pentode_data, "pentode")
+            str(pentode_sub), "EL84", pentode_data, TOPOLOGY_PENTODE)
         assert result is not None
         assert Path(result).exists()
 
     def test_generates_asy_file(self, pentode_sub, pentode_data, tmp_path):
         generate_test_schematic(
-            str(pentode_sub), "EL84", pentode_data, "pentode")
+            str(pentode_sub), "EL84", pentode_data, TOPOLOGY_PENTODE)
         asy_path = tmp_path / "EL84.asy"
         assert asy_path.exists()
 
     def test_asc_has_v3_ug2(self, pentode_sub, pentode_data):
         result = generate_test_schematic(
-            str(pentode_sub), "EL84", pentode_data, "pentode")
+            str(pentode_sub), "EL84", pentode_data, TOPOLOGY_PENTODE)
         content = Path(result).read_text(encoding="utf-8")
         assert "V3" in content
 
     def test_asc_contains_include(self, pentode_sub, pentode_data):
         result = generate_test_schematic(
-            str(pentode_sub), "EL84", pentode_data, "pentode")
+            str(pentode_sub), "EL84", pentode_data, TOPOLOGY_PENTODE)
         content = Path(result).read_text(encoding="utf-8")
-        assert ".include EL84.sub" in content
+        assert '.include "EL84.sub"' in content
 
     def test_asc_no_unsubstituted_placeholders(self, pentode_sub, pentode_data):
         result = generate_test_schematic(
-            str(pentode_sub), "EL84", pentode_data, "pentode")
+            str(pentode_sub), "EL84", pentode_data, TOPOLOGY_PENTODE)
         content = Path(result).read_text(encoding="utf-8")
         import re
         remaining = re.findall(r"\{[a-z_]+\}", content)
@@ -189,7 +194,7 @@ class TestPentodeSchematic:
 
     def test_asy_has_4_pins(self, pentode_sub, pentode_data, tmp_path):
         generate_test_schematic(
-            str(pentode_sub), "EL84", pentode_data, "pentode")
+            str(pentode_sub), "EL84", pentode_data, TOPOLOGY_PENTODE)
         asy = (tmp_path / "EL84.asy").read_text(encoding="utf-8")
         assert "PinName A" in asy
         assert "PinName G" in asy
@@ -239,7 +244,7 @@ class TestAsySubcktPinConsistency:
         sub = tmp_path / "tri.sub"
         fit_and_export_spice(str(sub), "12AX7", triode_data,
                              topology=TOPOLOGY_TRIODE, model_type=MODEL_TYPE_KOREN)
-        generate_test_schematic(str(sub), "12AX7", triode_data, "triode")
+        generate_test_schematic(str(sub), "12AX7", triode_data, TOPOLOGY_TRIODE)
 
         asy_pins = self._parse_asy_pin_order(
             (tmp_path / "12AX7.asy").read_text(encoding="utf-8"))
@@ -254,7 +259,7 @@ class TestAsySubcktPinConsistency:
         sub = tmp_path / "pent.sub"
         fit_and_export_spice(str(sub), "EL84", pentode_data,
                              topology=TOPOLOGY_PENTODE, model_type=MODEL_TYPE_KOREN)
-        generate_test_schematic(str(sub), "EL84", pentode_data, "pentode")
+        generate_test_schematic(str(sub), "EL84", pentode_data, TOPOLOGY_PENTODE)
 
         asy_pins = self._parse_asy_pin_order(
             (tmp_path / "EL84.asy").read_text(encoding="utf-8"))
@@ -269,7 +274,7 @@ class TestAsySubcktPinConsistency:
         sub = tmp_path / "dw_tri.sub"
         fit_and_export_spice(str(sub), "12AX7", triode_data,
                              topology=TOPOLOGY_TRIODE, model_type=MODEL_TYPE_DEMPWOLF)
-        generate_test_schematic(str(sub), "12AX7", triode_data, "triode")
+        generate_test_schematic(str(sub), "12AX7", triode_data, TOPOLOGY_TRIODE)
 
         asy_pins = self._parse_asy_pin_order(
             (tmp_path / "12AX7.asy").read_text(encoding="utf-8"))
@@ -284,7 +289,7 @@ class TestAsySubcktPinConsistency:
         sub = tmp_path / "dw_pent.sub"
         fit_and_export_spice(str(sub), "EL84", pentode_data,
                              topology=TOPOLOGY_PENTODE, model_type=MODEL_TYPE_DEMPWOLF)
-        generate_test_schematic(str(sub), "EL84", pentode_data, "pentode")
+        generate_test_schematic(str(sub), "EL84", pentode_data, TOPOLOGY_PENTODE)
 
         asy_pins = self._parse_asy_pin_order(
             (tmp_path / "EL84.asy").read_text(encoding="utf-8"))
@@ -299,7 +304,7 @@ class TestAsySubcktPinConsistency:
         sub = tmp_path / "rf_pent.sub"
         fit_and_export_spice(str(sub), "EL84", pentode_data,
                              topology=TOPOLOGY_PENTODE, model_type=MODEL_TYPE_REEFMAN)
-        generate_test_schematic(str(sub), "EL84", pentode_data, "pentode")
+        generate_test_schematic(str(sub), "EL84", pentode_data, TOPOLOGY_PENTODE)
 
         asy_pins = self._parse_asy_pin_order(
             (tmp_path / "EL84.asy").read_text(encoding="utf-8"))
@@ -318,12 +323,12 @@ class TestSweepParamValues:
     """Verify sweep parameters have sensible values from real data."""
 
     def test_triode_ua_max_reasonable(self, triode_data):
-        params = _extract_sweep_params(triode_data, "triode")
+        params = _extract_sweep_params(triode_data, TOPOLOGY_TRIODE)
         ua_max = float(params["ua_max"])
         assert 50 <= ua_max <= 1000, f"ua_max={ua_max} out of reasonable range"
 
     def test_triode_ug1_range_negative(self, triode_data):
-        params = _extract_sweep_params(triode_data, "triode")
+        params = _extract_sweep_params(triode_data, TOPOLOGY_TRIODE)
         ug1_start = float(params["ug1_start"])
         ug1_stop = float(params["ug1_stop"])
         assert ug1_start <= 0, f"ug1_start={ug1_start} should be <= 0"
@@ -331,7 +336,7 @@ class TestSweepParamValues:
         assert ug1_start <= ug1_stop, "ug1_start should be <= ug1_stop"
 
     def test_pentode_ug2_reasonable(self, pentode_data):
-        params = _extract_sweep_params(pentode_data, "pentode")
+        params = _extract_sweep_params(pentode_data, TOPOLOGY_PENTODE)
         ug2 = float(params["ug2"])
         assert 50 <= ug2 <= 500, f"ug2={ug2} out of reasonable range"
 
@@ -339,6 +344,17 @@ class TestSweepParamValues:
 # ---------------------------------------------------------------------------
 # Edge cases
 # ---------------------------------------------------------------------------
+
+class TestAResistanceAsSpiceReadsIt:
+    """A suffix means what it means to SPICE, the case aside: "Meg" is
+    mega, "m" milli."""
+
+    @pytest.mark.parametrize("text, ohms", [
+        ("47k", 47e3), ("1.5K", 1.5e3), ("1Meg", 1e6), ("2.2meg", 2.2e6),
+        ("470", 470.0), ("10m", 0.01), ("2.2M", 2.2e-3)])
+    def test_a_suffix(self, text, ohms):
+        assert _parse_resistance(text) == pytest.approx(ohms)
+
 
 class TestEdgeCases:
 
@@ -349,47 +365,131 @@ class TestEdgeCases:
         pts = [{"ua": v, "ug1": -2.0, "ia": 5.0}
                for v in range(10, 310, 10)]
         result = generate_test_schematic(
-            str(sub), "6P3S-E", pts, "triode")
+            str(sub), "6P3S-E", pts, TOPOLOGY_TRIODE)
         assert result is not None
         content = Path(result).read_text(encoding="utf-8")
         assert "6P3S_E" in content  # dash replaced with underscore
 
+    def test_the_second_tube_of_a_pair_is_called_as_its_file_calls_it(
+            self, triode_sub, triode_data, tmp_path):
+        """A name LTspice cannot read would leave the pair without its
+        second tube."""
+        result = generate_amp_schematic(
+            str(triode_sub), "12AX7", triode_data, TOPOLOGY_TRIODE,
+            AmpSchematicParams(circuit=CIRCUIT_PP, ra_aa_ohm="8k"), second=tmp_path / "6N2P-EV 2.sub")
+        content = Path(result).read_text(encoding="utf-8")
+        assert '!.include "6N2P-EV 2.sub"' in content
+        assert "6N2P_EV_2" in content and content.count("6N2P-EV 2") == 1
+
 
 # ---------------------------------------------------------------------------
-# ML-061: amp schematic export must overwrite a stale .asy
+# What of the stage reaches the sheet
+# ---------------------------------------------------------------------------
+
+class TestWhatTheSheetOfAStageSays:
+
+    @staticmethod
+    def _drawn(sub, points, topology, **stage) -> str:
+        return Path(generate_amp_schematic(
+            str(sub), sub.stem, points, topology, AmpSchematicParams(**stage))).read_text(encoding="utf-8")
+
+    @pytest.mark.parametrize("rest_v, ub, ug2, note", [
+        (6.5, "256.5", "206.5", " (the supplies are higher by the 6.5V across Rk)"),
+        (0.0, "250", "200", "")])
+    def test_the_supplies_stand_on_the_drop_across_the_cathode_resistor(
+            self, pentode_sub, pentode_data, rest_v, ub, ug2, note):
+        """The analysis counts them from the cathode, the sheet from ground."""
+        sheet = self._drawn(pentode_sub, pentode_data, TOPOLOGY_PENTODE, circuit=CIRCUIT_SE,
+                            ub=250.0, ug2=200.0, rk_ohm="130", cathode_rest_v=rest_v)
+        assert (f"SE Resistive Pentode: Ub={ub}V Ra=47k Rk=130 "
+                f"Ug2={ug2}V{note}\n") in sheet
+        assert sheet.count(f"SYMATTR Value {ub}\n") == 1
+
+    @pytest.mark.parametrize("rest_v, ends", [(6.5, (-1.5, 6.5)), (0.0, (-8.0, 0.0))])
+    def test_the_sweep_goes_over_the_scan_around_the_rest_of_the_stage(
+            self, pentode_sub, pentode_data, rest_v, ends):
+        """From ground, where the grid of the stage rests: over the levels as they
+        are - from the cathode - it left the rest point out."""
+        points = [dict(p, ug1=ug1) for ug1 in (-8.0, -6.0, -4.0, -2.0, 0.0) for p in pentode_data[:3]]
+        sheet = self._drawn(pentode_sub, points, TOPOLOGY_PENTODE, circuit=CIRCUIT_SE,
+                            ub=250.0, ug2=200.0, rk_ohm="130", cathode_rest_v=rest_v)
+        assert f"!.dc V2 {ends[0]:g} {ends[1]:g} 2\n" in sheet
+
+    def test_the_cathode_is_held_for_the_signal(self, triode_sub, triode_data):
+        """As the analysis holds it: without the capacitor the resistor takes a
+        part of the drive."""
+        sheet = self._drawn(triode_sub, triode_data, TOPOLOGY_TRIODE, circuit=CIRCUIT_SE,
+                            rk_ohm="1.5k", half_swing=1.25)
+        farads = float(re.search(r"InstName Ck\nSYMATTR Value (\S+)\n", sheet).group(1))
+        assert 1.0 / (2.0 * math.pi * 1000.0 * farads) == pytest.approx(0.01 * 1500.0, rel=1e-3)
+        assert "SYMATTR Value SINE(0 1.25 1k)\n" in sheet
+
+    @pytest.mark.parametrize("circuit", [CIRCUIT_CF, CIRCUIT_SE, CIRCUIT_PP])
+    def test_a_follower_with_no_load_has_none_and_other_stages_do_not_mind(
+            self, triode_sub, triode_data, circuit):
+        """Rl = 0 on the panel is "nothing is connected": any schematic ended
+        there with "division by zero", and a resistor of no ohms is a short."""
+        sheet = self._drawn(triode_sub, triode_data, TOPOLOGY_TRIODE, circuit=circuit, cf_rl_ohm="0", ub=250.0)
+        assert ("SYMATTR Value 1000Meg\n" in sheet) is (circuit == CIRCUIT_CF)
+        assert "SYMATTR Value 0\n" not in sheet
+
+    @pytest.mark.parametrize("name", ["EL84", "EL84 L1"])
+    def test_names_its_file_so_that_ltspice_finds_it(self, tmp_path, pentode_data, name):
+        """... with a space in it too: that was a "syntax error"."""
+        sub = tmp_path / f"{name}.sub"
+        sub.write_text("; dummy\n.SUBCKT EL84 A G K G2\n.ENDS EL84\n")
+        for made in (generate_amp_schematic(str(sub), "EL84", pentode_data, TOPOLOGY_PENTODE),
+                     generate_test_schematic(str(sub), "EL84", pentode_data, TOPOLOGY_PENTODE)):
+            assert f'!.include "{name}.sub"\n' in Path(made).read_text(encoding="utf-8")
+
+    @pytest.mark.parametrize("template", sorted(
+        path.name for path in _TEMPLATES_DIR.glob("*.asc") if ";.ac " in path.read_text(encoding="utf-8")))
+    def test_a_sheet_that_offers_a_frequency_run_has_what_to_run_it_with(self, template):
+        """LTspice: "No AC stimulus found"."""
+        assert "SYMATTR Value2 AC 1\n" in (_TEMPLATES_DIR / template).read_text(encoding="utf-8")
+
+    @pytest.mark.parametrize("circuit, f_low, run", [
+        (CIRCUIT_SE_XFMR, 20.0, "0 120m 100m"), (CIRCUIT_SE_XFMR, 5.0, "0 420m 400m"),
+        (CIRCUIT_CF, 5.0, "0 120m 100m")])
+    def test_the_run_waits_for_the_lowest_frequency_of_the_transformer(
+            self, triode_sub, triode_data, circuit, f_low, run):
+        """The stage comes to its mean current by it; a follower has none."""
+        sheet = self._drawn(triode_sub, triode_data, TOPOLOGY_TRIODE,
+                            circuit=circuit, f_low=f_low)
+        assert f"!.tran {run}\n" in sheet
+
+
+# ---------------------------------------------------------------------------
+# Amp schematic export must overwrite a stale .asy
 # ---------------------------------------------------------------------------
 
 class TestAmpAsyOverwrite:
 
     def test_stale_asy_overwritten(self, triode_sub, triode_data, tmp_path):
         """A leftover 3-pin symbol from an earlier export must not survive
-        a re-export - it breaks the schematic pinout (ML-061).
+        a re-export - it breaks the schematic pinout.
         generate_test_schematic always overwrote; only the amp path had
         the exists() guard."""
-        from lm19.ltspice_asc import _TEMPLATES_DIR, generate_amp_schematic
         stale = tmp_path / "12AX7.asy"
         stale.write_text("STALE 3-PIN SYMBOL", encoding="utf-8")
         result = generate_amp_schematic(
-            str(triode_sub), "12AX7", triode_data, "triode",
-            circuit=CIRCUIT_SE, ra_ohm="47k", rk_ohm="1.5k")
+            str(triode_sub), "12AX7", triode_data, TOPOLOGY_TRIODE,
+            AmpSchematicParams(circuit=CIRCUIT_SE, ra_ohm="47k", rk_ohm="1.5k"))
         assert result is not None
         expected = (_TEMPLATES_DIR / "triode.asy").read_text(encoding="utf-8")
         assert stale.read_text(encoding="utf-8") == expected
 
     def test_stale_tube_b_asy_overwritten(self, triode_sub, triode_data,
                                           tmp_path):
-        """Mutation-audit: restoring the exists() guard only on
-        the tube-B copy survived the single-tube pin."""
-        from lm19.ltspice_asc import _TEMPLATES_DIR, generate_amp_schematic
+        """The symbol of the second tube of a pair is copied anew as well."""
         sub_b = tmp_path / "12AU7.sub"
         sub_b.write_text(triode_sub.read_text(encoding="utf-8"),
                          encoding="utf-8")
         stale_b = tmp_path / "12AU7.asy"
         stale_b.write_text("STALE 3-PIN SYMBOL", encoding="utf-8")
         result = generate_amp_schematic(
-            str(triode_sub), "12AX7", triode_data, "triode",
-            circuit=CIRCUIT_PP, ra_aa_ohm="8k",
-            tube_name_b="12AU7", sub_file_b=str(sub_b))
+            str(triode_sub), "12AX7", triode_data, TOPOLOGY_TRIODE,
+            AmpSchematicParams(circuit=CIRCUIT_PP, ra_aa_ohm="8k"), second=sub_b)
         assert result is not None
         expected = (_TEMPLATES_DIR / "triode.asy").read_text(encoding="utf-8")
         assert stale_b.read_text(encoding="utf-8") == expected

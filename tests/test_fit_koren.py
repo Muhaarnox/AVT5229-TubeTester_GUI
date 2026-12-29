@@ -1,109 +1,104 @@
-"""Tests for fit_koren: fitting without file I/O."""
+"""The Koren fit to the points of a scan (``lm19.tube_sim.fit_koren``)."""
+from __future__ import annotations
+
+from typing import Dict, List, NamedTuple
 
 import pytest
 
-from lm19.tube_model_base import ModelFitResult, TubeModelProtocol
-from lm19.tube_sim import (
-    TubeModel,
-    fit_koren,
-    load_model,
-    quick_triode,
-    quick_pentode,
-)
 from lm19.constants import (
     TOPOLOGY_PENTODE,
     TOPOLOGY_TRIODE,
+    TOPOLOGY_TRIODE_CONNECTED,
 )
-from lm19.tube_model_base import (
-    MODEL_TYPE_KOREN,
-)
+from lm19.tube_model_base import MODEL_TYPE_KOREN, ModelFitResult, TubeModelProtocol
+from lm19.tube_params import lookup_tube
+from lm19.tube_sim import TubeModel, fit_koren, quick_pentode, quick_triode
 
 
-class TestFitKorenTriode:
-    """Fit Koren triode model from synthetic data."""
+class Fitted(NamedTuple):
+    """A tube of the reference, the points made of it without noise, and the
+    fit to them."""
+    tube: str
+    made_of: TubeModel
+    points: List[Dict]
+    result: ModelFitResult
 
-    def test_fit_returns_model_fit_result(self):
-        _, points = quick_triode("12AX7")
-        result = fit_koren(points, "triode")
-        assert isinstance(result, ModelFitResult)
-        assert result.model_type == MODEL_TYPE_KOREN
-        assert result.topology == TOPOLOGY_TRIODE
 
-    def test_fit_model_is_protocol(self):
-        _, points = quick_triode("12AX7")
-        result = fit_koren(points, "triode")
-        assert isinstance(result.model, TubeModelProtocol)
+@pytest.fixture(scope="module")
+def triode() -> Fitted:
+    made_of, points = quick_triode("12AX7")
+    return Fitted("12AX7", made_of, points, fit_koren(points, TOPOLOGY_TRIODE))
 
-    def test_fit_rms_below_threshold(self):
-        _, points = quick_triode("12AX7")
-        result = fit_koren(points, "triode")
-        # Fitting clean synthetic data should give very low error
-        assert result.rms_error < 1.0
 
-    def test_fit_params_dict_keys(self):
-        _, points = quick_triode("12AX7")
-        result = fit_koren(points, "triode")
-        keys = set(result.params.keys())
-        assert keys == {"mu", "ex", "kg1", "kp", "kvb"}
+@pytest.fixture(scope="module")
+def pentode() -> Fitted:
+    made_of, points = quick_pentode("EL84")
+    return Fitted("EL84", made_of, points, fit_koren(points, TOPOLOGY_PENTODE))
 
-    def test_round_trip(self):
-        """Fit → generate → compare with original."""
-        model_orig, points_orig = quick_triode("12AX7")
-        result = fit_koren(points_orig, "triode")
-        model_fit = result.model
 
-        # Compare Ia at a few operating points
-        for p in points_orig[:5]:
-            ia_orig = model_orig.ia(p["ua"], p["ug1"])
-            ia_fit = model_fit.ia(p["ua"], p["ug1"])
-            assert abs(ia_orig - ia_fit) < 1.0, (
-                f"Ia mismatch at Ua={p['ua']}, Ug1={p['ug1']}: "
-                f"{ia_orig:.3f} vs {ia_fit:.3f}"
-            )
+TRIODE_SET = ("mu", "ex", "kg1", "kp", "kvb")
+PENTODE_SET = (*TRIODE_SET, "kg2")
 
-    def test_triode_connected_uses_triode_model(self):
-        _, points = quick_triode("12AX7")
-        result = fit_koren(points, "triode_connected")
-        assert result.topology == TOPOLOGY_TRIODE
 
-    def test_insufficient_data_raises(self):
-        # Only 5 points with very low Ia (< 0.1 mA threshold)
-        points = [{"ua": 10, "ug1": -10, "ug2": 0, "ia": 0.01, "ig2": 0}] * 5
+class TestPointsOfASetGiveTheSetBack:
+
+    @pytest.mark.parametrize("name", TRIODE_SET)
+    def test_of_a_triode(self, triode: Fitted, name: str) -> None:
+        made_of = getattr(lookup_tube(triode.tube).koren, name)
+        assert triode.result.params[name] == pytest.approx(made_of, rel=0.01)
+
+    @pytest.mark.parametrize("name", PENTODE_SET)
+    def test_of_a_pentode(self, pentode: Fitted, name: str) -> None:
+        made_of = getattr(lookup_tube(pentode.tube).koren, name)
+        assert pentode.result.params[name] == pytest.approx(made_of, rel=0.01)
+
+    def test_its_model_draws_the_currents_of_the_tube(
+            self, triode: Fitted, pentode: Fitted) -> None:
+        """At a point of the scan and between two of them."""
+        for fitted, points in ((triode, ((250.0, -1.5, 0.0), (137.0, -0.8, 0.0))),
+                               (pentode, ((250.0, -7.5, 250.0), (93.0, -4.2, 250.0)))):
+            for at in points:
+                ia = fitted.made_of.ia(*at)
+                assert ia > 0.1, (fitted.tube, at)
+                assert fitted.result.model.ia(*at) == pytest.approx(ia, rel=0.01)
+                assert fitted.result.model.ig2(*at) == pytest.approx(
+                    fitted.made_of.ig2(*at), rel=0.01)
+
+
+class TestWhatAFitSays:
+
+    def test_of_a_triode(self, triode: Fitted) -> None:
+        said = triode.result
+        assert (said.model_type, said.topology) == (MODEL_TYPE_KOREN, TOPOLOGY_TRIODE)
+        assert isinstance(said.model, TubeModelProtocol)
+        assert set(said.params) == set(TRIODE_SET)
+        assert said.n_points == sum(p["ia"] > 0.1 for p in triode.points)
+        assert 0 <= said.rms_error <= said.max_error < 0.01
+        assert (said.rms_ig2, said.max_ig2) == (None, None)
+
+    def test_of_a_pentode(self, pentode: Fitted) -> None:
+        said = pentode.result
+        assert (said.model_type, said.topology) == (MODEL_TYPE_KOREN, TOPOLOGY_PENTODE)
+        assert isinstance(said.model, TubeModelProtocol)
+        assert set(said.params) == set(PENTODE_SET)
+        assert 0 <= said.rms_error <= said.max_error < 0.01
+        assert 0 <= said.rms_ig2 <= said.max_ig2 < 0.01
+
+    def test_a_pentode_in_triode_connection_is_fitted_as_a_triode(
+            self, triode: Fitted) -> None:
+        said = fit_koren(triode.points, TOPOLOGY_TRIODE_CONNECTED)
+        assert said.topology == TOPOLOGY_TRIODE
+        assert said.params == pytest.approx(triode.result.params)
+
+    def test_no_screen_current_no_error_of_it(self, pentode: Fitted) -> None:
+        said = fit_koren([{**p, "ig2": 0.0} for p in pentode.points], TOPOLOGY_PENTODE)
+        assert said.rms_ig2 is None
+
+    @pytest.mark.parametrize("topology", [TOPOLOGY_TRIODE, TOPOLOGY_PENTODE])
+    @pytest.mark.parametrize("ia, count", [(10.0, 5), (0.01, 50)],
+                             ids=["five points", "no current"])
+    def test_too_little_to_fit_is_refused(self, topology: str, ia: float,
+                                          count: int) -> None:
+        point = {"ua": 200.0, "ug1": -5.0, "ug2": 250.0, "ia": ia, "ig2": 2.0}
         with pytest.raises(RuntimeError, match="Not enough"):
-            fit_koren(points, "triode")
-
-
-class TestFitKorenPentode:
-    """Fit Koren pentode model from synthetic data."""
-
-    def test_fit_pentode(self):
-        _, points = quick_pentode("EL84")
-        result = fit_koren(points, "pentode")
-        assert result.topology == TOPOLOGY_PENTODE
-        assert "kg2" in result.params
-        assert result.rms_error < 2.0
-
-    def test_fit_pentode_model_evaluates(self):
-        _, points = quick_pentode("EL84")
-        result = fit_koren(points, "pentode")
-        ia = result.model.ia(200.0, -5.0, 250.0)
-        assert ia > 0
-
-    def test_fit_pentode_ig2(self):
-        _, points = quick_pentode("EL84")
-        result = fit_koren(points, "pentode")
-        ig2 = result.model.ig2(200.0, -5.0, 250.0)
-        assert ig2 >= 0  # May be 0 if kg2 not fitted well
-
-    def test_insufficient_pentode_data_raises(self):
-        points = [{"ua": 10, "ug1": -10, "ug2": 250, "ia": 0.01, "ig2": 0}] * 5
-        with pytest.raises(RuntimeError, match="Not enough"):
-            fit_koren(points, "pentode")
-
-
-class TestPackageFacade:
-    """``fit_and_export_spice`` is reachable from the package root."""
-
-    def test_import_fit_and_export_spice(self):
-        from lm19.spice_export import fit_and_export_spice
-        assert callable(fit_and_export_spice)
+            fit_koren([point] * count, topology)

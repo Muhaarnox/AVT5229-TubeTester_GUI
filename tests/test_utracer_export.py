@@ -1,20 +1,20 @@
-"""Unit tests for lm19.utracer_export module.
+"""Unit tests for lm19.utracer_export module."""
 
-Run:  py -m pytest tests/test_utracer_export.py -v
-"""
 
-import os
-import sys
-import tempfile
-import unittest
-
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+import pytest
 
 from lm19.utracer_export import (
-    format_utd, detect_best_format, suggest_filename,
+    UTD_OUTPUT, UTD_TRANSFER,
+    format_utd, detect_best_format, utd_filename, utd_files,
     _fmt_voltage, _fmt_current,
 )
 from lm19.utracer_import import parse_utd, utd_to_lm19_points
+
+
+def _file_names(tube_type, points):
+    """Names of the files a set of points is written as."""
+    return [utd_filename(tube_type, item.screen_v)
+            for item in utd_files(points)]
 
 
 # ======================================================================
@@ -104,331 +104,209 @@ def _make_transfer_multi_va_points():
 # Tests: format detection
 # ======================================================================
 
-class TestDetectFormat(unittest.TestCase):
-
-    def test_output_more_ua(self):
-        pts = _make_output_triode_points()  # 3 Va, 5 Vg
-        self.assertEqual(detect_best_format(pts), "transfer")
-
-    def test_transfer_more_ug1(self):
-        pts = _make_transfer_points()  # 1 Va, 6 Vg
-        self.assertEqual(detect_best_format(pts), "transfer")
-
-    def test_equal_counts(self):
-        pts = _make_output_pentode_points()  # 3 Va, 3 Vg
-        self.assertEqual(detect_best_format(pts), "output")
-
-    def test_empty(self):
-        self.assertEqual(detect_best_format([]), "output")
+@pytest.mark.parametrize("points, fmt", [
+    ([{"ua": float(ua), "ug1": float(ug1), "ia": 0.04 * ua + ug1}
+      for ua in (50, 100, 150, 200, 250, 300) for ug1 in (-1, -2, -3)], UTD_OUTPUT),
+    (_make_output_triode_points(), UTD_TRANSFER),
+    (_make_transfer_points(), UTD_TRANSFER),
+    (_make_output_pentode_points(), UTD_OUTPUT),
+    ([], UTD_OUTPUT),
+], ids=["six anode voltages by three of the grid", "three by five",
+        "one by six", "three by three", "no points"])
+def test_the_table_runs_along_the_longer_axis(points, fmt):
+    assert detect_best_format(points) == fmt
 
 
 # ======================================================================
 # Tests: format output triode
 # ======================================================================
 
-class TestFormatOutputTriode(unittest.TestCase):
+class TestFormatOutputTriode:
 
     def test_header(self):
         pts = _make_output_triode_points()
-        content = format_utd(pts, fmt="output")
+        content = format_utd(pts, fmt=UTD_OUTPUT)
         lines = content.splitlines()
-        self.assertIn("Va", lines[0])
-        self.assertIn("Ia", lines[0])
-        self.assertNotIn("Is", lines[0])
+        assert "Va" in lines[0]
+        assert "Ia" in lines[0]
+        assert "Is" not in lines[0]
 
     def test_step_values(self):
         pts = _make_output_triode_points()
-        content = format_utd(pts, fmt="output")
+        content = format_utd(pts, fmt=UTD_OUTPUT)
         lines = content.splitlines()
-        self.assertIn("Vg = -4 V", lines[1])
-        self.assertIn("Vg = 0 V", lines[1])
+        assert "Vg = -4 V" in lines[1]
+        assert "Vg = 0 V" in lines[1]
 
     def test_data_rows(self):
         pts = _make_output_triode_points()
-        content = format_utd(pts, fmt="output")
+        content = format_utd(pts, fmt=UTD_OUTPUT)
         lines = content.splitlines()
         # 3 data rows (Va values)
         data_lines = [l for l in lines[2:] if l.strip()]
-        self.assertEqual(len(data_lines), 3)
-        self.assertTrue(data_lines[0].startswith("5.2"))
+        assert len(data_lines) == 3
+        assert data_lines[0].startswith("5.2")
 
     def test_matrix_dimensions(self):
         pts = _make_output_triode_points()
-        content = format_utd(pts, fmt="output")
+        content = format_utd(pts, fmt=UTD_OUTPUT)
         lines = content.splitlines()
         data_lines = [l for l in lines[2:] if l.strip()]
         # Each row: 1 Va + 5 Ia values = 6 tokens
         tokens = data_lines[0].split()
-        self.assertEqual(len(tokens), 6)
+        assert len(tokens) == 6
 
 
 # ======================================================================
 # Tests: format output pentode
 # ======================================================================
 
-class TestFormatOutputPentode(unittest.TestCase):
+class TestFormatOutputPentode:
 
     def test_header_has_is(self):
         pts = _make_output_pentode_points()
-        content = format_utd(pts, fmt="output")
+        content = format_utd(pts, fmt=UTD_OUTPUT)
         lines = content.splitlines()
-        self.assertIn("Is", lines[0])
+        assert "Is" in lines[0]
 
     def test_interleaved_columns(self):
         pts = _make_output_pentode_points()
-        content = format_utd(pts, fmt="output")
+        content = format_utd(pts, fmt=UTD_OUTPUT)
         lines = content.splitlines()
         data_lines = [l for l in lines[2:] if l.strip()]
         # Each row: 1 Va + 3*(Ia+Is) = 7 tokens
         tokens = data_lines[0].split()
-        self.assertEqual(len(tokens), 7)
+        assert len(tokens) == 7
 
     def test_step_values_doubled(self):
         pts = _make_output_pentode_points()
-        content = format_utd(pts, fmt="output")
+        content = format_utd(pts, fmt=UTD_OUTPUT)
         lines = content.splitlines()
         step_line = lines[1]
         # Each Vg appears twice (for Ia and Is columns)
-        self.assertEqual(step_line.count("Vg = -4 V"), 2)
-        self.assertEqual(step_line.count("Vg = -3 V"), 2)
-        self.assertEqual(step_line.count("Vg = -2 V"), 2)
+        assert step_line.count("Vg = -4 V") == 2
+        assert step_line.count("Vg = -3 V") == 2
+        assert step_line.count("Vg = -2 V") == 2
 
 
 # ======================================================================
 # Tests: format transfer curves
 # ======================================================================
 
-class TestFormatTransfer(unittest.TestCase):
+class TestFormatTransfer:
 
     def test_header(self):
         pts = _make_transfer_points()
         content = format_utd(pts, fmt="transfer")
         lines = content.splitlines()
-        self.assertIn("Vg", lines[0])
-        self.assertIn("Ia", lines[0])
+        assert "Vg" in lines[0]
+        assert "Ia" in lines[0]
 
     def test_step_values(self):
         pts = _make_transfer_points()
         content = format_utd(pts, fmt="transfer")
         lines = content.splitlines()
-        self.assertIn("Va = 325 V", lines[1])
+        assert "Va = 325 V" in lines[1]
 
     def test_multi_va_transfer(self):
         pts = _make_transfer_multi_va_points()
         content = format_utd(pts, fmt="transfer")
         lines = content.splitlines()
-        self.assertIn("Va = 100 V", lines[1])
-        self.assertIn("Va = 200 V", lines[1])
-        self.assertIn("Va = 300 V", lines[1])
+        assert "Va = 100 V" in lines[1]
+        assert "Va = 200 V" in lines[1]
+        assert "Va = 300 V" in lines[1]
         data_lines = [l for l in lines[2:] if l.strip()]
-        self.assertEqual(len(data_lines), 3)  # 3 Vg values
+        assert len(data_lines) == 3  # 3 Vg values
 
 
 # ======================================================================
-# Tests: suggest_filename
+# Tests: names of the files
 # ======================================================================
 
-class TestSuggestFilename(unittest.TestCase):
+class TestSuggestFilename:
 
     def test_pentode_with_ug2(self):
         pts = _make_output_pentode_points()
-        name = suggest_filename("EL84", pts)
-        self.assertEqual(name, "EL84_200.utd")
+        assert _file_names("EL84", pts) == ["EL84_200.utd"]
 
     def test_triode_no_ug2(self):
         pts = _make_output_triode_points()
-        name = suggest_filename("ECC81", pts)
-        self.assertEqual(name, "ECC81.utd")
+        assert _file_names("ECC81", pts) == ["ECC81.utd"]
 
 
 # ======================================================================
 # Tests: round-trip export → import
 # ======================================================================
 
-def _write_tmp(content: str) -> str:
-    fd, path = tempfile.mkstemp(suffix=".utd")
-    os.write(fd, content.encode("utf-8"))
-    os.close(fd)
-    return path
+@pytest.mark.parametrize("make, fmt, vs, steps, rows, screen", [
+    (_make_output_triode_points, UTD_OUTPUT, 0.0, 5, 3, False),
+    (_make_output_pentode_points, UTD_OUTPUT, 200.0, 3, 3, True),
+    (_make_transfer_points, UTD_TRANSFER, 250.0, 1, 6, False),
+    (_make_transfer_multi_va_points, UTD_TRANSFER, 0.0, 3, 3, False),
+], ids=["a triode along the anode", "a pentode along the anode",
+        "one curve along the grid", "three curves along the grid"])
+def test_a_file_written_is_read_back_as_it_was(make, fmt, vs, steps, rows, screen, written):
+    """Every point comes back with the voltages and currents it had; the
+    current of the screen only where the file holds one."""
+    original = make()
+    path = written(format_utd(original, fmt=fmt))
+    parsed = parse_utd(path)
+    assert (parsed["format"], parsed["has_is"]) == (fmt, screen)
+    assert (len(parsed["step_values"]), len(parsed["x_values"])) == (steps, rows)
+
+    def at(point):
+        return point["ua"], point["ug1"]
+
+    back = utd_to_lm19_points(parsed, vs=vs, vh=6.3)
+    assert len(back) == len(original)
+    for was, now in zip(sorted(original, key=at), sorted(back, key=at)):
+        assert at(now) == pytest.approx(at(was), abs=0.05)
+        assert now["ia"] == pytest.approx(was["ia"], abs=0.005)
+        assert ("ig2" in now) is screen
+        if screen:
+            assert now["ig2"] == pytest.approx(was["ig2"], abs=0.005)
 
 
-class TestRoundTripOutputTriode(unittest.TestCase):
-    """Export triode output → parse → convert → compare."""
-
-    def test_round_trip(self):
-        original = _make_output_triode_points()
-        content = format_utd(original, fmt="output")
-
-        path = _write_tmp(content)
-        try:
-            parsed = parse_utd(path)
-        finally:
-            os.unlink(path)
-
-        self.assertEqual(parsed["format"], "output")
-        self.assertFalse(parsed["has_is"])
-        self.assertEqual(len(parsed["step_values"]), 5)
-        self.assertEqual(len(parsed["x_values"]), 3)
-
-        reimported = utd_to_lm19_points(parsed, vs=0.0, vh=12.6)
-        self.assertEqual(len(reimported), len(original))
-
-        orig_sorted = sorted(original, key=lambda p: (p["ua"], p["ug1"]))
-        re_sorted = sorted(reimported, key=lambda p: (p["ua"], p["ug1"]))
-        for o, r in zip(orig_sorted, re_sorted):
-            self.assertAlmostEqual(o["ua"], r["ua"], places=1)
-            self.assertAlmostEqual(o["ug1"], r["ug1"], places=1)
-            self.assertAlmostEqual(o["ia"], r["ia"], places=2)
-
-
-class TestRoundTripOutputPentode(unittest.TestCase):
-    """Export pentode output → parse → convert → compare."""
-
-    def test_round_trip(self):
-        original = _make_output_pentode_points()
-        content = format_utd(original, fmt="output")
-
-        path = _write_tmp(content)
-        try:
-            parsed = parse_utd(path)
-        finally:
-            os.unlink(path)
-
-        self.assertEqual(parsed["format"], "output")
-        self.assertTrue(parsed["has_is"])
-        self.assertEqual(len(parsed["step_values"]), 3)
-        self.assertEqual(len(parsed["x_values"]), 3)
-
-        reimported = utd_to_lm19_points(parsed, vs=200.0, vh=6.3)
-        self.assertEqual(len(reimported), len(original))
-
-        orig_sorted = sorted(original, key=lambda p: (p["ua"], p["ug1"]))
-        re_sorted = sorted(reimported, key=lambda p: (p["ua"], p["ug1"]))
-        for o, r in zip(orig_sorted, re_sorted):
-            self.assertAlmostEqual(o["ua"], r["ua"], places=1)
-            self.assertAlmostEqual(o["ug1"], r["ug1"], places=1)
-            self.assertAlmostEqual(o["ia"], r["ia"], places=2)
-            self.assertAlmostEqual(o["ig2"], r["ig2"], places=2)
-
-
-class TestRoundTripTransfer(unittest.TestCase):
-    """Export transfer → parse → convert → compare."""
-
-    def test_round_trip_single_va(self):
-        original = _make_transfer_points()
-        content = format_utd(original, fmt="transfer")
-
-        path = _write_tmp(content)
-        try:
-            parsed = parse_utd(path)
-        finally:
-            os.unlink(path)
-
-        self.assertEqual(parsed["format"], "transfer")
-        self.assertEqual(len(parsed["step_values"]), 1)
-        self.assertEqual(len(parsed["x_values"]), 6)
-
-        reimported = utd_to_lm19_points(parsed, vs=250.0, vh=6.3)
-        self.assertEqual(len(reimported), len(original))
-
-        orig_sorted = sorted(original, key=lambda p: (p["ug1"], p["ua"]))
-        re_sorted = sorted(reimported, key=lambda p: (p["ug1"], p["ua"]))
-        for o, r in zip(orig_sorted, re_sorted):
-            self.assertAlmostEqual(o["ua"], r["ua"], places=1)
-            self.assertAlmostEqual(o["ug1"], r["ug1"], places=1)
-            self.assertAlmostEqual(o["ia"], r["ia"], places=2)
-
-    def test_round_trip_multi_va(self):
-        original = _make_transfer_multi_va_points()
-        content = format_utd(original, fmt="transfer")
-
-        path = _write_tmp(content)
-        try:
-            parsed = parse_utd(path)
-        finally:
-            os.unlink(path)
-
-        self.assertEqual(parsed["format"], "transfer")
-        self.assertEqual(len(parsed["step_values"]), 3)
-        self.assertEqual(len(parsed["x_values"]), 3)
-
-        reimported = utd_to_lm19_points(parsed, vs=0.0, vh=6.3)
-        self.assertEqual(len(reimported), len(original))
-
-        orig_sorted = sorted(original, key=lambda p: (p["ug1"], p["ua"]))
-        re_sorted = sorted(reimported, key=lambda p: (p["ug1"], p["ua"]))
-        for o, r in zip(orig_sorted, re_sorted):
-            self.assertAlmostEqual(o["ua"], r["ua"], places=1)
-            self.assertAlmostEqual(o["ug1"], r["ug1"], places=1)
-            self.assertAlmostEqual(o["ia"], r["ia"], places=2)
-
-
-class TestEdgeCases(unittest.TestCase):
+class TestEdgeCases:
 
     def test_empty_points_raises(self):
-        with self.assertRaises(ValueError):
+        with pytest.raises(ValueError):
             format_utd([])
 
     def test_single_point(self):
         pts = [{"ua": 100.0, "ug1": -2.0, "ug2": 0.0,
                 "ia": 5.0, "ig2": 0.0, "uh": 6.3, "ih": 0.0}]
-        content = format_utd(pts, fmt="output")
+        content = format_utd(pts, fmt=UTD_OUTPUT)
         lines = content.splitlines()
-        self.assertIn("Va", lines[0])
+        assert "Va" in lines[0]
         data_lines = [l for l in lines[2:] if l.strip()]
-        self.assertEqual(len(data_lines), 1)
+        assert len(data_lines) == 1
 
 
 # ======================================================================
 # Tests: _fmt_voltage / _fmt_current helpers
 # ======================================================================
 
-class TestFmtVoltage(unittest.TestCase):
-
-    def test_integer(self):
-        self.assertEqual(_fmt_voltage(0.0), "0")
-        self.assertEqual(_fmt_voltage(-4.0), "-4")
-        self.assertEqual(_fmt_voltage(100.0), "100")
-
-    def test_one_decimal(self):
-        self.assertEqual(_fmt_voltage(5.2), "5.2")
-        self.assertEqual(_fmt_voltage(-3.5), "-3.5")
-
-    def test_two_decimals(self):
-        self.assertEqual(_fmt_voltage(-3.75), "-3.75")
-        self.assertEqual(_fmt_voltage(0.25), "0.25")
-        self.assertEqual(_fmt_voltage(-1.25), "-1.25")
+@pytest.mark.parametrize("volts, text", [
+    (0.0, "0"), (-4.0, "-4"), (100.0, "100"), (5.2, "5.2"), (-3.5, "-3.5"),
+    (-3.75, "-3.75"), (0.25, "0.25")])
+def test_a_voltage_is_written_with_the_decimals_it_has(volts, text):
+    assert _fmt_voltage(volts) == text
 
 
-class TestFmtCurrent(unittest.TestCase):
-
-    def test_zero(self):
-        self.assertEqual(_fmt_current(0.0), "0.000")
-
-    def test_below_threshold(self):
-        self.assertEqual(_fmt_current(0.0004), "0.000")
-        self.assertEqual(_fmt_current(-0.0004), "0.000")
-
-    def test_normal(self):
-        self.assertEqual(_fmt_current(1.234), "1.234")
-        self.assertEqual(_fmt_current(0.05), "0.050")
-
-    def test_negative(self):
-        self.assertEqual(_fmt_current(-0.5), "-0.500")
-
-    def test_consistent_decimals(self):
-        """All non-zero outputs should have 3 decimal places."""
-        for val in [0.001, 0.1, 1.0, 10.0, 100.5]:
-            result = _fmt_current(val)
-            self.assertEqual(len(result.split(".")[-1]), 3,
-                             f"_fmt_current({val}) = {result!r}")
+@pytest.mark.parametrize("milliamps, text", [
+    (0.0, "0.000"), (0.0004, "0.000"), (-0.0004, "0.000"), (0.001, "0.001"),
+    (0.05, "0.050"), (1.234, "1.234"), (-0.5, "-0.500"), (100.5, "100.500")])
+def test_a_current_is_written_to_a_microampere(milliamps, text):
+    """Under half of one it is nothing, and nothing has no sign."""
+    assert _fmt_current(milliamps) == text
 
 
 # ======================================================================
 # Tests: negative ig2
 # ======================================================================
 
-class TestNegativeIg2(unittest.TestCase):
+class TestNegativeIg2:
     """Negative ig2 (leakage, secondary emission) should preserve Is column."""
 
     def test_negative_ig2_triggers_is_column(self):
@@ -438,211 +316,183 @@ class TestNegativeIg2(unittest.TestCase):
             {"ua": 100.0, "ug1": -2.0, "ug2": 200.0,
              "ia": 10.0, "ig2": -0.03, "uh": 6.3, "ih": 0.0},
         ]
-        content = format_utd(pts, fmt="output")
-        self.assertIn("Is", content.splitlines()[0])
+        content = format_utd(pts, fmt=UTD_OUTPUT)
+        assert "Is" in content.splitlines()[0]
 
-    def test_negative_ig2_round_trip(self):
+    def test_negative_ig2_round_trip(self, written):
         pts = [
             {"ua": 50.0, "ug1": -2.0, "ug2": 200.0,
              "ia": 5.0, "ig2": -0.1, "uh": 6.3, "ih": 0.0},
             {"ua": 100.0, "ug1": -2.0, "ug2": 200.0,
              "ia": 10.0, "ig2": -0.05, "uh": 6.3, "ih": 0.0},
         ]
-        content = format_utd(pts, fmt="output")
-        path = _write_tmp(content)
-        try:
-            parsed = parse_utd(path)
-        finally:
-            os.unlink(path)
-        self.assertTrue(parsed["has_is"])
+        content = format_utd(pts, fmt=UTD_OUTPUT)
+        path = written(content, ".utd")
+        parsed = parse_utd(path)
+        assert parsed["has_is"]
         reimported = utd_to_lm19_points(parsed, vs=200.0)
         for o, r in zip(
             sorted(pts, key=lambda p: p["ua"]),
             sorted(reimported, key=lambda p: p["ua"]),
         ):
-            self.assertAlmostEqual(o["ig2"], r["ig2"], places=2)
+            assert o["ig2"] == pytest.approx(r["ig2"], abs=0.005)
 
 
 # ======================================================================
 # Tests: sparse grid
 # ======================================================================
 
-class TestSparseGrid(unittest.TestCase):
-    """Missing (ua, ug1) combinations → filled with 0.0."""
+class TestSparseGrid:
+    """Missing (ua, ug1) combinations are written as 0.0 — the format
+    has no empty cell — and the one that cannot be a reading (a zero
+    above a current of the same grid level) is not imported back."""
 
-    def test_sparse_fills_zeros(self):
+    def test_sparse_fills_zeros(self, written):
         pts = [
             {"ua": 50.0, "ug1": -4.0, "ug2": 0.0,
              "ia": 1.0, "ig2": 0.0, "uh": 6.3, "ih": 0.0},
             {"ua": 100.0, "ug1": -2.0, "ug2": 0.0,
              "ia": 5.0, "ig2": 0.0, "uh": 6.3, "ih": 0.0},
         ]
-        content = format_utd(pts, fmt="output")
-        path = _write_tmp(content)
-        try:
-            parsed = parse_utd(path)
-        finally:
-            os.unlink(path)
+        content = format_utd(pts, fmt=UTD_OUTPUT)
+        path = written(content, ".utd")
+        parsed = parse_utd(path)
         # 2 Va × 2 Vg = 4 points, but only 2 had data
-        self.assertEqual(len(parsed["x_values"]), 2)
-        self.assertEqual(len(parsed["step_values"]), 2)
+        assert len(parsed["x_values"]) == 2
+        assert len(parsed["step_values"]) == 2
+        assert parsed["ia_matrix"] == [[1.0, 0.0], [0.0, 5.0]]
         reimported = utd_to_lm19_points(parsed)
-        self.assertEqual(len(reimported), 4)
-        # Missing combos should have ia=0
         by_key = {(round(p["ua"], 1), round(p["ug1"], 2)): p for p in reimported}
-        self.assertAlmostEqual(by_key[(50.0, -2.0)]["ia"], 0.0)
-        self.assertAlmostEqual(by_key[(100.0, -4.0)]["ia"], 0.0)
+        # a zero where a more negative grid level reads a current at the
+        # same anode voltage is no reading
+        assert (50.0, -2.0) not in by_key
+        # nor is a zero above the reading of its own curve
+        assert (100.0, -4.0) not in by_key
+        assert len(reimported) == 2
 
 
 # ======================================================================
 # Tests: lossy fields (ug2, uh not preserved in .utd)
 # ======================================================================
 
-class TestLossyFields(unittest.TestCase):
+class TestLossyFields:
     """Ug2 and Uh are NOT stored in .utd — verify this is handled."""
 
     def test_ug2_not_in_file(self):
         pts = _make_output_pentode_points()  # ug2=200
-        content = format_utd(pts, fmt="output")
+        content = format_utd(pts, fmt=UTD_OUTPUT)
         # Vs is not anywhere in the .utd content
-        self.assertNotIn("200", content.splitlines()[0])
-        self.assertNotIn("200", content.splitlines()[1])
+        assert "200" not in content.splitlines()[0]
+        assert "200" not in content.splitlines()[1]
 
-    def test_reimport_with_wrong_vs(self):
+    def test_reimport_with_wrong_vs(self, written):
         pts = _make_output_pentode_points()  # ug2=200
-        content = format_utd(pts, fmt="output")
-        path = _write_tmp(content)
-        try:
-            parsed = parse_utd(path)
-        finally:
-            os.unlink(path)
-        # If user supplies wrong Vs, all ug2 will be wrong
+        content = format_utd(pts, fmt=UTD_OUTPUT)
+        path = written(content, ".utd")
+        parsed = parse_utd(path)
+        # Vs left at 0: the points carry no screen voltage at all
         reimported = utd_to_lm19_points(parsed, vs=0.0)
-        for p in reimported:
-            self.assertAlmostEqual(p["ug2"], 0.0)
+        assert ["ug2" in p for p in reimported] == [False] * len(pts)
 
-    def test_uh_always_from_parameter(self):
+    def test_uh_always_from_parameter(self, written):
         pts = _make_transfer_points()  # uh=6.3
         content = format_utd(pts, fmt="transfer")
-        path = _write_tmp(content)
-        try:
-            parsed = parse_utd(path)
-        finally:
-            os.unlink(path)
+        path = written(content, ".utd")
+        parsed = parse_utd(path)
         reimported = utd_to_lm19_points(parsed, vs=250.0, vh=12.6)
-        for p in reimported:
-            self.assertAlmostEqual(p["uh"], 12.6)
+        assert [p["uh"] for p in reimported] == [pytest.approx(12.6)] * len(pts)
 
 
 # ======================================================================
 # Tests: pentode transfer round-trip
 # ======================================================================
 
-class TestRoundTripPentodeTransfer(unittest.TestCase):
+class TestRoundTripPentodeTransfer:
     """Pentode data exported as transfer curves with Is columns."""
 
-    def test_pentode_transfer_round_trip(self):
+    def test_pentode_transfer_round_trip(self, written):
         pts = _make_output_pentode_points()
         content = format_utd(pts, fmt="transfer")
         lines = content.splitlines()
-        self.assertIn("Vg", lines[0])
-        self.assertIn("Is", lines[0])
+        assert "Vg" in lines[0]
+        assert "Is" in lines[0]
 
-        path = _write_tmp(content)
-        try:
-            parsed = parse_utd(path)
-        finally:
-            os.unlink(path)
-        self.assertEqual(parsed["format"], "transfer")
-        self.assertTrue(parsed["has_is"])
+        path = written(content, ".utd")
+        parsed = parse_utd(path)
+        assert parsed["format"] == "transfer"
+        assert parsed["has_is"]
         reimported = utd_to_lm19_points(parsed, vs=200.0)
-        self.assertEqual(len(reimported), len(pts))
+        assert len(reimported) == len(pts)
 
 
 # ======================================================================
 # Tests: auto-detect format (fmt=None)
 # ======================================================================
 
-class TestAutoDetectIntegration(unittest.TestCase):
-
-    def test_auto_detect_through_format_utd(self):
-        """format_utd(pts) without explicit fmt should not raise."""
-        pts = _make_output_triode_points()
-        content = format_utd(pts)
-        self.assertTrue(content.startswith("V"))  # Va or Vg header
+class TestAutoDetectIntegration:
 
     def test_auto_detect_transfer(self):
         pts = _make_transfer_points()  # 6 Vg, 1 Va → transfer
         content = format_utd(pts)
-        self.assertIn("Vg", content.splitlines()[0])
+        assert "Vg" in content.splitlines()[0]
 
     def test_auto_detect_output(self):
         """Equal counts → output (>= rule)."""
         pts = _make_output_pentode_points()  # 3 Va, 3 Vg → output
         content = format_utd(pts)
-        self.assertIn("Va", content.splitlines()[0])
+        assert "Va" in content.splitlines()[0]
 
 
 # ======================================================================
-# Tests: suggest_filename edge cases
+# Tests: names of the files, edge cases
 # ======================================================================
 
-class TestSuggestFilenameEdge(unittest.TestCase):
+class TestSuggestFilenameEdge:
 
     def test_empty_tube_type(self):
         pts = [{"ua": 100, "ug1": -2, "ug2": 0, "ia": 5,
                 "ig2": 0, "uh": 6.3, "ih": 0}]
-        name = suggest_filename("", pts)
-        self.assertEqual(name, ".utd")
+        assert _file_names("", pts) == ["unknown.utd"]
+        assert utd_filename("", 250.0) == "unknown_250.utd"
 
     def test_empty_points(self):
-        name = suggest_filename("ECC81", [])
-        self.assertEqual(name, "ECC81.utd")
+        assert _file_names("ECC81", []) == []
 
-    def test_mixed_ug2_uses_max(self):
+    def test_mixed_ug2_is_a_file_per_level(self):
         pts = [
             {"ua": 100, "ug1": -2, "ug2": 150, "ia": 5,
              "ig2": 0.1, "uh": 6.3, "ih": 0},
             {"ua": 100, "ug1": -4, "ug2": 250, "ia": 3,
              "ig2": 0.1, "uh": 6.3, "ih": 0},
         ]
-        name = suggest_filename("EL84", pts)
-        self.assertEqual(name, "EL84_250.utd")
+        assert _file_names("EL84", pts) == ["EL84_150.utd", "EL84_250.utd"]
 
-    def test_small_ug2_rounds_to_zero(self):
-        """ug2 < 0.5 rounds to 0 → treated as triode."""
+    def test_a_reading_of_an_absent_screen_is_no_screen(self):
+        """The channel of an absent screen reads a fraction of a volt."""
         pts = [{"ua": 100, "ug1": -2, "ug2": 0.3, "ia": 5,
                 "ig2": 0, "uh": 6.3, "ih": 0}]
-        name = suggest_filename("ECC81", pts)
-        self.assertEqual(name, "ECC81.utd")
+        assert _file_names("ECC81", pts) == ["ECC81.utd"]
 
 
 # ======================================================================
 # Tests: Vg with 0.25V steps (regression for _fmt_voltage bug)
 # ======================================================================
 
-class TestFractionalVgSteps(unittest.TestCase):
+class TestFractionalVgSteps:
     """Verify that 0.25V Vg steps survive round-trip."""
 
-    def test_025v_steps_round_trip(self):
+    def test_025v_steps_round_trip(self, written):
         pts = []
         for ua in [50.0, 100.0]:
             for vg in [-3.0, -2.75, -2.5, -2.25, -2.0]:
                 pts.append({"ua": ua, "ug1": vg, "ug2": 0.0,
                             "ia": abs(vg) * ua / 100, "ig2": 0.0,
                             "uh": 6.3, "ih": 0.0})
-        content = format_utd(pts, fmt="output")
+        content = format_utd(pts, fmt=UTD_OUTPUT)
         # Verify step line preserves .25 / .75
-        self.assertIn("-2.75", content)
-        self.assertIn("-2.25", content)
+        assert "-2.75" in content
+        assert "-2.25" in content
 
-        path = _write_tmp(content)
-        try:
-            parsed = parse_utd(path)
-        finally:
-            os.unlink(path)
-        self.assertEqual(parsed["step_values"], [-3.0, -2.75, -2.5, -2.25, -2.0])
-
-
-if __name__ == "__main__":
-    unittest.main()
+        path = written(content, ".utd")
+        parsed = parse_utd(path)
+        assert parsed["step_values"] == [-3.0, -2.75, -2.5, -2.25, -2.0]

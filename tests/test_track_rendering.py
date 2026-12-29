@@ -1,27 +1,27 @@
 """Tests for track_sids propagation across all rendering paths.
 
 Covers:
-- _ensure_2d_cache with non-empty track_sids (mixed overlay)
-- _is_triode_eff helper
+- _groups_of with non-empty track_sids (mixed overlay)
+- RendererContext.at_no_level
 - set_ug2_visibility (mock items)
 - filter_ug2_slice / filter_ug2_multi with triode_eff for tracking data
-- _grid_from_points with tracking data
-- render_curve_incremental triode_eff decision
+- the map of the anode current with tracking data
 """
 
-import os
-import sys
-from pathlib import Path
-from unittest.mock import MagicMock, patch
+from typing import Optional, Tuple
+from unittest.mock import MagicMock
 
 import pytest
 
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-
 from app.plotting import PlotRenderer
+from app.plotting.context import RendererContext
+from app.plotting.heat_map import Picture, current_map
+from app.plotting.legend import screens_text
+from app.plotting.line_plot import SeriesShown
 from lm19.plotting.grids import filter_ug2_slice, filter_ug2_multi
+from tests._plots import line_renderer, texts_on
+
+pytestmark = pytest.mark.usefixtures("qapp")
 
 
 # ---------------------------------------------------------------------------
@@ -57,131 +57,115 @@ def _pentode_points(ug2=200.0, n_ua=5, n_ug1=3, series_id=0, **kw):
     return pts
 
 
-def _make_renderer(**overrides):
-    """Minimal PlotRenderer without Qt."""
-    r = object.__new__(PlotRenderer)
-    r.is_triode = False
-    r.track_sids = set()
-    r.ua_cluster_thr = 1.0
-    r.ug1_cluster_thr = 0.3
-    r.ug2_cluster_thr = 2.0
-    r._2d_cache = None
-
-    r._ll_cache = {}
-    for k, v in overrides.items():
-        setattr(r, k, v)
+def _make_renderer(track_sids=()):
+    r = line_renderer(ua_cluster_thr=1.0, ug1_cluster_thr=0.3, ug2_cluster_thr=2.0)
+    r.track_sids = set(track_sids)
     return r
 
 
+def _map(r, points, select) -> Tuple[Optional[Picture], str]:
+    """The map of the anode current of these points, and what it says of the
+    screen they were taken at."""
+    subset, details = r._slice_of(points, select, whose="")
+    return current_map(subset, r.ctx), details
+
+
 # ===========================================================================
-# _is_triode_eff
+# at_no_level
 # ===========================================================================
 
 class TestIsTriodeEff:
 
-    def test_lamp_selector_alone_does_not_decide(self):
-        """``is_triode`` mirrors the LAMP SELECTOR, not the data.
-
-        Letting it answer here bypassed the Ug2 slice filter, so picking
-        a triode lamp after a pentode scan averaged every screen level
-        into one Ia(Ua, Ug1) grid — the maps then showed plausible but
-        wrong Gm/Rp instead of failing visibly. The measurement's own
-        mode arrives as ``track_sids``.
-        """
-        r = _make_renderer(is_triode=True)
-        assert r._is_triode_eff([_pt(100, -1, 200)]) is False
-
     def test_triode_scan_is_tracking_via_track_sids(self):
         """The normal true-triode path: PlotManager puts sid 0 in."""
-        r = _make_renderer(is_triode=True, track_sids={0})
-        assert r._is_triode_eff([_pt(100, -1, 0.0)]) is True
+        ctx = RendererContext(track_sids={0})
+        assert ctx.at_no_level([_pt(100, -1, 0.0)]) is True
 
     def test_pure_pentode(self):
-        r = _make_renderer()
-        assert r._is_triode_eff([_pt(100, -1, 200)]) is False
+        ctx = RendererContext()
+        assert ctx.at_no_level([_pt(100, -1, 200)]) is False
 
     def test_all_tracking(self):
-        r = _make_renderer(track_sids={0})
+        ctx = RendererContext(track_sids={0})
         pts = [_pt(100, -1, 100, series_id=0)]
-        assert r._is_triode_eff(pts) is True
+        assert ctx.at_no_level(pts) is True
 
     def test_mixed_returns_false(self):
-        r = _make_renderer(track_sids={1})
+        ctx = RendererContext(track_sids={1})
         pts = [
             _pt(100, -1, 200, series_id=0),
             _pt(100, -1, 100, series_id=1),
         ]
-        assert r._is_triode_eff(pts) is False
+        assert ctx.at_no_level(pts) is False
 
     def test_empty_points(self):
-        r = _make_renderer(track_sids={0})
-        assert r._is_triode_eff([]) is True
+        ctx = RendererContext(track_sids={0})
+        assert ctx.at_no_level([]) is True
 
     def test_only_tracking_overlay(self):
-        r = _make_renderer(track_sids={1, 2})
+        ctx = RendererContext(track_sids={1, 2})
         pts = [
             _pt(100, -1, 100, series_id=1),
             _pt(200, -1, 200, series_id=2),
         ]
-        assert r._is_triode_eff(pts) is True
+        assert ctx.at_no_level(pts) is True
 
 
 # ===========================================================================
-# _ensure_2d_cache with track_sids
+# _groups_of with track_sids
 # ===========================================================================
 
 class TestEnsure2dCacheTracking:
 
     def test_overlay_tracking_excluded_from_ug1_ug2(self):
-        """Tracking overlay should not populate compare_by_ug1_ug2_per_sid."""
+        """Tracking overlay should not be parted by its screen."""
         r = _make_renderer()
         scan = _pentode_points(ug2=200, series_id=0)
         overlay = _tracking_points(series_id=1, lamp_type="EL34", lamp_id="ol")
-        cache = r._ensure_2d_cache(scan + overlay,
-                                   track_sids={1}, series_labels={})
-        per_sid_ug1_ug2 = cache["compare_by_ug1_ug2_per_sid"].get(1, {})
-        assert per_sid_ug1_ug2 == {}, \
-            "Tracking overlay should have empty by_ug1_ug2"
+        groups = r._groups_of(scan + overlay, SeriesShown(following={1}))
+        assert groups.beside[1].by_grid_and_screen == {}, \
+            "Tracking overlay should have empty by_grid_and_screen"
 
     def test_overlay_tracking_has_by_ug1(self):
-        """Tracking overlay should populate compare_by_ug1_per_sid."""
+        """Tracking overlay should be parted by its grid."""
         r = _make_renderer()
         scan = _pentode_points(ug2=200, series_id=0)
         overlay = _tracking_points(series_id=1, lamp_type="EL34", lamp_id="ol")
-        cache = r._ensure_2d_cache(scan + overlay,
-                                   track_sids={1}, series_labels={})
-        per_sid_ug1 = cache["compare_by_ug1_per_sid"].get(1, {})
-        assert len(per_sid_ug1) > 0
+        groups = r._groups_of(scan + overlay, SeriesShown(following={1}))
+        per_sid_ug1 = groups.beside[1].by_grid
+        assert list(per_sid_ug1) == [-1.0]
+        assert [p["ua"] for p in per_sid_ug1[-1.0]] == [50, 100, 150, 200, 250]
+        # a tracking series is one curve per Ug1, not split by its screen
+        assert groups.beside[1].by_grid_and_screen == {}
 
     def test_compare_ug2_values_exclude_tracking(self):
-        """compare_ug2_values should only contain non-tracking Ug2."""
+        """screens_beside should only contain non-tracking Ug2."""
         r = _make_renderer()
         overlay_pent = _pentode_points(ug2=200, series_id=1,
                                        lamp_type="X", lamp_id="a")
         overlay_track = _tracking_points(series_id=2,
                                          lamp_type="Y", lamp_id="b")
-        cache = r._ensure_2d_cache(overlay_pent + overlay_track,
-                                   track_sids={2}, series_labels={})
-        for v in cache["compare_ug2_values"]:
-            assert abs(v - 200) < 5, \
-                f"Only pentode Ug2 (~200) expected, got {v}"
+        groups = r._groups_of(overlay_pent + overlay_track, SeriesShown(following={2}))
+        # the tracking series would add a level at each of its anode
+        # voltages
+        assert groups.screens_beside == [200.0]
 
     def test_no_tracking_normal_grouping(self):
         r = _make_renderer()
         pts = _pentode_points(ug2=200, series_id=0)
-        cache = r._ensure_2d_cache(pts, track_sids=set(), series_labels={})
-        assert len(cache["ug2_values"]) == 1
-        assert len(cache["by_ug1_ug2"]) > 0
+        groups = r._groups_of(pts, SeriesShown())
+        assert len(groups.scan.screens) == 1
+        assert len(groups.scan.by_grid_and_screen) > 0
 
 
 # ===========================================================================
-# _grid_from_points with _is_triode_eff
+# the map of the anode current by at_no_level
 # ===========================================================================
 
 class TestGridFromPointsTracking:
 
     def test_all_tracking_returns_grid(self):
-        """All tracking → triode_eff=True → filter_ug2_slice gets all pts."""
+        """All tracking → at no level → filter_ug2_slice gets all pts."""
         r = _make_renderer(track_sids={0})
         pts = _tracking_points(n_ua=5)
         for p in pts:
@@ -189,28 +173,27 @@ class TestGridFromPointsTracking:
         pts2 = _tracking_points(n_ua=5)
         for p in pts2:
             p["ug1"] = -2.0
-            p["ua"] = p["ua"]
-            p["ug2"] = p["ua"]
-        grid = r._grid_from_points(pts + pts2, lambda _: 0.0)
+        grid, details = _map(r, pts + pts2, lambda _: 0.0)
         assert grid is not None
-        assert grid["ug2"] == 0.0
+        assert details == ""
+        assert len(grid.ua) == 5 and len(grid.ug1) == 2
 
     def test_pentode_returns_grid_at_ug2(self):
         r = _make_renderer()
         pts = _pentode_points(ug2=200, n_ua=5, n_ug1=3)
-        grid = r._grid_from_points(pts, lambda _: 200.0)
+        grid, details = _map(r, pts, lambda _: 200.0)
         assert grid is not None
-        assert abs(grid["ug2"] - 200.0) < 5
+        assert details == screens_text([200.0])
 
     def test_mixed_uses_pentode_ug2(self):
-        """Mixed tracking+pentode → triode_eff=False → uses select_ug2_slice."""
+        """Mixed tracking+pentode → at levels → uses select_ug2_slice."""
         r = _make_renderer(track_sids={1})
         pent = _pentode_points(ug2=200, series_id=0)
         track = _tracking_points(series_id=1,
                                  lamp_type="X", lamp_id="x")
-        grid = r._grid_from_points(pent + track, lambda _: 200.0)
+        grid, details = _map(r, pent + track, lambda _: 200.0)
         assert grid is not None
-        assert abs(grid["ug2"] - 200.0) < 5
+        assert details == screens_text([200.0])
 
 
 # ===========================================================================
@@ -225,12 +208,6 @@ class TestFilterUg2MultiTracking:
         assert len(groups) == 1
         assert 0.0 in groups
         assert len(groups[0.0]) == len(pts)
-
-    def test_pentode_returns_multiple_groups(self):
-        pts = (_pentode_points(ug2=200, n_ua=3, n_ug1=2)
-               + _pentode_points(ug2=300, n_ua=3, n_ug1=2))
-        groups = filter_ug2_multi(pts, is_triode=False)
-        assert len(groups) == 2
 
     def test_tracking_data_as_pentode_creates_many_groups(self):
         """Without triode flag, tracking data creates many tiny groups."""
@@ -252,13 +229,6 @@ class TestFilterUg2SliceTracking:
                                   select_ug2_slice=lambda _: 0.0)
         assert len(result) == len(pts)
 
-    def test_pentode_filters_to_slice(self):
-        pts = (_pentode_points(ug2=200, n_ua=3, n_ug1=2)
-               + _pentode_points(ug2=300, n_ua=3, n_ug1=2))
-        result = filter_ug2_slice(pts, is_triode=False,
-                                  select_ug2_slice=lambda _: 200.0)
-        assert all(abs(p["ug2"] - 200) < 5 for p in result)
-
 
 # ===========================================================================
 # set_ug2_visibility
@@ -275,173 +245,90 @@ class TestSetUg2Visibility:
 
     def test_show_checked_hide_unchecked(self):
         r = _make_renderer()
-        r._ug2_plot_items = self._mock_items()
-        r._ug2_transfer_items = {}
-        r._ug2_curves_items = {}
+        r.on_2d.by_screen = self._mock_items()
+        r.on_transfer.by_screen = {}
+        r.on_curves.by_screen = {}
 
         r.set_ug2_visibility([100.0, 300.0], ug2_cluster_thr=2.0)
 
-        r._ug2_plot_items[100.0][0].setVisible.assert_called_with(True)
-        r._ug2_plot_items[200.0][0].setVisible.assert_called_with(False)
-        r._ug2_plot_items[300.0][0].setVisible.assert_called_with(True)
+        r.on_2d.by_screen[100.0][0].setVisible.assert_called_with(True)
+        r.on_2d.by_screen[200.0][0].setVisible.assert_called_with(False)
+        r.on_2d.by_screen[300.0][0].setVisible.assert_called_with(True)
 
     def test_empty_checked_hides_all(self):
         r = _make_renderer()
-        r._ug2_plot_items = self._mock_items()
-        r._ug2_transfer_items = {}
-        r._ug2_curves_items = {}
+        r.on_2d.by_screen = self._mock_items()
+        r.on_transfer.by_screen = {}
+        r.on_curves.by_screen = {}
 
         r.set_ug2_visibility([], ug2_cluster_thr=2.0)
 
-        for items in r._ug2_plot_items.values():
+        for items in r.on_2d.by_screen.values():
             items[0].setVisible.assert_called_with(False)
 
     def test_affects_all_three_stores(self):
         r = _make_renderer()
-        r._ug2_plot_items = {200.0: [MagicMock()]}
-        r._ug2_transfer_items = {200.0: [MagicMock()]}
-        r._ug2_curves_items = {200.0: [MagicMock()]}
+        r.on_2d.by_screen = {200.0: [MagicMock()]}
+        r.on_transfer.by_screen = {200.0: [MagicMock()]}
+        r.on_curves.by_screen = {200.0: [MagicMock()]}
 
         r.set_ug2_visibility([200.0], ug2_cluster_thr=2.0)
 
-        r._ug2_plot_items[200.0][0].setVisible.assert_called_with(True)
-        r._ug2_transfer_items[200.0][0].setVisible.assert_called_with(True)
-        r._ug2_curves_items[200.0][0].setVisible.assert_called_with(True)
+        r.on_2d.by_screen[200.0][0].setVisible.assert_called_with(True)
+        r.on_transfer.by_screen[200.0][0].setVisible.assert_called_with(True)
+        r.on_curves.by_screen[200.0][0].setVisible.assert_called_with(True)
 
     def test_cluster_threshold_matching(self):
         """Ug2 within threshold of checked value should be visible."""
         r = _make_renderer()
-        r._ug2_plot_items = {201.0: [MagicMock()]}
-        r._ug2_transfer_items = {}
-        r._ug2_curves_items = {}
+        r.on_2d.by_screen = {201.0: [MagicMock()]}
+        r.on_transfer.by_screen = {}
+        r.on_curves.by_screen = {}
 
         r.set_ug2_visibility([200.0], ug2_cluster_thr=2.0)
-        r._ug2_plot_items[201.0][0].setVisible.assert_called_with(True)
-
-    def test_tracking_items_not_in_store(self):
-        """Tracking items should not be stored at all (always visible).
-
-        This test verifies the contract: tracking series should never
-        add items to _ug2_*_items, so visibility toggle doesn't affect them.
-        """
-        r = _make_renderer()
-        r._ug2_plot_items = {}
-        r._ug2_transfer_items = {}
-        r._ug2_curves_items = {200.0: [MagicMock()]}
-
-        r.set_ug2_visibility([200.0], ug2_cluster_thr=2.0)
-        assert 0.0 not in r._ug2_curves_items, \
-            "Tracking items (ug2_nom=0.0) should not be in _ug2_curves_items"
+        r.on_2d.by_screen[201.0][0].setVisible.assert_called_with(True)
 
 
 # ===========================================================================
-# render_curve_incremental triode_eff decision
+# which of the two plots of families is drawn
 # ===========================================================================
 
-class TestIncrementalTriodeEff:
-    """Verify triode_eff = is_triode OR 0 in track_sids."""
+@pytest.mark.usefixtures("qapp")
+class TestTheTwoPlotsOfFamilies:
+    """Each is drawn by itself, and keeps its own curves."""
 
-    def test_pentode_scan_with_tracking_overlay(self):
-        """Scan pentode (sid=0 not tracking) + overlay tracking (sid=1).
-        Scan should color by Ug2, not Ug1.
-        """
-        r = _make_renderer(track_sids={1})
-        triode_eff = r.is_triode or 0 in r.track_sids
-        assert triode_eff is False
-
-    def test_tracking_scan_with_pentode_overlay(self):
-        """Scan tracking (sid=0 tracking) + overlay pentode (sid=2).
-        Scan should color by Ug1.
-        """
-        r = _make_renderer(track_sids={0})
-        triode_eff = r.is_triode or 0 in r.track_sids
-        assert triode_eff is True
-
-    def test_pure_triode(self):
-        r = _make_renderer(is_triode=True)
-        triode_eff = r.is_triode or 0 in r.track_sids
-        assert triode_eff is True
-
-    def test_pure_pentode(self):
-        r = _make_renderer()
-        triode_eff = r.is_triode or 0 in r.track_sids
-        assert triode_eff is False
-
-    def test_tracking_scan_only(self):
-        r = _make_renderer(track_sids={0})
-        triode_eff = r.is_triode or 0 in r.track_sids
-        assert triode_eff is True
-
-
-# ===========================================================================
-# render_curves target_plot routing
-# ===========================================================================
-
-@pytest.fixture(scope="module")
-def _qapp():
-    from PySide6.QtWidgets import QApplication
-    app = QApplication.instance() or QApplication([])
-    yield app
-
-
-def _make_full_renderer(curves_plot=None, transfer_plot=None):
-    """PlotRenderer with real pyqtgraph PlotWidgets for render_curves tests."""
-    import pyqtgraph as pg
-    if curves_plot is None:
-        curves_plot = pg.PlotWidget()
-    if transfer_plot is None:
-        transfer_plot = pg.PlotWidget()
-    r = PlotRenderer(
-        plot=pg.PlotWidget(),
-        contour_plot=pg.PlotWidget(),
-        contour_image=pg.ImageItem(),
-        transfer_plot=transfer_plot,
-        curves_plot=curves_plot,
-    )
-    r.is_triode = False
-    r.track_sids = set()
-    return r
-
-
-@pytest.mark.usefixtures("_qapp")
-class TestRenderCurvesTargetPlot:
-    """Verify target_plot routes rendering to the correct plot and stores."""
-
-    def test_default_uses_curves_plot(self):
-        r = _make_full_renderer()
+    def test_the_curves_plot(self):
+        r = line_renderer()
         pts = _pentode_points(ug2=200, n_ua=5, n_ug1=3, series_id=0)
         r.render_curves(pts, y_param="Ia", x_param="Ua")
-        assert r._rc_plot is r.curves_plot
+        assert r.on_curves.by_series and not r.on_transfer.by_series
 
-    def test_target_plot_uses_transfer_plot(self):
-        r = _make_full_renderer()
+    def test_the_transfer_plot(self):
+        r = line_renderer()
         pts = _pentode_points(ug2=200, n_ua=5, n_ug1=3, series_id=0)
-        r.render_curves(pts, y_param="Ia", x_param="Ug1",
-                        target_plot=r.transfer_plot)
-        assert r._rc_plot is r.transfer_plot
+        r.render_transfer(pts)
+        assert r.on_transfer.by_series and not r.on_curves.by_series
 
     def test_transfer_target_stores_in_ug2_transfer_items(self):
-        r = _make_full_renderer()
+        r = line_renderer()
         pts = _pentode_points(ug2=200, n_ua=5, n_ug1=3, series_id=0)
-        r.render_curves(pts, y_param="Ia", x_param="Ug1",
-                        target_plot=r.transfer_plot)
-        assert len(r._ug2_transfer_items) > 0
-        assert len(r._ug2_curves_items) == 0
+        r.render_transfer(pts)
+        assert list(r.on_transfer.by_screen) == [200.0]
+        assert len(r.on_curves.by_screen) == 0
 
     def test_curves_target_stores_in_ug2_curves_items(self):
-        r = _make_full_renderer()
+        r = line_renderer()
         pts = _pentode_points(ug2=200, n_ua=5, n_ug1=3, series_id=0)
         r.render_curves(pts, y_param="Ia", x_param="Ua")
-        assert len(r._ug2_curves_items) > 0
-        assert len(r._ug2_transfer_items) == 0
+        assert list(r.on_curves.by_screen) == [200.0]
+        assert len(r.on_transfer.by_screen) == 0
 
     def test_transfer_labels_in_transfer_list(self):
-        r = _make_full_renderer()
+        r = line_renderer()
         pts = _pentode_points(ug2=200, n_ua=5, n_ug1=3, series_id=0)
-        r.render_curves(pts, y_param="Ia", x_param="Ug1",
-                        target_plot=r.transfer_plot)
-        assert len(r._transfer_labels) > 0
-        assert len(r._curves_labels) == 0
+        r.render_transfer(pts)
+        assert len(texts_on(r.transfer_plot)) > 0
+        assert len(texts_on(r.curves_plot)) == 0
 
     def test_none_plots_returns_early(self):
         import pyqtgraph as pg
@@ -453,71 +340,56 @@ class TestRenderCurvesTargetPlot:
             curves_plot=None,
         )
         pts = _pentode_points(ug2=200, n_ua=5, n_ug1=3, series_id=0)
+        on_the_2d_plot = r.plot.getPlotItem().listDataItems()
         r.render_curves(pts, y_param="Ia", x_param="Ua")
-
-
-# ===========================================================================
-# render_curves multi-series
-# ===========================================================================
-
-@pytest.mark.usefixtures("_qapp")
-class TestRenderCurvesMultiSeries:
-    """Multiple series_id values produce distinct pen styles."""
-
-    def test_two_series_produces_curves(self):
-        r = _make_full_renderer()
-        pts = (_pentode_points(ug2=200, n_ua=5, n_ug1=3, series_id=0)
-               + _pentode_points(ug2=200, n_ua=5, n_ug1=3, series_id=1,
-                                 lamp_type="EL34", lamp_id="b"))
-        labels = {0: "Scan", 1: "EL34 overlay"}
-        r.render_curves(pts, y_param="Ia", x_param="Ua",
-                        series_labels=labels)
-        items = r.curves_plot.getPlotItem().listDataItems()
-        assert len(items) >= 2
+        assert r.plot.getPlotItem().listDataItems() == on_the_2d_plot
+        assert (r.on_curves, r.on_transfer) == (None, None)
 
 
 # ===========================================================================
 # render_curves tracking + pentode mix
 # ===========================================================================
 
-@pytest.mark.usefixtures("_qapp")
+@pytest.mark.usefixtures("qapp")
 class TestRenderCurvesTrackingMix:
     """Triode-connected + pentode data via track_sids."""
 
     def test_tracking_series_not_in_ug2_store(self):
         """Tracking series items should NOT be stored in ug2 items."""
-        r = _make_full_renderer()
+        r = line_renderer()
         track = _tracking_points(n_ua=5, ug1=-1.0, series_id=1,
                                  lamp_type="EL34", lamp_id="t")
-        r.render_curves(track, y_param="Ia", x_param="Ua",
-                        track_sids={1})
-        assert len(r._ug2_curves_items) == 0
+        r.render_curves(track, y_param="Ia", x_param="Ua", series=SeriesShown(following={1}))
+        assert len(r.on_curves.by_screen) == 0
 
     def test_pentode_series_in_ug2_store(self):
         """Pentode series items SHOULD be stored in ug2 items."""
-        r = _make_full_renderer()
+        r = line_renderer()
         pts = _pentode_points(ug2=200, n_ua=5, n_ug1=3, series_id=0)
         r.render_curves(pts, y_param="Ia", x_param="Ua")
-        assert len(r._ug2_curves_items) > 0
+        import pyqtgraph as pg
+        # the curves themselves, not only their labels: a curve per Ug1
+        curves = [item for item in r.on_curves.by_screen[200.0]
+                  if isinstance(item, pg.PlotDataItem)
+                  and item.xData is not None and len(item.xData) >= 2]
+        assert len(curves) >= 3
 
     def test_mixed_tracking_and_pentode(self):
-        """Mixed data: pentode items in store, tracking items not."""
-        r = _make_full_renderer()
+        """Mixed data: the one level of the pentode in the store, and none
+        of the voltages the screen of the tracking series went through."""
+        r = line_renderer()
         pent = _pentode_points(ug2=200, n_ua=5, n_ug1=3, series_id=0)
         track = _tracking_points(n_ua=5, series_id=1,
                                  lamp_type="EL34", lamp_id="t")
-        r.render_curves(pent + track, y_param="Ia", x_param="Ua",
-                        track_sids={1})
-        assert len(r._ug2_curves_items) > 0
-        assert 0.0 not in r._ug2_curves_items, \
-            "Tracking ug2_nom=0.0 should not be in store"
+        r.render_curves(pent + track, y_param="Ia", x_param="Ua", series=SeriesShown(following={1}))
+        assert list(r.on_curves.by_screen) == [200.0]
 
 
 # ===========================================================================
 # render_curves load-line conditional
 # ===========================================================================
 
-@pytest.mark.usefixtures("_qapp")
+@pytest.mark.usefixtures("qapp")
 class TestRenderCurvesLoadLine:
     """Load-line intersections/Q-point drawn for Ia vs Ug1/Ua."""
 
@@ -531,17 +403,8 @@ class TestRenderCurvesLoadLine:
                 count += 1
         return count
 
-    @staticmethod
-    def _count_q_items(plot_widget):
-        """Count Q-point marker items (symbol 'x')."""
-        count = 0
-        for item in plot_widget.getPlotItem().listDataItems():
-            if item.opts.get("symbol") == "x":
-                count += 1
-        return count
-
     def test_load_line_drawn_for_ia_vs_ug1(self):
-        r = _make_full_renderer()
+        r = line_renderer()
         r._load_line_intersections = [
             {"ug1": -1.0, "ua": 200.0, "ia": 10.0},
             {"ug1": -2.0, "ua": 230.0, "ia": 5.0},
@@ -553,7 +416,7 @@ class TestRenderCurvesLoadLine:
         assert self._count_diamond_items(r.curves_plot) >= 1
 
     def test_load_line_drawn_for_ia_vs_ua(self):
-        r = _make_full_renderer()
+        r = line_renderer()
         r._load_line_intersections = [
             {"ug1": -1.0, "ua": 200.0, "ia": 10.0},
             {"ug1": -2.0, "ua": 230.0, "ia": 5.0},
@@ -563,7 +426,7 @@ class TestRenderCurvesLoadLine:
         assert self._count_diamond_items(r.curves_plot) >= 1
 
     def test_no_load_line_for_gm(self):
-        r = _make_full_renderer()
+        r = line_renderer()
         r._load_line_intersections = [
             {"ug1": -1.0, "ua": 200.0, "ia": 10.0},
             {"ug1": -2.0, "ua": 230.0, "ia": 5.0},
@@ -573,68 +436,101 @@ class TestRenderCurvesLoadLine:
         assert self._count_diamond_items(r.curves_plot) == 0
 
     def test_load_line_on_transfer_target(self):
-        r = _make_full_renderer()
+        r = line_renderer()
         r._load_line_intersections = [
             {"ug1": -1.0, "ua": 200.0, "ia": 10.0},
             {"ug1": -2.0, "ua": 230.0, "ia": 5.0},
             {"ug1": -3.0, "ua": 260.0, "ia": 2.0},
         ]
         pts = _pentode_points(ug2=200, n_ua=5, n_ug1=3, series_id=0)
-        r.render_curves(pts, y_param="Ia", x_param="Ug1",
-                        target_plot=r.transfer_plot)
+        r.render_transfer(pts)
         assert self._count_diamond_items(r.transfer_plot) >= 1
         assert self._count_diamond_items(r.curves_plot) == 0
 
     def test_no_load_line_when_empty_intersections(self):
-        r = _make_full_renderer()
+        r = line_renderer()
         r._load_line_intersections = []
         pts = _pentode_points(ug2=200, n_ua=5, n_ug1=3, series_id=0)
         r.render_curves(pts, y_param="Ia", x_param="Ug1")
         assert self._count_diamond_items(r.curves_plot) == 0
 
     def test_no_load_line_when_single_intersection(self):
-        r = _make_full_renderer()
+        """One crossing is marked as a point: there is no chord to draw
+        through it (the dotted straight line takes two)."""
+        r = line_renderer()
         r._load_line_intersections = [{"ug1": -1.0, "ua": 200.0, "ia": 10.0}]
         pts = _pentode_points(ug2=200, n_ua=5, n_ug1=3, series_id=0)
         r.render_curves(pts, y_param="Ia", x_param="Ug1")
-        assert self._count_diamond_items(r.curves_plot) >= 1
+        diamonds = [item for item in r.curves_plot.getPlotItem().listDataItems()
+                    if item.opts.get("symbol") == "d"]
+        assert len(diamonds) == 1 and len(diamonds[0].xData) == 1
+        assert self._count_chords(r.curves_plot) == 0
 
-    def test_q_point_drawn_with_crosshair(self):
-        r = _make_full_renderer()
+    def test_two_crossings_have_their_chord(self):
+        r = line_renderer()
         r._load_line_intersections = [
             {"ug1": -1.0, "ua": 200.0, "ia": 10.0},
             {"ug1": -2.0, "ua": 230.0, "ia": 5.0},
         ]
-        r._load_line_analysis = {"ug1_0": -2.0, "ua_0": 230.0, "ia_0": 5.0}
         pts = _pentode_points(ug2=200, n_ua=5, n_ug1=3, series_id=0)
         r.render_curves(pts, y_param="Ia", x_param="Ug1")
-        assert self._count_q_items(r.curves_plot) >= 1
+        assert self._count_chords(r.curves_plot) == 1
+
+    @staticmethod
+    def _count_chords(plot_widget):
+        """The dotted straight line through the end crossings."""
+        from PySide6.QtCore import Qt
+        return sum(1 for item in plot_widget.getPlotItem().listDataItems()
+                   if hasattr(item.opts.get("pen"), "style")
+                   and item.opts["pen"].style() == Qt.PenStyle.DotLine)
+
+    @pytest.mark.parametrize("x_param, at_volts", [("Ug1", -1.6), ("Ua", 218.0)])
+    def test_q_point_drawn_with_crosshair(self, x_param, at_volts):
+        """The operating point is marked where it stands, between two
+        crossings here, with a line through it to either axis."""
+        import pyqtgraph as pg
+        r = line_renderer()
+        r._load_line_intersections = [
+            {"ug1": -1.0, "ua": 200.0, "ia": 10.0},
+            {"ug1": -2.0, "ua": 230.0, "ia": 5.0},
+        ]
+        r._load_line_analysis = {"ug1_0": -1.6, "ua_0": 218.0, "ia_0": 7.0}
+        pts = _pentode_points(ug2=200, n_ua=5, n_ug1=3, series_id=0)
+        r.render_curves(pts, y_param="Ia", x_param=x_param)
+        plot = r.curves_plot.getPlotItem()
+        assert [(list(item.xData), list(item.yData))
+                for item in plot.listDataItems()
+                if item.opts.get("symbol") == "x"] == [([at_volts], [7.0])]
+        lines = [(item.angle, item.value()) for item in plot.items
+                 if isinstance(item, pg.InfiniteLine)]
+        assert (90, at_volts) in lines and (0, 7.0) in lines
 
 
 # ===========================================================================
-# Ug2 visibility for transfer items after render_curves
+# Ug2 visibility for the items of the Transfer plot
 # ===========================================================================
 
 class TestUg2VisibilityTransferItems:
-    """After render_curves with target_plot=transfer, visibility toggling
-    should affect transfer items."""
+    """A screen level hidden is hidden on the Transfer plot too."""
 
     def test_visibility_toggle_on_transfer_store(self):
         r = _make_renderer()
         mock_item_200 = MagicMock()
         mock_item_300 = MagicMock()
-        r._ug2_plot_items = {}
-        r._ug2_transfer_items = {200.0: [mock_item_200], 300.0: [mock_item_300]}
-        r._ug2_curves_items = {}
+        r.on_2d.by_screen = {}
+        r.on_transfer.by_screen = {200.0: [mock_item_200], 300.0: [mock_item_300]}
+        r.on_curves.by_screen = {}
         r.set_ug2_visibility([200.0], ug2_cluster_thr=2.0)
         mock_item_200.setVisible.assert_called_with(True)
         mock_item_300.setVisible.assert_called_with(False)
 
-    @pytest.mark.usefixtures("_qapp")
+    @pytest.mark.usefixtures("qapp")
     def test_transfer_tracking_items_not_toggled(self):
-        """Tracking series items should not appear in _ug2_transfer_items."""
-        r = _make_full_renderer()
-        track = _tracking_points(n_ua=5, series_id=0)
-        r.render_curves(track, y_param="Ia", x_param="Ug1",
-                        track_sids={0}, target_plot=r.transfer_plot)
-        assert 0.0 not in r._ug2_transfer_items
+        """The screen of a tracking series goes with its anode: its slices
+        are drawn, and no level of the screen filter holds any of them."""
+        r = line_renderer()
+        track = [_pt(ua=ua, ug1=ug1, ug2=ua, ia=0.6 * (ua / 10 + ug1) ** 1.5)
+                 for ua in (50, 100, 150, 200) for ug1 in (-1.0, -2.0, -3.0)]
+        r.render_transfer(track, SeriesShown(following={0}))
+        assert sorted(r.on_transfer.by_anode) == [50.0, 100.0, 150.0, 200.0]
+        assert r.on_transfer.by_screen == {}

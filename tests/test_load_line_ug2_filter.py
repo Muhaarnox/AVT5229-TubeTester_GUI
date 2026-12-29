@@ -7,12 +7,21 @@ intersections by params.ug2_filter. The pins below discriminate
 screen-level merging.
 """
 
-import os
-import sys
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+import pytest
 
 from lm19.amp_engine import AmplifierEngine, AmpParams
+
+# The scan: straight curves, the grid moves the current by 8 mA per volt
+# and the anode by 0.01 mA per volt. Current at Ug1 = -2 V and Ua = 0 at
+# each screen level, mA: the screen draws it, so 250 V gives half as much
+# again as 200 V.
+CURRENT_AT_SCREEN = {200.0: 24.0, 250.0: 36.0}
+GRID_LEVELS = (-3.0, -2.0, -1.0)
+S_MA_V = 8.0
+ANODE_SLOPE_MA_V = 0.01
+UB = 300.0
+RA = 5.0
 
 
 def _pt(ua, ug1, ia, ug2, series_id=0):
@@ -23,13 +32,10 @@ def _pt(ua, ug1, ia, ug2, series_id=0):
 def _multi_ug2_points():
     """Two screen levels with DIFFERENT currents — merging the levels
     changes the intersections (non-symmetric data)."""
-    pts = []
-    for ua in range(0, 301, 10):
-        for ug1 in (-1.0, -2.0, -3.0):
-            base = 30.0 + 8.0 * (ug1 + 2.0)
-            pts.append(_pt(float(ua), ug1, base + ua * 0.01, 200.0))
-            pts.append(_pt(float(ua), ug1, base * 0.5 + ua * 0.01, 250.0))
-    return pts
+    return [_pt(float(ua), ug1,
+                ia + S_MA_V * (ug1 + 2.0) + ANODE_SLOPE_MA_V * ua, ug2)
+            for ua in range(0, 301, 10) for ug1 in GRID_LEVELS
+            for ug2, ia in CURRENT_AT_SCREEN.items()]
 
 
 def _engine():
@@ -42,20 +48,18 @@ def _engine():
 class TestWorkingLineUg2Filter:
 
     def _params(self, ug2_filter):
-        return AmpParams(ub=300.0, ra=5.0, ug1_bias=-2.0,
+        return AmpParams(ub=UB, ra=RA, ug1_bias=-2.0,
                          half_swing=0.8, ug2_filter=ug2_filter)
 
-    def test_filter_selects_slice(self):
-        """Intersections under filter 250 differ from 200 (currents x2)
-        — the filter really slices, not ignored."""
-        eng = _engine()
-        v250 = eng.compute_working_line(self._params(250.0))
-        v200 = eng.compute_working_line(self._params(200.0))
-        assert v250.intersections and v200.intersections
-        ua250 = {round(p["ug1"], 1): p["ua"] for p in v250.intersections}
-        ua200 = {round(p["ug1"], 1): p["ua"] for p in v200.intersections}
-        # Same bias curves, different currents -> different crossings.
-        assert ua250[-2.0] != ua200[-2.0]
+    @pytest.mark.parametrize("ug2", sorted(CURRENT_AT_SCREEN))
+    def test_filter_selects_slice(self, ug2):
+        """The crossings are those of the curves of the level asked for
+        and of no other: on (Ub - Ua) / Ra, worked out by hand."""
+        view = _engine().compute_working_line(self._params(ug2))
+        crossings = {round(p["ug1"], 1): p["ua"] for p in view.intersections}
+        assert crossings == pytest.approx({
+            ug1: (UB / RA - CURRENT_AT_SCREEN[ug2] - S_MA_V * (ug1 + 2.0))
+            / (ANODE_SLOPE_MA_V + 1.0 / RA) for ug1 in GRID_LEVELS})
 
     def test_analyze_and_live_agree_on_filtered_slice(self):
         """Single path: full Analyze and the live layer give the same

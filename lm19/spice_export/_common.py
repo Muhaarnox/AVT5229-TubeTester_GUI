@@ -1,26 +1,18 @@
-"""Shared scaffolding for the SPICE export package.
-
-Exposes the optional scipy import flag and ``SpiceFitResult`` dataclass.
+"""What the files of the three models share: what a file says of itself
+beside the numbers of its model (:class:`SubcircuitFile`), the lines that are
+the same in each, and what an export tells of the file it wrote
+(:class:`SpiceFitResult`).
 """
 
 from __future__ import annotations
 
-import logging
 from dataclasses import dataclass, field
-from typing import Dict, List
+from typing import TYPE_CHECKING, Dict, List, Optional
 
-log = logging.getLogger(__name__)
+from lm19.tube_params import DEFAULT_RGI_OHM, TubeCaps
 
-try:
-    from scipy.optimize import least_squares as _least_squares  # noqa: F401
-    _HAS_SCIPY = True
-except ImportError:
-    _HAS_SCIPY = False
-    log.warning(
-        "scipy not available — SPICE export will use numpy-only fitter "
-        "(slower, less accurate). Install scipy for better results: "
-        "pip install scipy"
-    )
+if TYPE_CHECKING:
+    from lm19.tube_params import TubeRefParams
 
 
 @dataclass
@@ -33,7 +25,181 @@ class SpiceFitResult:
     max_error: float         # mA
     n_points: int
     path: str                # saved .sub file path
-    # Degradation codes (msg.Spice_warn_<code> i18n keys) — the export
-    # dialog appends them as ⚠ lines (failure-visibility rule: a silently
-    # degraded .sub looks identical to a good one).
-    warnings: List[str] = field(default_factory=list)
+    # What is wrong with the fit the numbers of the file are from
+    # (``ModelFitResult.warnings``): a silently degraded .sub looks
+    # identical to a good one.
+    warnings: List[Dict] = field(default_factory=list)
+    # The tube whose interelectrode capacitances the file carries — no
+    # measurement gives them, the reference does; None: it has none.
+    caps_of: Optional[str] = None
+    # ...and that tube is another one: the tube exported has no
+    # reference set of its own.
+    caps_borrowed: bool = False
+    # The reference has them, but of the pentode connection, and the file is
+    # a model of three pins: see caps_of_a_triode.
+    caps_pentode_only: bool = False
+    # The sheet prints no capacitance of the anode to the rest; the file has
+    # none of it.
+    caps_without_output: bool = False
+    # A model of three pins of a tube measured with its screen on the anode:
+    # what the pin of the anode carries for a milliampere of the anode alone
+    # (``distortion.load_per_anode``). ``params`` and the errors are those of
+    # the fit, of the current of the anode.
+    load_per_anode: float = 1.0
+
+
+@dataclass(frozen=True)
+class SubcircuitFile:
+    """What a file says beside the numbers of its model."""
+
+    name: str                # of the subcircuit
+    tube_type: str
+    # What the fit was worth, mA. None — nobody counted: the model is written
+    # as it was loaded.
+    rms_error: Optional[float] = None
+    max_error: Optional[float] = None
+    n_points: Optional[int] = None
+    # ... None beside the others — the current of the screen was not read
+    ig2_rms: Optional[float] = None
+    backend: str = ""        # what made the fit
+    # The capacitances and the grid resistor, which no measurement gives
+    ref: Optional["TubeRefParams"] = None
+    mfg_date: str = ""
+    # Where the numbers of a reference model written as it is are from. A model
+    # fitted to a measurement has no origin: its numbers are of the measurement.
+    origin: str = ""
+    # See ``SpiceFitResult.load_per_anode``
+    per_anode: float = 1.0
+
+    @property
+    def caps(self) -> Optional[TubeCaps]:
+        """The capacitances a model of four pins carries."""
+        return self.ref.caps if self.ref else None
+
+    @property
+    def caps_of_a_triode(self) -> Optional[TubeCaps]:
+        """... and one of three."""
+        return caps_of_a_triode(self.ref)
+
+    def rgi(self, otherwise: int = DEFAULT_RGI_OHM) -> int:
+        """The grid resistor, ohms; ``otherwise`` — of a tube whose reference
+        names none, the file refers to it all the same."""
+        return self.ref.rgi if self.ref and self.ref.rgi else otherwise
+
+
+def caps_of_a_triode(ref: Optional["TubeRefParams"]) -> Optional[TubeCaps]:
+    """The capacitances a model of three pins can carry: a triode's, or
+    those a data sheet prints for a pentode with the screen on the anode.
+    Few do, and the ones of the pentode connection are others: a zero in
+    the place of a missing one would read as if somebody had printed it."""
+    if ref is None:
+        return None
+    if ref.caps_tied is not None:
+        return ref.caps_tied
+    caps = ref.caps
+    return caps if caps is not None and (caps.ccg or caps.cgp) else None
+
+
+# ── the header ──
+
+def title_lines(file: SubcircuitFile, model: str,
+                caps: Optional[TubeCaps]) -> List[str]:
+    """Whose file it is, by which model, and where what was not measured is
+    from; ``caps`` — the capacitances it carries."""
+    lines = [f"; SPICE model for {file.tube_type}"]
+    if file.mfg_date:
+        lines.append(f"; Manufactured: {file.mfg_date}")
+    lines += ["; Generated by LM19 Tube Tester", f"; {model}"]
+    if file.origin:
+        lines.append(f"; Model of the reference: {file.origin}")
+    if caps is not None and caps.source:
+        lines.append(f"; Capacitances: {caps.source}")
+    elif caps is None and file.caps is not None:
+        lines.append("; Capacitances: none, the reference has those of "
+                     "the pentode connection only")
+    return lines
+
+
+def fit_lines_of_a_triode(file: SubcircuitFile) -> List[str]:
+    """What the fit was worth."""
+    if file.rms_error is None:
+        return []
+    return [f"; Fit quality: RMS error = {file.rms_error:.2f} mA, "
+            f"Max error = {file.max_error:.2f} mA",
+            f"; Data points used: {file.n_points}"]
+
+
+def fit_lines_of_a_pentode(
+    file: SubcircuitFile,
+    without_screen: str = "The screen current is not fitted: none was measured",
+) -> List[str]:
+    """... ``without_screen`` — what the file says of a screen whose current
+    nobody has read: its source gives one all the same."""
+    if file.rms_error is None:
+        return []
+    return [f"; Fit quality (Ia): RMS = {file.rms_error:.2f} mA, "
+            f"Max = {file.max_error:.2f} mA",
+            f"; Fit quality (Ig2): RMS = {file.ig2_rms:.2f} mA"
+            if file.ig2_rms is not None else f"; {without_screen}",
+            f"; Data points used: {file.n_points}"]
+
+
+def with_the_screen_lines(per_anode: float) -> List[str]:
+    """The header line of a model of three pins whose anode carries the
+    current of a screen tied to it as well: the circuit around it sees both."""
+    if per_anode == 1.0:
+        return []
+    return [f"; The screen is on the anode: pin A carries the current of both, "
+            f"{per_anode:.3f} times that of the anode the fit is of"]
+
+
+# ── the circuit ──
+# What an element refers to in braces has to be declared: a file with the
+# grid resistor and no RGI among its parameters does not load.
+
+GRID_DIODE_MODEL = ".MODEL DX D(IS=1N RS=1 CJO=10PF TT=1N)"
+
+
+def rest_of_the_params_of_a_triode(caps: Optional[TubeCaps], rgi: int) -> str:
+    """The parameters that are not of the model: a zero capacitance where none
+    is known."""
+    caps = caps or TubeCaps()
+    return f"+ CCG={caps.ccg}P CGP={caps.cgp}P CCP={caps.ccp}P RGI={rgi}"
+
+
+def rest_of_the_params_of_a_pentode(caps: Optional[TubeCaps], rgi: int) -> str:
+    """... of a model of four pins."""
+    caps = caps or TubeCaps()
+    return (f"+ CCG1={caps.ccg1}P CCG2={caps.ccg2}P CPG1={caps.cpg1}P "
+            f"CG1G2={caps.cg1g2}P CCP={caps.ccp}P RGI={rgi}")
+
+
+def capacitors_of_a_triode(caps: Optional[TubeCaps]) -> List[str]:
+    """Nothing where none is known."""
+    if not caps:
+        return []
+    return ["*",
+            f"C1 G K {{CCG}}    ; cathode-grid  ({caps.ccg} pF)",
+            f"C2 G A {{CGP}}    ; grid-plate    ({caps.cgp} pF)",
+            f"C3 A K {{CCP}}    ; cathode-plate ({caps.ccp} pF)"]
+
+
+def end_lines(file: SubcircuitFile) -> List[str]:
+    """(with the newline the last of them ends with)"""
+    return ["*", f".ENDS {file.name}", ""]
+
+
+def end_of_a_pentode(file: SubcircuitFile) -> List[str]:
+    """All that follows the sources of a Dempwolf or a Reefman pentode."""
+    return ["RCP A K 1G",
+            "*",
+            "C1 G K {CCG1}    ; cathode-grid1",
+            "C4 G2 K {CCG2}    ; cathode-grid2",
+            "C5 G2 G {CG1G2}   ; grid1-grid2",
+            "C2 A G {CPG1}    ; grid1-plate",
+            "C3 A K {CCP}     ; cathode-plate",
+            "*",
+            "R1 G 5 {RGI}     ; grid current",
+            "D3 5 K DX",
+            GRID_DIODE_MODEL,
+            *end_lines(file)]

@@ -1,69 +1,35 @@
 """Tests for AmpControlPanel and bidirectional spin sync."""
 
-import os
-import sys
-from pathlib import Path
 
 import pytest
 
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from PySide6.QtWidgets import QApplication, QDoubleSpinBox
-
+from i18n_setup import t
 from app.amp_control_panel import AmpControlPanel
-from app.main_window import MainWindow
 from lm19.amplifier.constants import (
     CIRCUIT_CF,
     CIRCUIT_PP,
     CIRCUIT_SE,
     CIRCUIT_SE_XFMR,
+    CLASS_A_POWER_ABSOLUTE,
+    CLASS_A_POWER_PERCENT,
+    MIN_SWING_V,
+    OPT_TARGET_BALANCED,
+    OPT_TARGET_MAX_POUT,
+    OPT_TARGET_MIN_THD,
+    CLASS_A_POWER_OFF,
+    HD_METHOD_5POINT,
+    HD_METHOD_AUTO,
+    HD_METHOD_CHEBYSHEV,
+    HD_METHOD_DFT,
 )
+from lm19.constants import MODEL_TYPE_DEMPWOLF, MODEL_TYPE_KOREN
 
-pytestmark = [pytest.mark.smoke_ui]
-
-
-@pytest.fixture(autouse=True)
-def _ensure_qapp():
-    QApplication.instance() or QApplication([])
+pytestmark = [pytest.mark.smoke_ui, pytest.mark.usefixtures("qapp")]
 
 
 # ═══════════════════════════════════════════════════════════════════
-# 1. AmpControlPanel creation
-# ═══════════════════════════════════════════════════════════════════
-
-class TestAmpControlPanelCreation:
-    def test_creates_without_error(self):
-        panel = AmpControlPanel()
-        assert panel is not None
-        panel.close()
-
-    def test_has_circuit_combo(self):
-        panel = AmpControlPanel()
-        assert hasattr(panel, "circuit_combo")
-        panel.close()
-
-    def test_has_data_source_combo(self):
-        panel = AmpControlPanel()
-        assert hasattr(panel, "data_source_combo")
-        panel.close()
-
-    def test_has_hd_method_combo(self):
-        panel = AmpControlPanel()
-        assert hasattr(panel, "hd_method_combo")
-        panel.close()
-
-    def test_has_parameter_spins(self):
-        panel = AmpControlPanel()
-        assert hasattr(panel, "ub_spin")
-        assert hasattr(panel, "ra_spin")
-        assert hasattr(panel, "ug1_spin")
-        assert hasattr(panel, "swing_spin")
-        panel.close()
-
-
-# ═══════════════════════════════════════════════════════════════════
-# 2. params_snapshot
+# 1. params_snapshot
 # ═══════════════════════════════════════════════════════════════════
 
 class TestParamsSnapshot:
@@ -121,108 +87,107 @@ class TestParamsSnapshot:
 
 class TestOptimizerSection:
 
-    def test_optimizer_widgets_exist(self):
-        panel = AmpControlPanel()
-        assert hasattr(panel, "opt_pareto_btn")
-        assert hasattr(panel, "opt_target_combo")
-        assert hasattr(panel, "opt_pout_min_spin")
-        assert hasattr(panel, "opt_thd_max_spin")
-        assert hasattr(panel, "opt_run_btn")
-        panel.close()
-
-    def test_no_class_combo_attr(self):
-        """``AmpControlPanel`` exposes ``opt_class_a_mode_combo`` only
-        (no ``opt_class_combo`` — the class-A power filter superseded
-        the any/A/AB filter)."""
-        panel = AmpControlPanel()
-        assert not hasattr(panel, "opt_class_combo"), \
-            "AmpControlPanel must not define opt_class_combo; use opt_class_a_mode_combo"
-        panel.close()
-
-    def test_optimizer_enabled_default_false(self):
-        panel = AmpControlPanel()
-        assert panel.optimizer_enabled is False
-        panel.close()
-
-    def test_optimizer_enabled_toggled(self):
-        panel = AmpControlPanel()
-        panel.opt_pareto_btn.setChecked(True)
-        assert panel.optimizer_enabled is True
-        panel.close()
-
     def test_optimizer_constraints_default(self):
         panel = AmpControlPanel()
         c = panel.optimizer_constraints()
-        assert c.target == "min_thd"
+        assert c.target == OPT_TARGET_MIN_THD
         assert c.pout_min_w == 0.0
         assert c.pa_max_w == panel.pa_max_spin.value()
         panel.close()
 
     def test_optimizer_constraints_changed(self):
         panel = AmpControlPanel()
-        panel.opt_target_combo.setCurrentIndex(1)  # max_pout
-        panel.opt_pout_min_spin.setValue(1.0)
-        panel.opt_thd_max_spin.setValue(5.0)
+        panel.optimizer.opt_target_combo.setCurrentIndex(1)  # max_pout
+        panel.optimizer.opt_pout_min_spin.setValue(1.0)
+        panel.optimizer.opt_thd_max_spin.setValue(5.0)
         c = panel.optimizer_constraints()
-        assert c.target == "max_pout"
+        assert c.target == OPT_TARGET_MAX_POUT
         assert c.pout_min_w == 1.0
         assert c.thd_max_pct == 5.0
+        panel.close()
+
+    def test_the_ranges_of_a_run_change_with_their_fields_and_with_the_section(self):
+        """Closed, the section has no ranges at all."""
+        panel = AmpControlPanel()
+        section, told = panel.optimizer, []
+        section.optimizer_ranges_changed.connect(lambda: told.append(True))
+        moves = [lambda: section.setChecked(True), *(field.stepDown for field in (
+            *section.supply_fields(), *section.screen_fields())), lambda: section.setChecked(False)]
+        for number, move in enumerate(moves, start=1):
+            move()
+            assert len(told) == number
         panel.close()
 
     # ── Class-A power threshold (PP filter) ─────────────────────
 
     def test_class_a_widgets_exist(self):
         panel = AmpControlPanel()
-        assert hasattr(panel, "opt_class_a_mode_combo")
-        assert hasattr(panel, "opt_class_a_value_spin")
         # Default: off, spin disabled
-        assert panel.opt_class_a_mode_combo.currentData() == "off"
-        assert panel.opt_class_a_value_spin.isEnabled() is False
+        assert panel.optimizer.opt_class_a_mode_combo.currentData() == CLASS_A_POWER_OFF
+        assert panel.optimizer.opt_class_a_value_spin.isEnabled() is False
         panel.close()
 
     def test_class_a_mode_off_disables_spin(self):
         panel = AmpControlPanel()
-        panel.opt_class_a_mode_combo.setCurrentIndex(1)  # absolute
-        assert panel.opt_class_a_value_spin.isEnabled() is True
-        panel.opt_class_a_mode_combo.setCurrentIndex(0)  # off
-        assert panel.opt_class_a_value_spin.isEnabled() is False
+        panel.optimizer.opt_class_a_mode_combo.setCurrentIndex(1)  # absolute
+        assert panel.optimizer.opt_class_a_value_spin.isEnabled() is True
+        panel.optimizer.opt_class_a_mode_combo.setCurrentIndex(0)  # off
+        assert panel.optimizer.opt_class_a_value_spin.isEnabled() is False
         panel.close()
 
     def test_class_a_mode_absolute_suffix(self):
         panel = AmpControlPanel()
-        panel.opt_class_a_mode_combo.setCurrentIndex(1)  # absolute
-        assert panel.opt_class_a_value_spin.suffix().strip() == "W"
+        panel.optimizer.opt_class_a_mode_combo.setCurrentIndex(1)  # absolute
+        assert panel.optimizer.opt_class_a_value_spin.suffix().strip() == "W"
         panel.close()
 
     def test_class_a_mode_percent_suffix(self):
         panel = AmpControlPanel()
-        panel.opt_class_a_mode_combo.setCurrentIndex(2)  # percent
-        assert panel.opt_class_a_value_spin.suffix().strip() == "%"
+        panel.optimizer.opt_class_a_mode_combo.setCurrentIndex(2)  # percent
+        assert panel.optimizer.opt_class_a_value_spin.suffix().strip() == "%"
         panel.close()
 
     def test_class_a_constraints_propagate_off(self):
         panel = AmpControlPanel()
         # Default state
         c = panel.optimizer_constraints()
-        assert c.class_a_power_mode == "off"
+        assert c.class_a_power_mode == CLASS_A_POWER_OFF
         assert c.class_a_power_value == 0.0
+        panel.close()
+
+    @staticmethod
+    def _pair(panel):
+        """Where class A ends is a question of a pair alone."""
+        combo = panel.circuit_combo
+        combo.setCurrentIndex(combo.findData(CIRCUIT_PP))
+
+    def test_class_a_constraint_does_not_act_without_a_pair(self):
+        panel = AmpControlPanel()
+        panel.optimizer.opt_class_a_mode_combo.setCurrentIndex(1)  # absolute
+        panel.optimizer.opt_class_a_value_spin.setValue(3.5)
+        # the row is not shown for a single tube: it must not act
+        assert panel.optimizer_constraints().class_a_power_mode == CLASS_A_POWER_OFF
+        self._pair(panel)
+        assert panel.optimizer_constraints().class_a_power_mode == CLASS_A_POWER_ABSOLUTE
         panel.close()
 
     def test_class_a_constraints_propagate_absolute(self):
         panel = AmpControlPanel()
-        panel.opt_class_a_mode_combo.setCurrentIndex(1)  # absolute
-        panel.opt_class_a_value_spin.setValue(3.5)
+        self._pair(panel)
+        panel.optimizer.opt_class_a_mode_combo.setCurrentIndex(1)  # absolute
+        panel.optimizer.opt_class_a_value_spin.setValue(3.5)
         c = panel.optimizer_constraints()
-        assert c.class_a_power_mode == "absolute"
+        assert c.class_a_power_mode == CLASS_A_POWER_ABSOLUTE
         assert c.class_a_power_value == 3.5
         panel.close()
 
     def test_class_a_constraints_propagate_percent(self):
         panel = AmpControlPanel()
-        panel.opt_class_a_mode_combo.setCurrentIndex(2)  # percent
-        panel.opt_class_a_value_spin.setValue(20.0)
+        self._pair(panel)
+        panel.optimizer.opt_class_a_mode_combo.setCurrentIndex(2)  # percent
+        panel.optimizer.opt_class_a_value_spin.setValue(20.0)
         c = panel.optimizer_constraints()
-        assert c.class_a_power_mode == "percent"
+        assert c.class_a_power_mode == CLASS_A_POWER_PERCENT
         assert c.class_a_power_value == 20.0
         panel.close()
 
@@ -230,7 +195,7 @@ class TestOptimizerSection:
         """UI hd_method_combo flows into OptimizerConstraints.hd_method."""
         panel = AmpControlPanel()
         # auto/chebyshev/dft/5point are the 4 options
-        for idx, expected in enumerate(["auto", "chebyshev", "dft", "5point"]):
+        for idx, expected in enumerate([HD_METHOD_AUTO, HD_METHOD_CHEBYSHEV, HD_METHOD_DFT, HD_METHOD_5POINT]):
             panel.hd_method_combo.setCurrentIndex(idx)
             c = panel.optimizer_constraints()
             assert c.hd_method == expected, f"index={idx}"
@@ -239,57 +204,54 @@ class TestOptimizerSection:
     def test_apply_best_and_top_n_buttons_exist(self):
         """Post-run action buttons present and disabled by default."""
         panel = AmpControlPanel()
-        assert hasattr(panel, "opt_apply_btn")
-        assert hasattr(panel, "opt_top_n_btn")
-        assert panel.opt_apply_btn.isEnabled() is False
-        assert panel.opt_top_n_btn.isEnabled() is False
+        assert panel.optimizer.opt_apply_btn.isEnabled() is False
+        assert panel.optimizer.opt_top_n_btn.isEnabled() is False
         panel.close()
 
     def test_apply_best_button_emits_signal(self):
-        from PySide6.QtCore import Signal
         panel = AmpControlPanel()
-        panel.set_optimizer_result_available(True)
+        panel.optimizer.set_result_available(True)
         captured = []
-        panel.optimizer_apply_best.connect(lambda: captured.append(True))
-        panel.opt_apply_btn.click()
+        panel.optimizer.optimizer_apply_best.connect(lambda: captured.append(True))
+        panel.optimizer.opt_apply_btn.click()
         assert captured == [True]
         panel.close()
 
     def test_top_n_button_emits_signal(self):
         panel = AmpControlPanel()
-        panel.set_optimizer_result_available(True)
+        panel.optimizer.set_result_available(True)
         captured = []
-        panel.optimizer_show_top_n.connect(lambda: captured.append(True))
-        panel.opt_top_n_btn.click()
+        panel.optimizer.optimizer_show_top_n.connect(lambda: captured.append(True))
+        panel.optimizer.opt_top_n_btn.click()
         assert captured == [True]
         panel.close()
 
     def test_post_run_buttons_disabled_during_run(self):
         """Starting a new run disables Apply/Top-N (prevents stale-result clicks)."""
         panel = AmpControlPanel()
-        panel.set_optimizer_result_available(True)
-        assert panel.opt_apply_btn.isEnabled() is True
-        panel.set_optimizer_running(True)
-        assert panel.opt_apply_btn.isEnabled() is False
-        assert panel.opt_top_n_btn.isEnabled() is False
+        panel.optimizer.set_result_available(True)
+        assert panel.optimizer.opt_apply_btn.isEnabled() is True
+        panel.optimizer.set_running(True)
+        assert panel.optimizer.opt_apply_btn.isEnabled() is False
+        assert panel.optimizer.opt_top_n_btn.isEnabled() is False
         panel.close()
 
     def test_set_optimizer_result_available_toggles_both(self):
         panel = AmpControlPanel()
-        panel.set_optimizer_result_available(True)
-        assert panel.opt_apply_btn.isEnabled() is True
-        assert panel.opt_top_n_btn.isEnabled() is True
-        panel.set_optimizer_result_available(False)
-        assert panel.opt_apply_btn.isEnabled() is False
-        assert panel.opt_top_n_btn.isEnabled() is False
+        panel.optimizer.set_result_available(True)
+        assert panel.optimizer.opt_apply_btn.isEnabled() is True
+        assert panel.optimizer.opt_top_n_btn.isEnabled() is True
+        panel.optimizer.set_result_available(False)
+        assert panel.optimizer.opt_apply_btn.isEnabled() is False
+        assert panel.optimizer.opt_top_n_btn.isEnabled() is False
         panel.close()
 
     # ── Target tooltips + balanced_weight control ────────────────
 
     def test_target_combo_has_tooltip(self):
         panel = AmpControlPanel()
-        tip = panel.opt_target_combo.toolTip()
-        assert tip and "balanced" in tip.lower()
+        tip = panel.optimizer.opt_target_combo.toolTip()
+        assert t("amp.opt_balanced").lower() in tip.lower()
         panel.close()
 
     def test_target_combo_items_have_tooltips(self):
@@ -297,63 +259,63 @@ class TestOptimizerSection:
         panel = AmpControlPanel()
         # 3 items: min_thd / max_pout / balanced — each has its own tip
         for i in range(3):
-            tip = panel.opt_target_combo.itemData(i, Qt.ItemDataRole.ToolTipRole)
+            tip = panel.optimizer.opt_target_combo.itemData(i, Qt.ItemDataRole.ToolTipRole)
             assert tip, f"item {i} missing tooltip"
         panel.close()
 
     def test_balanced_weight_hidden_by_default(self):
         """min_thd is the default target → weight controls hidden."""
         panel = AmpControlPanel()
-        assert panel.opt_balanced_weight_label.isHidden()
-        assert panel.opt_balanced_weight_spin.isHidden()
+        assert panel.optimizer.opt_balanced_weight_label.isHidden()
+        assert panel.optimizer.opt_balanced_weight_spin.isHidden()
         panel.close()
 
     def test_balanced_weight_visible_when_balanced_selected(self):
         panel = AmpControlPanel()
         # Find 'balanced' index
-        for i in range(panel.opt_target_combo.count()):
-            if panel.opt_target_combo.itemData(i) == "balanced":
-                panel.opt_target_combo.setCurrentIndex(i)
+        for i in range(panel.optimizer.opt_target_combo.count()):
+            if panel.optimizer.opt_target_combo.itemData(i) == OPT_TARGET_BALANCED:
+                panel.optimizer.opt_target_combo.setCurrentIndex(i)
                 break
         panel.show()  # required so isHidden reflects layout state
-        assert not panel.opt_balanced_weight_spin.isHidden()
+        assert not panel.optimizer.opt_balanced_weight_spin.isHidden()
         panel.close()
 
     def test_balanced_weight_hidden_again_when_other_target(self):
         panel = AmpControlPanel()
         panel.show()
         # Switch to balanced first
-        for i in range(panel.opt_target_combo.count()):
-            if panel.opt_target_combo.itemData(i) == "balanced":
-                panel.opt_target_combo.setCurrentIndex(i)
+        for i in range(panel.optimizer.opt_target_combo.count()):
+            if panel.optimizer.opt_target_combo.itemData(i) == OPT_TARGET_BALANCED:
+                panel.optimizer.opt_target_combo.setCurrentIndex(i)
                 break
-        assert not panel.opt_balanced_weight_spin.isHidden()
+        assert not panel.optimizer.opt_balanced_weight_spin.isHidden()
         # Switch back to min_thd
-        for i in range(panel.opt_target_combo.count()):
-            if panel.opt_target_combo.itemData(i) == "min_thd":
-                panel.opt_target_combo.setCurrentIndex(i)
+        for i in range(panel.optimizer.opt_target_combo.count()):
+            if panel.optimizer.opt_target_combo.itemData(i) == OPT_TARGET_MIN_THD:
+                panel.optimizer.opt_target_combo.setCurrentIndex(i)
                 break
-        assert panel.opt_balanced_weight_spin.isHidden()
+        assert panel.optimizer.opt_balanced_weight_spin.isHidden()
         panel.close()
 
     def test_balanced_weight_default_is_half(self):
         panel = AmpControlPanel()
-        assert panel.opt_balanced_weight_spin.value() == 0.5
+        assert panel.optimizer.opt_balanced_weight_spin.value() == 0.5
         panel.close()
 
     def test_balanced_weight_propagates_to_constraints(self):
         panel = AmpControlPanel()
-        panel.opt_balanced_weight_spin.setValue(0.8)
+        panel.optimizer.opt_balanced_weight_spin.setValue(0.8)
         c = panel.optimizer_constraints()
         assert c.balanced_weight == 0.8
         panel.close()
 
     def test_balanced_weight_range(self):
         panel = AmpControlPanel()
-        assert panel.opt_balanced_weight_spin.minimum() == 0.0
+        assert panel.optimizer.opt_balanced_weight_spin.minimum() == 0.0
         # Range goes up to 20 — typical Pout-priority needs w≥5 to flip
         # the "best" away from the lowest-THD point.
-        assert panel.opt_balanced_weight_spin.maximum() == 20.0
+        assert panel.optimizer.opt_balanced_weight_spin.maximum() == 20.0
         panel.close()
 
     def test_balanced_weight_high_value_actually_changes_best(self):
@@ -363,7 +325,7 @@ class TestOptimizerSection:
         from lm19.optimizer import OptimizerConstraints, optimize_measurements
         _, pts = quick_triode("12AU7")
         common = dict(
-            target="balanced",
+            target=OPT_TARGET_BALANCED,
             ug1_range=(-15.0, -3.0), ra_range=(5.0, 30.0),
             ug1_steps=8, ra_steps=8, pa_max_w=2.75, pout_min_w=0.05,
         )
@@ -375,33 +337,32 @@ class TestOptimizerSection:
             pts, ub=250.0,
             constraints=OptimizerConstraints(balanced_weight=15.0, **common),
         )
-        assert r_low.best and r_high.best, "guard de-vacuated 2026-07-12: value must be present"
-        assert r_high.best.pout_mw >= r_low.best.pout_mw, (
-            f"high w={15} Pout={r_high.best.pout_mw} not >= "
+        assert r_low.best and r_high.best
+        assert r_high.best.pout_mw > r_low.best.pout_mw, (
+            f"high w={15} Pout={r_high.best.pout_mw} not > "
             f"low w=0.5 Pout={r_low.best.pout_mw}"
         )
 
     def test_append_optimizer_status_preserves_existing(self):
-        """append_optimizer_status keeps the prior text (e.g. HD method line)."""
+        """append_status keeps the prior text (e.g. HD method line)."""
         panel = AmpControlPanel()
-        panel.set_optimizer_status("Grid: 100 pts\nHD method: dft")
-        panel.append_optimizer_status("Applied: Ub=250V")
-        assert "HD method: dft" in panel.opt_status_label.text()
-        assert "Applied: Ub=250V" in panel.opt_status_label.text()
+        panel.optimizer.set_status("Grid: 100 pts\nHD method: dft")
+        panel.optimizer.append_status("Applied: Ub=250V")
+        assert "HD method: dft" in panel.optimizer.opt_status_label.text()
+        assert "Applied: Ub=250V" in panel.optimizer.opt_status_label.text()
         panel.close()
 
     def test_append_optimizer_status_handles_empty(self):
         panel = AmpControlPanel()
-        panel.set_optimizer_status("")
-        panel.append_optimizer_status("Applied: foo")
-        assert panel.opt_status_label.text() == "Applied: foo"
+        panel.optimizer.set_status("")
+        panel.optimizer.append_status("Applied: foo")
+        assert panel.optimizer.opt_status_label.text() == "Applied: foo"
         panel.close()
 
     def test_pp_ra_dc_spin_exists_with_default(self):
         """PP half-primary winding DC resistance — new field for full
         transformer modelling parity with SE Transformer mode."""
         panel = AmpControlPanel()
-        assert hasattr(panel, "pp_ra_dc_spin")
         assert panel.pp_ra_dc_spin.value() == 0.1
         assert panel.pp_ra_dc_spin.minimum() == 0.0
         assert panel.pp_ra_dc_spin.maximum() == 5.0
@@ -425,119 +386,55 @@ class TestOptimizerSection:
         """Result field must allow text selection by mouse for copy/paste."""
         from PySide6.QtCore import Qt
         panel = AmpControlPanel()
-        flags = panel.opt_status_label.textInteractionFlags()
+        flags = panel.optimizer.opt_status_label.textInteractionFlags()
         assert flags & Qt.TextInteractionFlag.TextSelectableByMouse
         panel.close()
 
     def test_optimize_requested_signal(self):
         panel = AmpControlPanel()
         received = []
-        panel.optimize_requested.connect(lambda: received.append(True))
+        panel.optimizer.optimize_requested.connect(lambda: received.append(True))
         # Emit clicked directly (button hidden in collapsed section in offscreen)
-        panel.opt_run_btn.clicked.emit()
+        panel.optimizer.opt_run_btn.clicked.emit()
         assert len(received) == 1
         panel.close()
 
     def test_set_optimizer_status(self):
         panel = AmpControlPanel()
-        panel.set_optimizer_status("test status")
-        assert panel.opt_status_label.text() == "test status"
+        panel.optimizer.set_status("test status")
+        assert panel.optimizer.opt_status_label.text() == "test status"
         panel.close()
 
     def test_optimizer_has_cancel_and_progress(self):
         panel = AmpControlPanel()
-        assert hasattr(panel, "opt_cancel_btn")
-        assert hasattr(panel, "opt_progress")
         # Initially hidden (offscreen: use isHidden, not isVisible)
-        assert panel.opt_cancel_btn.isHidden()
-        assert panel.opt_progress.isHidden()
+        assert panel.optimizer.opt_cancel_btn.isHidden()
+        assert panel.optimizer.opt_progress.isHidden()
         panel.close()
 
     def test_optimizer_running_state(self):
         panel = AmpControlPanel()
-        panel.set_optimizer_running(True)
-        assert not panel.opt_cancel_btn.isHidden()
-        assert not panel.opt_progress.isHidden()
-        assert panel.opt_run_btn.isHidden()
+        panel.optimizer.set_running(True)
+        assert not panel.optimizer.opt_cancel_btn.isHidden()
+        assert not panel.optimizer.opt_progress.isHidden()
+        assert panel.optimizer.opt_run_btn.isHidden()
 
-        panel.set_optimizer_running(False)
-        assert panel.opt_cancel_btn.isHidden()
-        assert panel.opt_progress.isHidden()
-        assert not panel.opt_run_btn.isHidden()
+        panel.optimizer.set_running(False)
+        assert panel.optimizer.opt_cancel_btn.isHidden()
+        assert panel.optimizer.opt_progress.isHidden()
+        assert not panel.optimizer.opt_run_btn.isHidden()
         panel.close()
 
     def test_optimizer_progress_update(self):
         panel = AmpControlPanel()
-        panel.set_optimizer_running(True)
-        panel.set_optimizer_progress(42, "Grid sweep...")
-        assert panel.opt_progress.value() == 42
+        panel.optimizer.set_running(True)
+        panel.optimizer.set_progress(42, "Grid sweep...")
+        assert panel.optimizer.opt_progress.value() == 42
         panel.close()
 
 
 # ═══════════════════════════════════════════════════════════════════
-# 3. Bidirectional spin sync (_sync_spin_pair)
-# ═══════════════════════════════════════════════════════════════════
-
-class TestBidirectionalSync:
-    """Test MainWindow._sync_spin_pair static method."""
-
-    def test_a_to_b(self):
-        a = QDoubleSpinBox()
-        b = QDoubleSpinBox()
-        a.setRange(0, 1000)
-        b.setRange(0, 1000)
-        MainWindow._sync_spin_pair(a, b)
-        a.setValue(42.0)
-        assert b.value() == 42.0
-
-    def test_b_to_a(self):
-        a = QDoubleSpinBox()
-        b = QDoubleSpinBox()
-        a.setRange(0, 1000)
-        b.setRange(0, 1000)
-        MainWindow._sync_spin_pair(a, b)
-        b.setValue(77.0)
-        assert a.value() == 77.0
-
-    def test_no_infinite_loop(self):
-        """Changing A sets B, which should NOT re-trigger A's signal."""
-        a = QDoubleSpinBox()
-        b = QDoubleSpinBox()
-        a.setRange(0, 1000)
-        b.setRange(0, 1000)
-        call_count = [0]
-
-        original_set = a.setValue
-
-        def counting_set(val):
-            call_count[0] += 1
-            original_set(val)
-
-        MainWindow._sync_spin_pair(a, b)
-        a.setValue(50.0)
-        # b should be 50, and no infinite loop
-        assert b.value() == 50.0
-        assert a.value() == 50.0
-
-    def test_both_directions_sequential(self):
-        a = QDoubleSpinBox()
-        b = QDoubleSpinBox()
-        a.setRange(0, 1000)
-        b.setRange(0, 1000)
-        MainWindow._sync_spin_pair(a, b)
-
-        a.setValue(100.0)
-        assert b.value() == 100.0
-
-        b.setValue(200.0)
-        assert a.value() == 200.0
-
-        a.setValue(300.0)
-        assert b.value() == 300.0
-
-
-# ═══════════════════════════════════════════════════════════════════
-# 4. settings_changed signal
+# 3. settings_changed signal
 # ═══════════════════════════════════════════════════════════════════
 
 class TestSettingsSignal:
@@ -583,7 +480,7 @@ class TestSettingsSignal:
 
 
 # ═══════════════════════════════════════════════════════════════════
-# 5. params_snapshot per circuit type
+# 4. params_snapshot per circuit type
 # ═══════════════════════════════════════════════════════════════════
 
 class TestParamsSnapshotCircuits:
@@ -596,7 +493,7 @@ class TestParamsSnapshotCircuits:
 
     def test_se_xfmr_circuit_includes_ra_dc(self):
         panel = AmpControlPanel()
-        idx = panel.circuit_combo.findData("se_xfmr")
+        idx = panel.circuit_combo.findData(CIRCUIT_SE_XFMR)
         panel.circuit_combo.setCurrentIndex(idx)
         panel.xfmr_ra_dc_spin.setValue(0.1)
         p = panel.params_snapshot()
@@ -606,7 +503,7 @@ class TestParamsSnapshotCircuits:
 
     def test_cf_circuit_includes_rk_rl(self):
         panel = AmpControlPanel()
-        idx = panel.circuit_combo.findData("cf")
+        idx = panel.circuit_combo.findData(CIRCUIT_CF)
         panel.circuit_combo.setCurrentIndex(idx)
         panel.cf_rk_spin.setValue(15.0)
         panel.cf_rl_spin.setValue(20.0)
@@ -618,7 +515,7 @@ class TestParamsSnapshotCircuits:
 
     def test_pp_circuit_includes_raa(self):
         panel = AmpControlPanel()
-        idx = panel.circuit_combo.findData("pp")
+        idx = panel.circuit_combo.findData(CIRCUIT_PP)
         panel.circuit_combo.setCurrentIndex(idx)
         panel.pp_raa_spin.setValue(10.0)
         p = panel.params_snapshot()
@@ -635,7 +532,7 @@ class TestParamsSnapshotCircuits:
 
     def test_pp_unmatched_reads_tube_b(self):
         panel = AmpControlPanel()
-        panel.pp_matched_btn.setChecked(False)
+        panel.pp_matched_check.setChecked(False)
         panel.pp_tube_b_combo.addItem("Other tube", 42)
         panel.pp_tube_b_combo.setCurrentIndex(0)
         p = panel.params_snapshot()
@@ -648,6 +545,15 @@ class TestParamsSnapshotCircuits:
         panel.swing_spin.setValue(0.0)
         p = panel.params_snapshot()
         assert p.half_swing is None
+        panel.close()
+
+    @pytest.mark.parametrize("swing", [0.05, MIN_SWING_V])
+    def test_a_swing_set_is_asked_however_small(self, swing):
+        """Only 0 means none: a small swing goes to the engine as set, and
+        the engine refuses it by name when it is too small to read."""
+        panel = AmpControlPanel()
+        panel.swing_spin.setValue(swing)
+        assert panel.params_snapshot().half_swing == pytest.approx(swing)
         panel.close()
 
     def test_nfb_disabled_returns_none(self):
@@ -667,7 +573,7 @@ class TestParamsSnapshotCircuits:
 
 
 # ═══════════════════════════════════════════════════════════════════
-# 6. show_results
+# 5. show_results
 # ═══════════════════════════════════════════════════════════════════
 
 class TestShowResults:
@@ -685,7 +591,7 @@ class TestShowResults:
 
 
 # ═══════════════════════════════════════════════════════════════════
-# 7. set_series_items
+# 6. set_series_items
 # ═══════════════════════════════════════════════════════════════════
 
 class TestSetSeriesItems:
@@ -716,34 +622,122 @@ class TestSetSeriesItems:
 
 
 # ═══════════════════════════════════════════════════════════════════
-# 8. set_pp_tube_b_items
+# 7. the second tubes of a pair
 # ═══════════════════════════════════════════════════════════════════
 
-class TestSetPPTubeBItems:
-    def test_populates_tube_b_combo(self):
+class TestTheSecondTubesOfAPair:
+    """Which tube stands in the pair, only the user says: the list never
+    chooses, nor holds the analysed one."""
+
+    SERIES = {1: "First", 2: "Second", 3: "Third"}
+
+    @staticmethod
+    def _listed(panel: AmpControlPanel) -> dict:
+        combo = panel.pp_tube_b_combo
+        return {combo.itemData(i): combo.itemText(i) for i in range(combo.count())}
+
+    def _chosen(self, panel: AmpControlPanel):
+        return panel.pp_tube_b_combo.currentData()
+
+    def test_the_list_holds_the_others_and_none_is_chosen(self):
         panel = AmpControlPanel()
-        panel.set_pp_tube_b_items({1: "Tube A", 2: "Tube B"})
-        assert panel.pp_tube_b_combo.count() == 2
+        panel.set_series_items(self.SERIES, current_sid=2)
+        assert self._listed(panel) == {1: "First", 3: "Third"}
+        assert self._chosen(panel) is None
+        # ... and its place says what to do
+        assert panel.pp_tube_b_combo.placeholderText() == t("amp.pp_tube_b_not_chosen")
         panel.close()
 
-    def test_empty_dict(self):
+    def test_the_choice_stays_when_the_lists_are_filled_again(self):
         panel = AmpControlPanel()
-        panel.set_pp_tube_b_items({})
-        assert panel.pp_tube_b_combo.count() == 0
+        panel.set_series_items(self.SERIES, current_sid=1)
+        panel.pp_tube_b_combo.setCurrentIndex(1)
+        assert self._chosen(panel) == 3
+        panel.set_series_items(self.SERIES, current_sid=1)
+        assert self._chosen(panel) == 3
+        panel.close()
+
+    def test_another_source_leaves_the_choice_and_is_out_of_the_list(self):
+        panel = AmpControlPanel()
+        panel.set_series_items(self.SERIES, current_sid=1)
+        panel.pp_tube_b_combo.setCurrentIndex(1)
+        panel.source_combo.setCurrentIndex(panel.source_combo.findData(2))
+        assert self._listed(panel) == {1: "First", 3: "Third"}
+        assert self._chosen(panel) == 3
+        panel.close()
+
+    def test_the_second_tube_made_the_source_leaves_none_chosen(self):
+        panel = AmpControlPanel()
+        panel.pp_matched_check.setChecked(False)
+        panel.set_series_items(self.SERIES, current_sid=1)
+        panel.pp_tube_b_combo.setCurrentIndex(1)
+        panel.source_combo.setCurrentIndex(panel.source_combo.findData(3))
+        assert self._chosen(panel) is None
+        assert panel.params_snapshot().pp_tube_b_sid is None
+        assert self._listed(panel) == {1: "First", 2: "Second"}
+        panel.close()
+
+    def test_the_number_given_to_another_measurement_is_no_choice(self):
+        """Shown from Compare, the measurements are numbered from one again:
+        the tube chosen is found by what was measured, not by its number."""
+        panel = AmpControlPanel()
+        panel.set_series_items(self.SERIES, current_sid=1,
+                               contents={1: "a", 2: "b", 3: "c"})
+        panel.pp_tube_b_combo.setCurrentIndex(1)
+        assert self._chosen(panel) == 3
+        # the same measurement under another number
+        panel.set_series_items({1: "First", 2: "Third"}, current_sid=1,
+                               contents={1: "a", 2: "c"})
+        assert self._chosen(panel) == 2
+        # another measurement under the same number
+        panel.set_series_items({1: "First", 2: "Other"}, current_sid=1,
+                               contents={1: "a", 2: "x"})
+        assert self._chosen(panel) is None
+        panel.close()
+
+    def test_a_model_of_the_tube_is_that_tube(self):
+        """... on either side of the pair; a model of another is another."""
+        panel = AmpControlPanel()
+        panel.set_series_items(self.SERIES, current_sid=1, fitted_to={2: 1})
+        assert self._listed(panel) == {3: "Third"}
+        panel.source_combo.setCurrentIndex(panel.source_combo.findData(2))
+        assert self._listed(panel) == {3: "Third"}
+        panel.source_combo.setCurrentIndex(panel.source_combo.findData(3))
+        assert self._listed(panel) == {1: "First", 2: "Second"}
+        panel.close()
+
+    def test_two_copies_of_one_measurement_are_told_by_their_numbers(self):
+        panel = AmpControlPanel()
+        copies = {1: "a", 2: "b", 3: "b"}
+        panel.set_series_items(self.SERIES, current_sid=1, contents=copies)
+        panel.pp_tube_b_combo.setCurrentIndex(1)
+        panel.set_series_items(self.SERIES, current_sid=1, contents=copies)
+        assert self._chosen(panel) == 3
+        panel.close()
+
+    def test_the_choice_of_another_source_is_told_once(self):
+        """... and filling the lists is no choice of the user's."""
+        panel = AmpControlPanel()
+        told = []
+        panel.source_chosen.connect(told.append)
+        panel.set_series_items(self.SERIES, current_sid=1)
+        assert told == []
+        panel.source_combo.setCurrentIndex(panel.source_combo.findData(3))
+        assert told == [3]
         panel.close()
 
 
 # ═══════════════════════════════════════════════════════════════════
-# 9. set_available_models
+# 8. set_available_models
 # ═══════════════════════════════════════════════════════════════════
 
 class TestSetAvailableModels:
     def test_adds_models_to_data_source(self):
         panel = AmpControlPanel()
-        panel.set_available_models({"koren": "Koren fit"})
+        panel.set_available_models({MODEL_TYPE_KOREN: "Koren fit"})
         keys = panel.data_source_combo.checked_keys()
         assert "measurements" in keys
-        assert "koren" in keys
+        assert MODEL_TYPE_KOREN in keys
         panel.close()
 
     def test_no_models_only_measurements(self):
@@ -756,25 +750,25 @@ class TestSetAvailableModels:
     def test_preserves_unchecked_state(self):
         """Previously unchecked sources stay unchecked after model update."""
         panel = AmpControlPanel()
-        panel.set_available_models({"koren": "Koren"})
+        panel.set_available_models({MODEL_TYPE_KOREN: "Koren"})
         # Uncheck koren
         model = panel.data_source_combo._model
         for row in range(model.rowCount()):
             item = model.item(row)
             from PySide6.QtCore import Qt
-            if item.data(Qt.ItemDataRole.UserRole) == "koren":
+            if item.data(Qt.ItemDataRole.UserRole) == MODEL_TYPE_KOREN:
                 item.setCheckState(Qt.CheckState.Unchecked)
         # Re-populate with additional model
-        panel.set_available_models({"koren": "Koren", "dempwolf": "Dempwolf"})
+        panel.set_available_models({MODEL_TYPE_KOREN: "Koren", MODEL_TYPE_DEMPWOLF: "Dempwolf"})
         keys = panel.data_source_combo.checked_keys()
         assert "measurements" in keys
-        assert "dempwolf" in keys  # New model → checked
-        assert "koren" not in keys  # Was unchecked → stays unchecked
+        assert MODEL_TYPE_DEMPWOLF in keys  # New model → checked
+        assert MODEL_TYPE_KOREN not in keys  # Was unchecked → stays unchecked
         panel.close()
 
 
 # ═══════════════════════════════════════════════════════════════════
-# 10. Circuit widget visibility
+# 9. Circuit widget visibility
 # ═══════════════════════════════════════════════════════════════════
 
 class TestCircuitWidgetVisibility:
@@ -787,7 +781,7 @@ class TestCircuitWidgetVisibility:
 
     def test_se_hides_all_circuit_widgets(self):
         panel = AmpControlPanel()
-        panel.circuit_combo.setCurrentIndex(panel.circuit_combo.findData("se"))
+        panel.circuit_combo.setCurrentIndex(panel.circuit_combo.findData(CIRCUIT_SE))
         assert panel._xfmr_widget.isHidden()
         assert panel._cf_widget.isHidden()
         assert panel._pp_widget.isHidden()
@@ -795,7 +789,7 @@ class TestCircuitWidgetVisibility:
 
     def test_se_xfmr_shows_xfmr_widget(self):
         panel = AmpControlPanel()
-        panel.circuit_combo.setCurrentIndex(panel.circuit_combo.findData("se_xfmr"))
+        panel.circuit_combo.setCurrentIndex(panel.circuit_combo.findData(CIRCUIT_SE_XFMR))
         assert not panel._xfmr_widget.isHidden()
         assert panel._cf_widget.isHidden()
         assert panel._pp_widget.isHidden()
@@ -803,7 +797,7 @@ class TestCircuitWidgetVisibility:
 
     def test_cf_shows_cf_widget(self):
         panel = AmpControlPanel()
-        panel.circuit_combo.setCurrentIndex(panel.circuit_combo.findData("cf"))
+        panel.circuit_combo.setCurrentIndex(panel.circuit_combo.findData(CIRCUIT_CF))
         assert panel._xfmr_widget.isHidden()
         assert not panel._cf_widget.isHidden()
         assert panel._pp_widget.isHidden()
@@ -811,7 +805,7 @@ class TestCircuitWidgetVisibility:
 
     def test_pp_shows_pp_widget(self):
         panel = AmpControlPanel()
-        panel.circuit_combo.setCurrentIndex(panel.circuit_combo.findData("pp"))
+        panel.circuit_combo.setCurrentIndex(panel.circuit_combo.findData(CIRCUIT_PP))
         assert panel._xfmr_widget.isHidden()
         assert panel._cf_widget.isHidden()
         assert not panel._pp_widget.isHidden()
@@ -819,13 +813,13 @@ class TestCircuitWidgetVisibility:
 
     def test_pp_matched_hides_tube_b(self):
         panel = AmpControlPanel()
-        panel.pp_matched_btn.setChecked(True)
+        panel.pp_matched_check.setChecked(True)
         assert panel.pp_tube_b_combo.isHidden()
         panel.close()
 
     def test_pp_unmatched_shows_tube_b(self):
         panel = AmpControlPanel()
-        panel.pp_matched_btn.setChecked(False)
+        panel.pp_matched_check.setChecked(False)
         assert not panel.pp_tube_b_combo.isHidden()
         panel.close()
 
@@ -843,30 +837,28 @@ class TestCircuitWidgetVisibility:
 
 
 class TestOptimizerRangesGateOnCheckedState:
-    """ML-076: the Ub/Ug2 range gate must follow the collapsible's CHECKED
+    """The Ub/Ug2 range gate must follow the collapsible's CHECKED
     state, not isVisible() — visibility is False for a hidden window or an
     offscreen run even when the user expanded the section and set ranges,
     silently dropping them."""
 
     @staticmethod
     def _panel():
-        from PySide6.QtWidgets import QApplication
-        QApplication.instance() or QApplication([])
         from app.amp_control_panel import AmpControlPanel
         return AmpControlPanel()
 
     def test_expanded_offscreen_panel_keeps_ranges(self):
         panel = self._panel()          # never .show()n — isVisible() False
-        panel.opt_group.setChecked(True)
-        panel.opt_ub_min_spin.setValue(200.0)
-        panel.opt_ub_max_spin.setValue(350.0)
+        panel.optimizer.setChecked(True)
+        panel.optimizer.opt_ub_min_spin.setValue(200.0)
+        panel.optimizer.opt_ub_max_spin.setValue(350.0)
         c = panel.optimizer_constraints()
         assert c.ub_range == (200.0, 350.0),             "expanded section lost its Ub range on a hidden panel"
         assert c.ug2_range is not None
 
     def test_collapsed_section_drops_ranges(self):
         panel = self._panel()
-        panel.opt_group.setChecked(False)
+        panel.optimizer.setChecked(False)
         c = panel.optimizer_constraints()
         assert c.ub_range is None
         assert c.ug2_range is None

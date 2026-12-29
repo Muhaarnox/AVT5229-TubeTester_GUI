@@ -3,6 +3,7 @@
 from unittest.mock import MagicMock, patch
 
 import pytest
+from serial import SerialException
 
 from app.connection_manager import ConnectionManager
 from lm19.app_config import AppConfig
@@ -31,26 +32,17 @@ class TestConnectionManagerInit:
         assert conn_mgr.client is None
         assert conn_mgr.is_connected is False
 
-    def test_set_poller_active_when_no_poller(self, conn_mgr):
-        # Should not raise when no poller exists
-        conn_mgr.set_poller_active(True)
+    def test_set_poller_active_when_no_poller(self, conn_mgr, app_config):
+        """Without a poller the request is only remembered, and nothing
+        says the reading paused."""
+        app_config.live_poll_during_test = False
+        paused = []
+        conn_mgr.live_paused.connect(lambda: paused.append(True))
         conn_mgr.set_poller_active(False)
-
-    def test_stop_poller_drops_ref_when_cleanup_succeeds(self, conn_mgr):
-        poller = MagicMock()
-        poller.cleanup.return_value = True
-        conn_mgr._param_poller = poller
-        conn_mgr._stop_poller()
-        poller.cleanup.assert_called_once()
-        assert conn_mgr._param_poller is None
-
-    def test_stop_poller_keeps_ref_when_cleanup_fails(self, conn_mgr):
-        """A poller that won't stop must not be orphaned (live QThread GC abort)."""
-        poller = MagicMock()
-        poller.cleanup.return_value = False
-        conn_mgr._param_poller = poller
-        conn_mgr._stop_poller()
-        assert conn_mgr._param_poller is poller
+        assert conn_mgr.polling_is_paused is True
+        conn_mgr.set_poller_active(True)
+        assert conn_mgr.polling_is_paused is False
+        assert paused == []
 
 
 class TestConnectDisconnect:
@@ -145,6 +137,25 @@ class TestConnectDisconnect:
         assert MockPoller.call_args.kwargs["interval_ms"] == 250
 
 
+class TestAPortThatDoesNotOpen:
+
+    @patch("app.connection_manager.ParamPoller")
+    @patch("app.connection_manager.LM19Serial")
+    def test_nothing_is_said_to_be_connected(self, MockSerial, MockPoller, conn_mgr):
+        """The error of the port goes to the caller; no poller is started
+        and nobody is told of a connection."""
+        MockSerial.return_value.open.side_effect = SerialException(
+            "could not open port 'COM255'")
+        MockSerial.return_value.is_open.return_value = False
+        said = []
+        conn_mgr.connected.connect(said.append)
+        with pytest.raises(SerialException):
+            conn_mgr.connect_port("COM255")
+        assert said == []
+        MockPoller.assert_not_called()
+        assert conn_mgr.is_connected is False
+
+
 class TestShutdown:
     @patch("app.connection_manager.ParamPoller")
     @patch("app.connection_manager.LM19Serial")
@@ -166,8 +177,11 @@ class TestShutdown:
         assert conn_mgr.client is None
 
     def test_shutdown_when_not_connected(self, conn_mgr):
-        # Should not raise
+        """Nothing to stop and nothing to close: no worker is kept as one
+        that did not stop."""
         conn_mgr.shutdown()
+        assert conn_mgr.client is None and conn_mgr.is_connected is False
+        assert conn_mgr._zombies == []
 
 
 class TestCheckCom:
@@ -182,13 +196,23 @@ class TestCheckCom:
 
         conn_mgr.connect_port("COM3")
 
-        results = []
-        conn_mgr.check_ok.connect(lambda v: results.append(v))
+        results, failures = [], []
+        conn_mgr.check_ok.connect(results.append)
+        conn_mgr.check_fail.connect(failures.append)
         conn_mgr.check_com()
 
+        worker = MockCheckWorker.return_value
         MockCheckWorker.assert_called_once_with(mock_client)
-        MockCheckWorker.return_value.start.assert_called_once()
+        worker.start.assert_called_once()
+        # what the worker ends with reaches the window, each by its signal
+        worker.answered.connect.call_args[0][0](237)
+        worker.failed.connect.call_args[0][0]("no answer")
+        assert results == [237]
+        assert failures == ["no answer"]
 
-    def test_check_com_when_not_connected(self, conn_mgr):
-        # Should not raise
+    @patch("app.connection_manager.CheckComWorker")
+    def test_check_com_when_not_connected(self, MockCheckWorker, conn_mgr):
+        """No port, no check: no worker is made to ask a port that is not
+        there."""
         conn_mgr.check_com()
+        MockCheckWorker.assert_not_called()

@@ -21,20 +21,26 @@ from pathlib import Path
 from typing import Dict, List
 
 from lm19.amplifier import (
-    PushPullLoadLine,
     ResistiveLoadLine,
     compute_distortion,
     compute_distortion_chebyshev,
     compute_distortion_dft,
     find_intersections,
-    find_intersections_model,
 )
 from lm19.dempwolf import fit_dempwolf
 from lm19.optimizer import (
     OptimizerConstraints,
     optimize_measurements,
 )
-from lm19.constants import MODEL_UA_MIN_V, MODEL_UA_MAX_DEFAULT_V
+from lm19.constants import TOPOLOGY_PENTODE
+from lm19.amplifier.constants import (
+    CIRCUIT_SE,
+    HD_METHOD_5POINT,
+    HD_METHOD_AUTO,
+    HD_METHOD_CHEBYSHEV,
+    HD_METHOD_DFT,
+    OPT_TARGET_MIN_THD,
+)
 
 
 DATA_PATH = Path(__file__).parent.parent / "tests" / "spice_test_data" / "converted" / "pentode_6P1P_real.json"
@@ -80,7 +86,7 @@ def main() -> None:
     #    benchmark on 86 datasets confirms ~80% wins) ──
     print("\nFitting Dempwolf model (for DFT method)...")
     t0 = time.perf_counter()
-    model_result = fit_dempwolf(pts, topology="pentode")
+    model_result = fit_dempwolf(pts, topology=TOPOLOGY_PENTODE)
     print(f"  fit time: {(time.perf_counter() - t0):.2f}s, RMS = {model_result.rms_error:.2f} mA")
     model = model_result.model
 
@@ -89,9 +95,9 @@ def main() -> None:
     print(f"{'method':<10}  {'time':>7}  {'best.thd':>9}  {'best.pout':>9}  {'method_used':<15}  {'warning'}")
     print("-" * 80)
     results_by_method = {}
-    for hd_method in ("5point", "chebyshev", "auto", "dft"):
+    for hd_method in (HD_METHOD_5POINT, HD_METHOD_CHEBYSHEV, HD_METHOD_AUTO, HD_METHOD_DFT):
         c = OptimizerConstraints(
-            target="min_thd", circuit="se",
+            target=OPT_TARGET_MIN_THD, circuit=CIRCUIT_SE,
             ug1_range=(-15.0, -7.0), ra_range=(2.0, 15.0),
             ug1_steps=8, ra_steps=8,
             pa_max_w=12.0,
@@ -126,7 +132,7 @@ def main() -> None:
     # (5 sample points land on near-straight curve → fake THD ≈ 0).
     print("\nRunning optimizer (always 5-point in current code)...")
     constraints = OptimizerConstraints(
-        target="min_thd", circuit="se",
+        target=OPT_TARGET_MIN_THD, circuit=CIRCUIT_SE,
         ug1_range=(-15.0, -7.0), ra_range=(2.0, 15.0),
         ug1_steps=10, ra_steps=10,
         pa_max_w=12.0,

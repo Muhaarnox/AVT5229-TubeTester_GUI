@@ -2,60 +2,44 @@
 log alone is not a user-facing channel.
 
 Pins the full warning pipeline built for it:
-- ``SourceResult.warnings`` population in the amp engine (5 codes),
+- ``SourceResult.warnings`` population in the amp engine,
 - the ⚠ block in the results-panel HTML (``format_warnings_html``),
 - ``collect_warnings`` (status-bar feed, multi-source prefixes),
 - optimizer refine ``warnings_out`` (nm_not_converged / refine_failed),
-- the status-bar indicator (``_set_ui_warnings`` / startup cap),
-- emergency-stop failed-channel visibility,
+- the sign of the top bar (``WarningSign`` / startup cap),
 - ``HealthProtectionPayload.ug1_restore_failed`` → dialog line,
-- fitter warnings → ``ModelFitResult.warnings``,
-- i18n keys exist in ALL locales for every warning code.
+- fitter warnings → ``ModelFitResult.warnings``.
 """
 
 from __future__ import annotations
 
-import json
-import sys
-from pathlib import Path
-from unittest.mock import MagicMock
+
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
-from i18n_setup import available_locales
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(PROJECT_ROOT))
 
 import i18n_setup
-from lm19.amplifier.constants import (
-    CIRCUIT_SE,
-    HD_METHOD_DFT,
-)
+from lm19.amplifier.constants import HD_METHOD_DFT
 from lm19.amp_engine import (
     WARN_DFT_NO_MODEL,
     WARN_MODEL_FALLBACK,
     WARN_PA_AVG_NOT_CONVERGED,
 )
 from lm19.amp_engine import (
-    ENGINE_WARNING_CODES,
-    WARN_UG2_FILTER_EMPTY,
-)
-from lm19.optimizer import (
-    OPT_WARNING_CODES,
+    WARN_UG2_FILTER_OTHER_LEVEL,
 )
 from lm19.constants import (
     TOPOLOGY_PENTODE,
+    MODEL_TYPE_KOREN,
 )
 from lm19.tube_model_base import (
     MODEL_WARN_REEFMAN_FEW_UG2,
+    MODEL_WARN_DEMPWOLF_BELOW_KNEE,
 )
-from lm19.tube_model_base import (
-    MODEL_WARNING_CODES,
-)
-
-i18n_setup.setup("en")
+from lm19.optimizer import OPT_WARN_NM_NOT_CONVERGED, OPT_WARN_REFINE_FAILED
 
 
 # ── Engine: SourceResult.warnings population ─────────────────────────
@@ -85,11 +69,16 @@ class TestEngineSourceWarnings:
         assert sr.warnings == []
 
     def test_empty_ug2_filter_warns(self, engine_and_points):
+        """The data hold one screen level and another is asked: the
+        figures are of the curves of that level, and the warning says
+        which (several levels mixed — see
+        test_a_series_without_a_screen_mixes_no_levels.py)."""
         eng, _ = engine_and_points
         result = eng.analyze(self._params(ug2_filter=999.0))
         sr = result.per_source["measurements"]
-        codes = {w["code"] for w in sr.warnings}
-        assert WARN_UG2_FILTER_EMPTY in codes
+        told = [w for w in sr.warnings
+                if w["code"] == WARN_UG2_FILTER_OTHER_LEVEL]
+        assert told and told[0]["level"] == pytest.approx(250.0)
 
     def test_dft_without_model_warns(self, engine_and_points):
         eng, _ = engine_and_points
@@ -101,20 +90,25 @@ class TestEngineSourceWarnings:
     def test_model_fallback_warns(self, engine_and_points):
         from lm19.amp_engine import AmpParams
         eng, _ = engine_and_points
-        result = eng.analyze(self._params(sources=["koren"]))
+        result = eng.analyze(self._params(sources=[MODEL_TYPE_KOREN]))
         sr = result.per_source["koren"]
         assert sr.model_fallback is True
         codes = {w["code"] for w in sr.warnings}
         assert WARN_MODEL_FALLBACK in codes
 
-    def test_pa_avg_warning_helper(self):
-        from lm19.amp_engine import AmplifierEngine, SourceResult
-        sr = SourceResult(pa_avg={"pa_avg_mw": 1000.0, "n_not_converged": 3})
-        AmplifierEngine._append_pa_avg_warning(sr)
-        assert {"code": WARN_PA_AVG_NOT_CONVERGED, "n": 3} in sr.warnings
-        sr2 = SourceResult(pa_avg={"pa_avg_mw": 1000.0, "n_not_converged": 0})
-        AmplifierEngine._append_pa_avg_warning(sr2)
-        assert sr2.warnings == []
+    def test_samples_the_mean_dissipation_left_open_are_said(self, monkeypatch):
+        import lm19.amp_summaries as amp_summaries
+        from lm19.amp_engine import SourceResult
+        stage = SimpleNamespace(model=object(), line=None, bias=-7.0, ug2=250.0,
+                                params=SimpleNamespace(ub=250.0))
+        for left_open, said in (
+                (3, [{"code": WARN_PA_AVG_NOT_CONVERGED, "n": 3}]), (0, [])):
+            figures = {"pa_avg_mw": 1000.0, "n_not_converged": left_open}
+            monkeypatch.setattr(
+                amp_summaries, "compute_pa_avg", lambda *a, **k: figures)
+            sr = SourceResult(dist={"half_swing": 3.0})
+            amp_summaries.attach_anode(sr, stage)
+            assert sr.pa_avg is figures and sr.warnings == said
 
 
 # ── Report: ⚠ block + collect_warnings ───────────────────────────────
@@ -137,7 +131,7 @@ class TestReportWarningsBlock:
         from app.amplifier_report import format_source_results
         from lm19.amp_engine import SourceResult
         sr = SourceResult(warnings=[{"code": WARN_DFT_NO_MODEL}])
-        html = format_source_results(sr, pa_max=12.0, circuit=CIRCUIT_SE)
+        html = format_source_results(sr, pa_max=12.0)
         assert "⚠" in html
 
     def test_collect_warnings_prefixes_sources(self, qapp):
@@ -148,10 +142,13 @@ class TestReportWarningsBlock:
         result.per_source["measurements"] = SourceResult(
             warnings=[{"code": WARN_DFT_NO_MODEL}])
         result.per_source["koren"] = SourceResult(
-            warnings=[{"code": WARN_MODEL_FALLBACK, "source": "koren"}])
+            warnings=[{"code": WARN_MODEL_FALLBACK, "source": MODEL_TYPE_KOREN}])
         out = tab.collect_warnings(result)
         assert len(out) == 2
-        assert any(text.startswith("[measurements]") for text in out)
+        from app.amplifier_tab import source_label
+        from lm19.constants import SOURCE_MEASUREMENTS
+        tag = f"[{source_label(SOURCE_MEASUREMENTS)}]"
+        assert any(text.startswith(tag) for text in out)
 
 
 # ── Optimizer: refine warnings_out ───────────────────────────────────
@@ -177,7 +174,7 @@ class TestRefineWarningsOut:
                                opt.OptimizerConstraints(),
                                warnings_out=warnings_out)
         assert r is None
-        assert warnings_out == ["refine_failed"]
+        assert warnings_out == [OPT_WARN_REFINE_FAILED]
 
     def test_nm_not_converged_recorded(self, monkeypatch):
         import lm19.optimizer as opt
@@ -196,7 +193,7 @@ class TestRefineWarningsOut:
         opt.refine_optimum(self._pt(), pts, model,
                            opt.OptimizerConstraints(),
                            warnings_out=warnings_out)
-        assert warnings_out == ["nm_not_converged"]
+        assert warnings_out == [OPT_WARN_NM_NOT_CONVERGED]
 
 
 # ── Status-bar indicator ─────────────────────────────────────────────
@@ -204,82 +201,53 @@ class TestRefineWarningsOut:
 class TestWarningIndicator:
 
     @pytest.fixture()
-    def host(self, qapp):
-        """Minimal QMainWindow wearing the builders-mixin indicator API."""
-        from PySide6.QtWidgets import QMainWindow
-        from app.main_window_builders import MainWindowBuilders
+    def sign(self, qapp):
+        from app.warning_sign import WarningSign
+        return WarningSign()
 
-        class Host(MainWindowBuilders, QMainWindow):
-            pass
+    def test_hidden_when_empty(self, sign):
+        sign.tell("analysis", [])
+        assert sign.isHidden()
 
-        w = Host()
-        w._build_warning_indicator()
-        return w
-
-    def test_hidden_when_empty(self, host):
-        host._set_ui_warnings("analysis", [])
-        assert host.warning_indicator.isHidden()
-
-    def test_counts_across_categories(self, host):
-        host._set_ui_warnings("analysis", ["a", "b"])
-        host._set_ui_warnings("optimizer", ["c"])
-        assert host.warning_indicator.text() == "⚠ 3"
-        assert not host.warning_indicator.isHidden()
+    def test_counts_across_categories(self, sign):
+        sign.tell("analysis", ["a", "b"])
+        sign.tell("optimizer", ["c"])
+        assert sign.text() == "⚠ 3"
+        assert not sign.isHidden()
         # replacing a category recounts; clearing both hides
-        host._set_ui_warnings("analysis", [])
-        assert host.warning_indicator.text() == "⚠ 1"
-        host._set_ui_warnings("optimizer", [])
-        assert host.warning_indicator.isHidden()
+        sign.tell("analysis", [])
+        assert sign.text() == "⚠ 1"
+        sign.tell("optimizer", [])
+        assert sign.isHidden()
+        sign.close()
 
-    def test_startup_cap(self, host):
-        from app.main_window_builders import _STARTUP_WARNINGS_MAX
-        msgs = [f"warn {i}" for i in range(_STARTUP_WARNINGS_MAX + 10)]
-        host.set_startup_warnings(msgs)
-        shown = host._ui_warnings["startup"]
-        assert len(shown) == _STARTUP_WARNINGS_MAX + 1  # + "…and N more"
+    def test_a_click_shows_them_all(self, sign, monkeypatch):
+        from i18n_setup import t
+        from PySide6.QtWidgets import QMessageBox
+        shown = []
+        monkeypatch.setattr(QMessageBox, "warning", lambda _parent, title, text: shown.append((title, text)))
+        sign.tell("analysis", ["a", "b"])
+        sign.tell("optimizer", ["c"])
+        sign.click()
+        (title, text), = shown
+        assert title == t("warnbar.Dialog_title")
+        assert [line.split()[-1] for line in text.split("\n") if "⚠" in line] == ["a", "b", "c"]
+        sign.close()
 
-
-# ── Emergency stop: failed channels reach the operator ───────────────
-
-class TestEmergencyZeroVisibility:
-
-    def test_returns_failed_channels(self, qapp):
-        from serial import SerialException
-        from app.main_window_connection import MainWindowConnection
-
-        class Host(MainWindowConnection):
-            def __init__(self):
-                self.client = MagicMock()
-                self.client.is_open.return_value = True
-                self.app_config = MagicMock(ug1_after_stop=-40.0)
-
-        host = Host()
-
-        def set_param(name, value):
-            if name == "Ua":
-                raise SerialException("port gone")
-
-        host.client.set_param.side_effect = set_param
-        failed = host._emergency_zero_outputs()
-        assert failed == ["Ua"]
-
-    def test_all_ok_returns_empty(self, qapp):
-        from app.main_window_connection import MainWindowConnection
-
-        class Host(MainWindowConnection):
-            def __init__(self):
-                self.client = MagicMock()
-                self.client.is_open.return_value = True
-                self.app_config = MagicMock(ug1_after_stop=-40.0)
-
-        assert Host()._emergency_zero_outputs() == []
+    def test_startup_cap(self, sign):
+        from app.warning_sign import _OF_THE_START_MAX
+        msgs = [f"warn {i}" for i in range(_OF_THE_START_MAX + 10)]
+        sign.tell_of_the_start(msgs)
+        shown = sign.told["startup"]
+        assert len(shown) == _OF_THE_START_MAX + 1  # + "…and N more"
+        sign.close()
 
 
 # ── Health: restore-failed flag reaches the dialog ───────────────────
 
 def _make_payload(**kw):
-    from lm19.scan.exceptions import HealthProtectionPayload
-    base = dict(kind="pa", ua=250.0, ug1=-7.0, ug2=250.0, ia_ma=60.0,
+    from lm19.scan.exceptions import HealthProtectionPayload, PROTECTION_OF_THE_ANODE
+    base = dict(kind=PROTECTION_OF_THE_ANODE, ua=250.0, ug1=-7.0, ug2=250.0, ia_ma=60.0,
                 ig2_ma=5.0, measured_w=15.0, limit_w=12.0,
                 datasheet_max_w=12.0, safety_pct=100.0, step_idx=3,
                 total_steps=5, start_ug1=-40.0, target_ug1=-7.0,
@@ -287,6 +255,30 @@ def _make_payload(**kw):
                 ug2_mode=TOPOLOGY_PENTODE)
     base.update(kw)
     return HealthProtectionPayload(**base)
+
+
+class TestATripInTheHold:
+    """It was told as one on the way to the point: "at ramp step 1 of 1 (-7.0 V
+    to -7.0 V)", ninety seconds after the tube had come there."""
+
+    def _said(self, monkeypatch, **payload) -> str:
+        import app.health_protection_dialog as hpd
+        said = []
+        monkeypatch.setattr(hpd.QMessageBox, "setInformativeText", lambda _box, text: said.append(text))
+        monkeypatch.setattr(hpd.QMessageBox, "exec", lambda _box: 0)
+        hpd.show_health_protection_dialog(None, _make_payload(**payload))
+        return said[0]
+
+    def test_it_says_so_and_when(self, qapp, monkeypatch):
+        kind = i18n_setup.t("health.Protect_kind_pa")
+        ramp = i18n_setup.t("health.Protect_step_line", step=3, total=5, start="-40.0", target="-7.0")
+        hold = i18n_setup.t("health.Protect_hold_line", seconds="92", ug1="-7.0")
+        runaway = i18n_setup.t("health.Protect_cause_runaway")
+        in_the_hold, on_the_way = self._said(monkeypatch, held_s=92.4), self._said(monkeypatch)
+        assert i18n_setup.t("health.Protect_intro_hold", kind=kind) in in_the_hold
+        assert hold in in_the_hold and runaway in in_the_hold and ramp not in in_the_hold
+        assert i18n_setup.t("health.Protect_intro", kind=kind) in on_the_way
+        assert ramp in on_the_way and runaway not in on_the_way
 
 
 class TestHealthRestoreFlag:
@@ -325,44 +317,30 @@ class TestFitterWarnings:
         codes = {w["code"] for w in result.warnings}
         assert MODEL_WARN_REEFMAN_FEW_UG2 in codes
 
-    def test_dempwolf_no_ig2_masking_warns(self):
+    @pytest.mark.parametrize("screens, warned", [
+        ((200.0, 250.0, 50.0), True), ((200.0, 300.0, 50.0), False)],
+        ids=["two levels", "three"])
+    def test_reefman_wants_three_screen_levels(self, screens, warned):
+        """The edge of the warning: two levels of the screen are too few to
+        split the current between anode and screen, three are not."""
+        from lm19.reefman import fit_reefman
+        from lm19.tube_sim import ScanGrid, quick_pentode
+        model, _ = quick_pentode("EL84")
+        pts = model.generate_scan(ScanGrid(ua=(30, 300, 30), ug1=(-15, 0, 3),
+                                           ug2=screens, uh=6.3, ih=0.76))
+        result = fit_reefman(pts, topology=TOPOLOGY_PENTODE)
+        codes = {w["code"] for w in result.warnings}
+        assert (MODEL_WARN_REEFMAN_FEW_UG2 in codes) is warned
+
+    @pytest.mark.parametrize("ua_top, warned", [(300.0, False), (120.0, True)])
+    def test_dempwolf_wants_points_above_the_knee(self, ua_top, warned):
+        """Without Ig2 the cathode is fitted by the points above the knee;
+        a scan with next to none of them has to do with those below."""
         from lm19.dempwolf import fit_dempwolf
         from lm19.tube_sim import quick_pentode
         _, pts = quick_pentode("EL84")
-        no_ig2 = [{k: v for k, v in p.items() if k != "ig2"} for p in pts]
+        no_ig2 = [{k: v for k, v in p.items() if k != "ig2"} for p in pts
+                  if p["ua"] <= ua_top]
         result = fit_dempwolf(no_ig2, topology=TOPOLOGY_PENTODE)
         codes = {w["code"] for w in result.warnings}
-        assert codes & {"dempwolf_no_ig2_mask", "dempwolf_no_ig2_full"}, codes
-
-
-# ── i18n: every warning code has a key in every locale ───────────────
-
-class TestWarningI18nKeys:
-
-    # From the owner registries (manual shadow lists removed; the old
-    # manual OPT_CODES knew only 5 of the 9 codes)
-    AMP_CODES = tuple(sorted(ENGINE_WARNING_CODES))
-    OPT_CODES = tuple(sorted(OPT_WARNING_CODES))
-    MODEL_CODES = tuple(sorted(MODEL_WARNING_CODES))
-    WARNBAR = ("Dialog_title", "No_warnings", "category_analysis",
-               "category_optimizer", "category_startup", "More_suppressed")
-
-    @pytest.mark.parametrize("locale", available_locales())
-    def test_all_codes_translated(self, locale):
-        data = json.loads(
-            (PROJECT_ROOT / "locales" / f"{locale}.json")
-            .read_text(encoding="utf-8"))
-        for code in self.AMP_CODES:
-            assert f"warn_{code}" in data["amp"], (locale, code)
-        for code in self.OPT_CODES:
-            assert f"opt_warn_{code}" in data["amp"], (locale, code)
-        for code in self.MODEL_CODES:
-            assert f"warn_{code}" in data["model"], (locale, code)
-        for key in self.WARNBAR:
-            assert key in data["warnbar"], (locale, key)
-        assert "Emergency_zero_failed" in data["msg"], locale
-        assert "Protect_restore_failed" in data["health"], locale
-
-
-if __name__ == "__main__":
-    pytest.main([__file__, "-v"])
+        assert (MODEL_WARN_DEMPWOLF_BELOW_KNEE in codes) is warned

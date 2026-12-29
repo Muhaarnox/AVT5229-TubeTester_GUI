@@ -1,92 +1,93 @@
-# PCL86 — Datasheet Extract (triode + pentode)
+# PCL86 — Datasheet Extract
 
-Primary: `PCL86`
-Aliases: `14GW8` (US equivalent)
-Topology: **combo tube** — 1× medium-µ triode (driver) + 1× power pentode (output)
-Base/Construction: noval 9-pin, all-glass, **9 V series-string heater**
-Compiled: 2026-05-12
-
-In `config/tube_params.json` this tube is split into two entries: `PCL86_triode` and `PCL86_pentode` (each fitted separately as required by the model framework).
+Primary: `PCL86`  
+Same tube: `14GW8`  
+Topology: triode and output pentode in one envelope  
+Base: noval, 9 pins, no top cap  
+Heater: 13.3 V / 0.3 A between pins 4 and 5  
+Compiled: 2026-05-12, rewritten from the sheets 2026-12-13
 
 ## Local copies
 
-| File | Source | Manufacturer | Notes |
+| File | Document | Pages | Source |
 |---|---|---|---|
-| [PCL86_philips.pdf](PCL86_philips.pdf) | <https://frank.pocnet.net/sheets/010/p/PCL86.pdf> | Philips | scan, ~281 KB |
-| [PCL86_mullard.pdf](PCL86_mullard.pdf) | <https://frank.pocnet.net/sheets/030/p/PCL86.pdf> | Mullard | scan, ~523 KB |
+| [PCL86_philips.pdf](PCL86_philips.pdf) | Philips PCL86 (1968-69) | 11 | <https://frank.pocnet.net/sheets/010/p/PCL86.pdf> |
+| [PCL86_philips_handbook.pdf](PCL86_philips_handbook.pdf) | Philips PCL86 (1961, tentative) | 14 | <https://frank.pocnet.net/sheets/030/p/PCL86.pdf> |
 
-## Triode section — typical operating point
+## Operating points
 
-Reference (Philips PCL86): Ua = 250 V, Rk = 1.5 kΩ self-bias (≈ Ug1 = −2 V)
+| Class | Connection | Ua, V | Ug2, V | Ug1, V | Rk, Ω | Ia, mA | Ig2, mA | S, mA/V | Ri, kΩ | µ | Ra, Ω | Pout, W | THD, % | Sheet | Remark |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+|  | triode | 230 |  | −1.7 |  | 1.2 |  | 1.6 |  | 100 |  |  |  | [1] | triode system; characteristic point; the 1961 tentative sheet gives the same |
+|  | tetrode / pentode | 230 | 230 | −5.7 |  | 39 | 6.5 | 10.5 | 45 | 21 |  |  |  | [1] | pentode system; characteristic point; mu is the g2-g1 factor; Ig2 is misprinted as 6.5 nA (the 1961 sheet prints mA) |
+| A | tetrode / pentode | 200 | 200 | −4.7 | 115 | 35 | 6 |  |  |  | 5600 | 3.1 | 10 | [2] | pentode system; measured with Vk constant; grid voltage printed in brackets; ia, ig2 without signal |
+| A | tetrode / pentode | 230 | 230 | −5.7 | 125 | 39 | 6.5 |  |  |  | 5100 | 4.1 | 10 | [2] | pentode system; measured with Vk constant; grid voltage printed in brackets; ia, ig2 without signal |
+| A | tetrode / pentode | 230 | 230 |  | 115 | 40 | 6.7 |  |  |  | 5100 | 4 | 10 | [3] | pentode system; tentative data, superseded by the 1968 sheet; ua and ug2 are the supply voltage; measured with Vk constant; ia, ig2 without signal |
+| A | tetrode / pentode | 200 | 200 |  | 65 | 46 | 7.6 |  |  |  | 4700 | 2 | 4 | [3] | pentode system; tentative data, superseded by the 1968 sheet; ua and ug2 are the supply voltage; measured with Vk constant; ia, ig2 without signal |
 
-| Parameter | Philips PCL86 (triode) | Unit |
-|---|---|---|
-| Ia | 1.3 | mA |
-| S (gm) | 1.7 | mA/V |
-| μ | 75 | — |
-| Ri (rp) | 44 | kΩ |
-| C_in (g-k) | 2.3 | pF |
-| C_gp | 1.4 | pF |
-| C_out (a-k) | 1.5 | pF |
-
-## Pentode section — typical operating point (SE class A)
-
-Reference (Philips PCL86): Ua = 200 V, Ug2 = 200 V, Ug1 = −9 V
-
-| Parameter | Philips PCL86 (pentode) | Unit |
-|---|---|---|
-| Ia | 36 | mA |
-| Ig2 | 5.5 | mA |
-| S (gm) | 10 | mA/V |
-| Ri (rp) | 30 | kΩ |
-| μ_g1-g2 | 55 | — |
-| C_in (ccg1) | 10 | pF |
-| C_gp | 0.4 | pF |
-| C_out (ccp) | 5.5 | pF |
-| Pout (SE class A) | ≈ 4.0 | W |
+[1] Philips PCL86 (1968-69), p. 2  
+[2] Philips PCL86 (1968-69), p. 4  
+[3] Philips PCL86 (1961, tentative), p. 5  
 
 ## Maximum ratings
 
-| Parameter | Triode | Pentode | Unit |
-|---|---|---|---|
-| Ua_max | 550 | 300 | V |
-| Ug2_max | — | 300 | V |
-| Pa_max | 1 | 9 | W |
-| Pg2_max | — | 1.8 | W |
-| **Uh** | **9 V** (series-string) | (shared) | V |
-| Ih (combined) | 300 | (shared) | mA |
+Pentode:
 
-## Pinout (noval 9-pin, bottom view)
+| Limit | [1] | [2] |
+|---|---|---|
+| Ua, V | 300 (550 cold) | 250 (550 cold) |
+| Ug2, V | 300 (550 cold) | 250 (550 cold) |
+| Pa, W | 9 | 9 |
+| Pg2, W | 1.8 (3.25 peak) | 1.8 (3.25 peak) |
+| Ik, mA | 55 | 55 |
+| Ih, mA (nominal) | 300 | 300 |
 
-Per Philips datasheet:
+Triode:
 
-| Pin | Function |
+| Limit | [3] | [4] |
+|---|---|---|
+| Ua, V | 300 (550 cold) | 250 (550 cold) |
+| Pa, W | 0.5 | 0.5 |
+| Ik, mA | 4 | 4 |
+| Ih, mA (nominal) | 300 | 300 |
+
+[1] Philips PCL86 (1968-69), p. 1, 5, design centre  
+[2] Philips PCL86 (1961, tentative), p. 1, 6  
+[3] Philips PCL86 (1968-69), p. 1, 5, design centre  
+[4] Philips PCL86 (1961, tentative), p. 1, 6  
+
+## Capacitances
+
+- pentode: grid to all but the anode 10, grid to anode 0.4 pF (Philips PCL86 (1968-69), p. 2, the grid to anode value an upper bound; that of the anode to the rest is not printed)
+- triode: grid to all but the anode 2.3, grid to anode 1.4, anode to all but the grid 2.5 pF (Philips PCL86 (1968-69), p. 2)
+
+## Pinout (noval, bottom view)
+
+Philips PCL86 (1968-69), p. 1:
+
+| Pin | Electrode |
 |---|---|
-| 1 | Triode anode (Pa_T) |
-| 2 | Triode grid (Gg_T) |
-| 3 | Pentode anode (Pa_P) |
-| 4 | Heater H |
-| 5 | Heater H |
-| 6 | Pentode g2 (screen) |
-| 7 | Pentode g1 |
-| 8 | Common cathode (K_T + K_P + g3_P) |
-| 9 | Internal shield |
-| top cap | none |
+| 1 | grid, triode |
+| 2 | cathode, triode |
+| 3 | grid 2, pentode |
+| 4 | heater |
+| 5 | heater |
+| 6 | anode, pentode |
+| 7 | cathode, pentode + grid 3, pentode + shield or metal shell (not grid 2) |
+| 8 | grid 1, pentode |
+| 9 | anode, triode |
 
-## Equivalents
+## Related tubes
 
-- US: `14GW8` (direct US designation)
-- 6.3 V heater equivalent: `ECL86` / `6GW8` — same topology, different heater voltage
-- Used heavily in 1960s European table radios for "single-tube amplifier" sections
+- Same pins, other ratings or heater: `ECL86`
+- Similar data, other pins or heater: `ECL82`
 
 ## Search log
 
-- ✓ frank.pocnet.net/sheets/030/p/PCL86.pdf — Mullard, saved
-- ✓ frank.pocnet.net/sheets/010/p/PCL86.pdf — Philips, saved
+- ✓ frank.pocnet.net/sheets/010/p/PCL86.pdf — Philips PCL86 (1968-69)
+- ✓ frank.pocnet.net/sheets/030/p/PCL86.pdf — Philips PCL86 (1961, tentative)
 
 ## Notes
 
-- **Combo tube** — driver + output in one envelope. Single-stage tube amplifier on one bottle, used as "all-in-one" for cheap 1960s console radios / record players
-- **9 V series-string heater** — must use `uh: 9.0` in `lamps.json`, not 6.3 V
-- In AMC analysis, triode and pentode sections are fitted as **separate tubes** (`PCL86_triode`, `PCL86_pentode`) because each has its own Koren parameters
-- PDFs are image-only scans
+- The ECL86 with a 0.3 A series heater. Philips prints 13.3 V for it.
+- Two systems with separate cathodes; the pentode cathode also carries g3 and the screen.

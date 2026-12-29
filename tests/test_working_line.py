@@ -4,21 +4,15 @@ Geometry of `pp_working_line_ia` / `working_line_polyline` and the
 kinked PP branches of `find_intersections` (data) and
 `find_intersections_model` (model twin). THD paths (composite/
 joint-solve) are NOT touched — this is the display/diagnostic layer.
-
-Run:  py -m pytest tests/test_working_line.py -v
 """
 
 from __future__ import annotations
 
-import sys
-from pathlib import Path
 from typing import Dict, List
 
 import numpy as np
 import pytest
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(PROJECT_ROOT))
 
 from lm19.amplifier import (
     CathodeFollowerLoadLine,
@@ -34,7 +28,7 @@ from lm19.amplifier import (
 
 # ── module local constants ──
 # Non-symmetric EL84-class case: Ub=300, Ra_aa=8k, Iq=36 mA ->
-# Z2=4, Z4=2, kink (156, 72), cutoff 444 (probed values).
+# Z2=4, Z4=2, kink (156, 72), cutoff 444.
 _UB = 300.0
 _RAA = 8.0
 _IQ = 36.0
@@ -144,12 +138,18 @@ class TestWorkingLinePolyline:
         assert working_line_polyline(
             PushPullLoadLine(ub=_UB, ra_aa=_RAA)) == []
 
-    def test_resistive_and_cf(self):
+    def test_resistive(self):
         assert working_line_polyline(ResistiveLoadLine(ub=250.0, ra=10.0)) \
             == [(0.0, 25.0), (250.0, 0.0)]
-        assert working_line_polyline(
-            CathodeFollowerLoadLine(ub=250.0, rk=10.0, rl=15.0)) \
-            == [(0.0, 10.0), (250.0, 0.0)]
+
+    def test_cathode_follower_signal_line_through_q(self):
+        """The follower swings along Rk || Rl through its rest point —
+        6 kOhm here — and has no line without one."""
+        ll = CathodeFollowerLoadLine(ub=250.0, rk=10.0, rl=15.0)
+        assert working_line_polyline(ll) == []
+        poly = working_line_polyline(ll, q_ua=180.0, q_ia=7.0)
+        assert poly == [(0.0, pytest.approx(7.0 + 180.0 / 6.0)),
+                        (pytest.approx(180.0 + 7.0 * 6.0), 0.0)]
 
     def test_transformer_ac_through_q(self):
         ll = TransformerLoadLine(ub=250.0, ra_dc=0.2, ra_ac=5.0)

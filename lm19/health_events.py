@@ -2,7 +2,8 @@
 
 Companion to ``lm19/scan/events.py`` — same rationale, same CI pin test.
 ``HealthWorker.progress`` is also ``Signal(object)``; the discipline lives
-in the ``progress`` callback type annotation in ``lm19/health.py``.
+in the type of the ``progress`` callback (``HealthProgress``), which every
+event of a test goes through (``health_tester.HealthRun.tell``).
 """
 
 from __future__ import annotations
@@ -11,11 +12,53 @@ from typing import Optional, TypedDict, Union
 
 from lm19.scan.events import ScanPoint
 
+# ── event names ──────────────────────────────────────────────────────
+# Written by the phases of a test (``lm19/health_*.py``), compared by the
+# Health tab (see ``lm19/scan/events.py``).
+HEALTH_EVENT_STEP = "step"                               # a phase of the test begins
+HEALTH_EVENT_LIVE_POINT = "live_point"                   # a reading of it
+HEALTH_EVENT_SRK_PROGRESS = "srk_progress"               # the readings of S, R and Sg2
+HEALTH_EVENT_ANODE_SYNC = "anode_sync"                   # the anode the tester answers with
+HEALTH_EVENT_UH80_STABILIZING = "uh80_stabilizing"       # the heater settles at its lowered level
+HEALTH_EVENT_OP_RAMP = "op_ramp"                         # a step on the way to the operating point
+HEALTH_EVENT_OP_HOLD = "op_hold"                         # a second the tube stands there before it is read
+HEALTH_EVENT_BIAS_SERVO = "bias_servo"                   # a probe of the bias servo
+HEALTH_EVENT_BIAS_SERVO_ACCEPT = "bias_servo_accept"     # the probe taken for the operating point
+HEALTH_EVENT_EMISSION_SWEEP = "emission_sweep"           # a level of the heater sweep
+HEALTH_EVENT_HEATER_NOT_BACK = "heater_not_back"         # its whole voltage is not confirmed
+
+# ── the phases ``HEALTH_EVENT_STEP`` tells of ────────────────────────
+HEALTH_PHASE_OP = "op"
+HEALTH_PHASE_SRK = "srk"
+HEALTH_PHASE_UH80 = "uh80"
+
+# ── which step of the test a point is of ─────────────────────────────
+# Kept in the record and in the plan of a test, and read by the steps
+# table. The points of S, R and of the screen are numbered (``srk_s1``), and
+# all begin alike.
+STEP_OP = "op"
+# ... read once more as a test ends that has no emission step (which begins with it)
+STEP_OP_END = "op_end"
+STEP_SRK = "srk_"
+STEP_S, STEP_R, STEP_SG2 = f"{STEP_SRK}s", f"{STEP_SRK}r", f"{STEP_SRK}sg2_"
+STEP_EMISSION_100 = "emission_100"
+STEP_EMISSION_80 = "emission_80"        # at whatever share of the heater:
+HEATER_SHARE_KEY = "heater_share"       # ... which the point keeps under this key
+# Three of the bias servo, so the table can tell the ACCEPTED operating point
+# from intermediate probes and from the restore-to-plan probe — with a single
+# shared tag the measuring point cannot be identified in the saved point list.
+STEP_BIAS_SERVO = "bias_servo"            # intermediate walk/bisect probe
+STEP_BIAS_SERVO_OP = "bias_servo_op"      # the accepted measuring point
+STEP_BIAS_SERVO_RESTORE = "bias_servo_restore"  # back-to-plan after failure
+BIAS_SERVO_STEPS = frozenset({
+    STEP_BIAS_SERVO, STEP_BIAS_SERVO_OP, STEP_BIAS_SERVO_RESTORE,
+})
+
 
 class _Step(TypedDict):
     """Phase boundary marker: which test phase is starting."""
     event: str        # Literal["step"]
-    step: str         # one of {"op", "uh80", "srk"}
+    step: str         # one of the HEALTH_PHASE_*
 
 
 class _LivePoint(TypedDict):
@@ -42,7 +85,7 @@ class _AnodeSync(TypedDict, total=False):
 class _Uh80Stabilizing(TypedDict, total=False):
     """Heater-warmup stabilization heartbeat."""
     event: str        # Literal["uh80_stabilizing"]
-    ua: float  # measured anode voltage (ML-041: UI computes Pa from it)
+    ua: float  # measured anode voltage (UI computes Pa from it)
     elapsed_s: int
     t_max_s: int
     eta_s: int
@@ -70,6 +113,15 @@ class _OpRamp(TypedDict, total=False):
     ig2_ma: Optional[float]
     pa_w: float
     pg2_w: Optional[float]
+
+
+class _OpHold(TypedDict):
+    """The tube stands at its operating point and warms up by its own power."""
+    event: str            # Literal["op_hold"]
+    elapsed_s: float
+    total_s: float
+    point: dict           # ScanPoint shape, the reading of this second
+    changed_pct: float    # by how much the current has gone since the first of them
 
 
 class _BiasServo(TypedDict, total=False):
@@ -108,9 +160,16 @@ class _EmissionSweep(TypedDict, total=False):
     ia100_ma: float       # plateau reference measured at nominal heater
 
 
+class _HeaterNotBack(TypedDict):
+    """The whole heater the emission test gives back is not confirmed."""
+    event: str            # Literal["heater_not_back"]
+    channel: str          # what feeds it: PARAM_UH or PARAM_IH
+    failure: Exception    # why nobody knows where it stands
+
+
 HealthEvent = Union[
-    _Step, _LivePoint, _SrkProgress, _AnodeSync, _Uh80Stabilizing, _OpRamp,
-    _BiasServo, _BiasServoAccept, _EmissionSweep,
+    _Step, _LivePoint, _SrkProgress, _AnodeSync, _Uh80Stabilizing, _OpRamp, _OpHold,
+    _BiasServo, _BiasServoAccept, _EmissionSweep, _HeaterNotBack,
 ]
 """Discriminated by ``["event"]`` literal name."""
 
@@ -119,17 +178,19 @@ HealthProgress = Union[ScanPoint, HealthEvent]
 
 
 KNOWN_HEALTH_EVENTS: frozenset = frozenset({
-    "step",
-    "live_point",
-    "srk_progress",
-    "anode_sync",
-    "uh80_stabilizing",
-    "op_ramp",
-    "bias_servo",
-    "bias_servo_accept",
-    "emission_sweep",
+    HEALTH_EVENT_STEP,
+    HEALTH_EVENT_LIVE_POINT,
+    HEALTH_EVENT_SRK_PROGRESS,
+    HEALTH_EVENT_ANODE_SYNC,
+    HEALTH_EVENT_UH80_STABILIZING,
+    HEALTH_EVENT_OP_RAMP,
+    HEALTH_EVENT_OP_HOLD,
+    HEALTH_EVENT_BIAS_SERVO,
+    HEALTH_EVENT_BIAS_SERVO_ACCEPT,
+    HEALTH_EVENT_EMISSION_SWEEP,
+    HEALTH_EVENT_HEATER_NOT_BACK,
 })
-"""Whitelist of every ``"event": "<name>"`` emitted from ``lm19/health.py``.
+"""Whitelist of every event a Health test emits.
 
 Mirrored by ``tests/test_code_quality.py::TestProgressEventSchema``.
 """

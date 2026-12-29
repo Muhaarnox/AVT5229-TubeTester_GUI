@@ -13,8 +13,8 @@ Reference params (initial-guess seeding from tube_params.json) are only
 consumed by the Koren fitter; fit_dempwolf/fit_reefman take measurement
 data only, so ``--no-ref`` affects the Koren column alone.
 
-Run from lm19_app/:
-    cd d:\\work\\AVR\\AVT5229\\lm19_app && py tools/fit_benchmark.py
+Run from the application folder:
+    py tools/fit_benchmark.py
 """
 
 from __future__ import annotations
@@ -33,6 +33,13 @@ import numpy as np
 
 from lm19.dempwolf import fit_dempwolf
 from lm19.spice_export import fit_and_export_spice
+from lm19.constants import (
+    MODEL_TYPE_DEMPWOLF,
+    MODEL_TYPE_KOREN,
+    MODEL_TYPE_REEFMAN,
+    TOPOLOGY_PENTODE,
+    TOPOLOGY_TRIODE,
+)
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "tests" / "spice_test_data" / "converted"
 
@@ -61,10 +68,10 @@ def _fit_safe(
     lookup_name = tube_name if use_ref else f"{tube_name}{_NO_REF_SUFFIX}"
     t0 = time.time()
     try:
-        if model_type == "dempwolf":
+        if model_type == MODEL_TYPE_DEMPWOLF:
             r = fit_dempwolf(points, topology)
             return r.rms_error, r.max_error, r.params, time.time() - t0
-        elif model_type == "reefman":
+        elif model_type == MODEL_TYPE_REEFMAN:
             from lm19.reefman import fit_reefman
             r = fit_reefman(points, topology)
             return r.rms_error, r.max_error, r.params, time.time() - t0
@@ -115,7 +122,7 @@ def run_benchmark(
           f"{'Winner':>10} {'D/K':>5}")
     print("-" * 95)
 
-    summary = {"koren": 0, "dempwolf": 0, "reefman": 0, "total": 0}
+    summary = {MODEL_TYPE_KOREN: 0, MODEL_TYPE_DEMPWOLF: 0, MODEL_TYPE_REEFMAN: 0, "total": 0}
 
     for path in files:
         try:
@@ -130,20 +137,20 @@ def run_benchmark(
             continue
 
         tube = data.get("tube_type", path.stem)
-        topo = data.get("topology", "triode" if "triode" in path.stem else "pentode")
+        topo = data.get("topology", TOPOLOGY_TRIODE if TOPOLOGY_TRIODE in path.stem else TOPOLOGY_PENTODE)
 
         # Koren (the only fitter consuming reference params — via
         # lookup_tube(tube) inside fit_and_export_spice)
-        rk = _fit_safe(pts, topo, "koren", tube, use_ref)
+        rk = _fit_safe(pts, topo, MODEL_TYPE_KOREN, tube, use_ref)
         rms_k = rk[0] if rk else float("inf")
 
         # Dempwolf (fitter takes no reference params)
-        rd = _fit_safe(pts, topo, "dempwolf", tube)
+        rd = _fit_safe(pts, topo, MODEL_TYPE_DEMPWOLF, tube)
         rms_d = rd[0] if rd else float("inf")
 
         # Reefman (pentode only; fitter takes no reference params)
-        if topo == "pentode":
-            rr = _fit_safe(pts, topo, "reefman", tube)
+        if topo == TOPOLOGY_PENTODE:
+            rr = _fit_safe(pts, topo, MODEL_TYPE_REEFMAN, tube)
             rms_r = rr[0] if rr else float("inf")
         else:
             rr = None
@@ -173,7 +180,7 @@ def run_benchmark(
         ratio = f"{rms_d / max(rms_k, 0.01):.1f}x" if rms_k < 1e6 and rms_d < 1e6 else "  —"
 
         print(f"{tube:>20} {topo:>7} {len(pts):5d} | "
-              f"{fmt(rk):>14} {fmt(rd):>10} {fmt(rr) if topo == 'pentode' else '       N/A':>10} | "
+              f"{fmt(rk):>14} {fmt(rd):>10} {fmt(rr) if topo == TOPOLOGY_PENTODE else '       N/A':>10} | "
               f"{winner:>10} {ratio:>5}")
 
     # Summary

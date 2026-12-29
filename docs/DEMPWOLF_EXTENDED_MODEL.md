@@ -26,6 +26,7 @@ the Koren model.
 - Variable-mu pentode (dual-section cathode, after Reefman)
 - Beam tetrode secondary emission (kink modeling)
 - Region A correction for triodes
+- A cut-off bend that widens with the anode voltage, for triodes (Kw)
 
 **Improvements in v2 (based on Reefman analysis):**
 - Screen grid geometric interception (fg2) — fixes Ig2→0 at high Va
@@ -47,6 +48,7 @@ the Koren model.
    - 3.1 [The Problem](#31-the-problem)
    - 3.2 [The Fix](#32-the-fix)
    - 3.3 [Corrected Triode Equation](#33-corrected-triode-equation)
+   - 3.4 [The Bend That Widens with the Anode Voltage](#34-the-bend-that-widens-with-the-anode-voltage)
 4. [Pentode Extension](#4-pentode-extension)
    - 4.1 [Physics of Pentodes](#41-physics-of-pentodes)
    - 4.2 [Equations](#42-equations)
@@ -59,7 +61,7 @@ the Koren model.
    - 5.3 [The Kink Shape](#53-the-kink-shape)
    - 5.4 [Pentode vs Beam Tetrode](#54-pentode-vs-beam-tetrode)
 6. [Unified Model — Complete Equations](#6-unified-model--complete-equations)
-   - 6.1 [Triode (8 parameters)](#61-triode-8-parameters)
+   - 6.1 [Triode (9 parameters)](#61-triode-9-parameters)
    - 6.2 [Pentode (10 parameters)](#62-pentode-10-parameters)
    - 6.3 [Beam Tetrode (12 parameters)](#63-beam-tetrode-12-parameters)
    - 6.4 [Variable-mu Pentode (13 parameters)](#64-variable-mu-pentode-13-parameters)
@@ -73,10 +75,10 @@ the Koren model.
    - 7.4 [Summary Table](#74-summary-table)
 8. [SPICE Subcircuit Templates](#8-spice-subcircuit-templates)
    - 8.1 [Triode Subcircuit](#81-triode-subcircuit)
-   - 8.2 [Pentode Subcircuit](#82-pentode-subcircuit)
-   - 8.3 [Beam Tetrode Subcircuit](#83-beam-tetrode-subcircuit)
+   - 8.2 [Pentode Subcircuit](#82-pentode-subcircuit-v2)
+   - 8.3 [Beam Tetrode Subcircuit](#83-beam-tetrode-subcircuit-v2)
 9. [Python Implementation](#9-python-implementation)
-   - 9.1 [Unified Model Function](#91-unified-model-function)
+   - 9.1 [Unified Model Function](#91-unified-model-function-dempwolf_v2)
    - 9.2 [Usage — No Convenience Functions](#92-usage--no-convenience-functions)
    - 9.5 [Numerical Safety](#95-numerical-safety)
 10. [Fitting Strategy](#10-fitting-strategy)
@@ -172,9 +174,9 @@ all five limitations above.
 
 | Component | State | Module |
 |---|---|---|
-| SPICE export (Koren) | ✅ Implemented | `spice_export.py` |
-| SPICE export (Dempwolf v2) | ✅ Implemented | `spice_export.py` |
-| SPICE export (Reefman Derk/DerkE) | ✅ Implemented | `spice_export.py` |
+| SPICE export (Koren) | ✅ Implemented | `spice_export/koren.py` |
+| SPICE export (Dempwolf v2) | ✅ Implemented | `spice_export/dempwolf.py` |
+| SPICE export (Reefman Derk/DerkE) | ✅ Implemented | `spice_export/reefman.py` |
 | Dempwolf v2 model function | ✅ Implemented | `dempwolf.py` |
 | Dempwolf v2 fitter (phased) | ✅ Implemented | `dempwolf.py` (`fit_dempwolf()`) |
 | Reefman fitter | ✅ Implemented | `reefman.py` (`fit_reefman()`) |
@@ -268,6 +270,10 @@ the **softplus function divided by C**, which approximates:
 - `0` when `x << 0` (tube in cutoff)
 - smooth transition in between (width ≈ 1/C)
 
+In the published equation this width is one number of volts at every anode
+voltage. A measured triode cuts off over a width that grows with the anode
+voltage; the extended triode adds that as `Kw` (§3.4).
+
 **Pentode path (Kp-normalized):** C is directly equivalent to Koren's Kp
 (typical values 50–750). The formula `(VG2K/C) · ln(1 + exp(C · (1/µ +
 VGK/VG2K)))` automatically adapts transition sharpness to the screen
@@ -306,6 +312,7 @@ grid current, unlike Koren's diode which has a derivative discontinuity.
 | Current conservation      | No (Ia independent of Ig)          | Yes (IPK = IK − IGK)              |
 | Soft transition function  | `ln(1 + exp(Kp·x))`               | `ln(1 + exp(C·x)) / C`            |
 | Region A handling         | `√(Kvb + Vp²)` — good             | None — weak point                  |
+| Width of the cut-off bend | `Vp/Kp` — grows with Vp            | `1/C` — one everywhere, weak point |
 | Parameters                | 5                                  | 7                                  |
 | Published tube data       | Dozens of tubes                    | 12AX7 only                         |
 
@@ -378,6 +385,48 @@ the plate's influence on cathode emission.
 
 **Note:** Kvb_t is in V² (volts squared), same as Koren's Kvb for
 triodes. Typical range: 50 — 3000 V².
+
+### 3.4 The Bend That Widens with the Anode Voltage
+
+**The problem.** With a bend of one width the cathode current is a function
+of one number, `VPK/µ + VGK`: the anode and the grid are interchangeable at
+the rate µ at every current. The tube then has one µ over the whole field
+(apart from Region A). A real triode does not: its µ falls towards cut-off,
+because the turns of the grid do not hold back the field of the anode
+evenly, and the higher the anode stands, the longer the tail of the current.
+
+It shows in the harmonics. In a stage whose load is well above the anode
+resistance the output is close to `µ · Vg`, so the second harmonic IS the
+change of µ along the load line. A model with one µ has next to none, and
+no weighting of the points brings it back — the freedom is not there.
+
+**The fix.** Let the width of the bend grow with the anode voltage:
+
+```
+w  = 1/C + Kw · VPK                                (volts)
+IK = G · (w · ln(1 + exp((VPK/µ + V_grid_eff) / w)))^γ
+```
+
+- `Kw = 0` — the published equation (the default: published parameter sets
+  mean what they meant);
+- `1/C → 0` — Koren's form, with `Kw = 1/Kp`. The pentode half of this model
+  has it already: its bend is normalized by the screen voltage (§4.2).
+
+`Kw · µ` is the width as a share of the drive the anode gives: 0.05–0.3 on
+measured triodes.
+
+**What it brings** (67 measured triodes with more than 85 points each: a
+stage in the middle of what was measured, a load of three anode resistances;
+the second harmonic on the fitted model against that on the measured points):
+
+| Model                        | Median | 10 % … 90 % | RMS of the current   |
+|------------------------------|:------:|:-----------:|----------------------|
+| Dempwolf, one width          | 0.48   | 0.19 … 0.81 | 2.2 × the one below  |
+| **Dempwolf, widening bend**  | **0.88** | 0.53 … 1.27 | —                  |
+| Koren                        | 0.85   | 0.50 … 1.24 | 1.1 × the one above  |
+
+Over the 80 triode sets of the benchmark (`tools/fit_benchmark.py triode`)
+the widening bend has the lower RMS of the two models on 72.
 
 ---
 
@@ -600,15 +649,16 @@ primary electrons have less energy and produce fewer secondaries.
 
 ## 6. Unified Model — Complete Equations
 
-### 6.1 Triode (8 parameters)
+### 6.1 Triode (9 parameters)
 
-Parameters: `µ, G, γ, C, Gg, ξ, Cg, Kvb_t`
+Parameters: `µ, G, γ, C, Gg, ξ, Cg, Kvb_t, Kw`
 
 ```
 V_grid_eff = VGK · VPK / sqrt(Kvb_t + VPK²)
+w          = 1/C + Kw · VPK                        (§3.4)
 
-IK  = G  · (ln(1 + exp(C  · (VPK/µ + V_grid_eff))) / C )^γ
-IGK = Gg · (ln(1 + exp(Cg · VGK))                   / Cg)^ξ
+IK  = G  · (w · ln(1 + exp((VPK/µ + V_grid_eff) / w)))^γ
+IGK = Gg · (ln(1 + exp(Cg · VGK)) / Cg)^ξ
 
 IPK = max(IK − IGK, 0)
 ```
@@ -727,7 +777,8 @@ Typical values: `µ_a/µ_b ≈ 3–4`, `svar ≈ 0.05–0.1` (Reefman §5.2).
 | 14 | svar      | —         | —      | —       | +      | —         | Section B weight fraction       |
 | 15 | σ         | —         | —      | —       | —      | +         | Secondary emission yield        |
 | 16 | Ks        | —         | —      | —       | —      | +         | Kink shape parameter            |
-|    | **Total** |           | **8**  | **10**  | **13** | **12**    |                                 |
+| 17 | Kw        | —         | +      | —       | —      | —         | Growth of the bend's width with Va (triode, §3.4) |
+|    | **Total** |           | **9**  | **10**  | **13** | **12**    |                                 |
 
 ### 6.6 Model Hierarchy
 
@@ -739,7 +790,7 @@ Pentode (10 params)          Beam Tetrode (12 params)
   │ set VG2K = VPK,            │ set σ = 0
   │ Kn = 1, Kvb → ∞           ▼
   ▼                           Pentode (10 params)
-Triode (8 params)               │ ...
+Triode (9 params)               │ ...
 ```
 
 Variable-mu and Beam Tetrode are independent extensions of the
@@ -781,10 +832,10 @@ of σ.
 
 ### 7.1 Triode
 
-| Aspect                    | Koren (5 params)                               | Derk (5 params)                                | Dempwolf v2 (8 params)                         |
+| Aspect                    | Koren (5 params)                               | Derk (5 params)                                | Dempwolf v2 (9 params)                         |
 |---------------------------|------------------------------------------------|------------------------------------------------|------------------------------------------------|
 | Ia equation               | `2·E1^Ex / Kg1`                                | `2·E1^Ex / Kg1` (same)                        | `IK − IGK`                                     |
-| E1 / IK                   | `(Vp/Kp)·ln(1+exp(Kp·(1/µ+Vg/√(Kvb+Vp²))))` | Same as Koren                                  | `G·(ln(1+exp(C·(Vp/µ+Vg_eff)))/C)^γ`         |
+| E1 / IK                   | `(Vp/Kp)·ln(1+exp(Kp·(1/µ+Vg/√(Kvb+Vp²))))` | Same as Koren                                  | `G·(w·ln(1+exp((Vp/µ+Vg_eff)/w)))^γ`, `w = 1/C+Kw·Vp` |
 | Grid current              | Diode `D3` + resistor `RGI`                   | Diode `D3` + resistor `RGI`                   | `Gg·(ln(1+exp(Cg·Vgk))/Cg)^ξ` — smooth       |
 | dIg/dVg continuous        | No (kink at Vg = 0)                            | No (kink at Vg = 0)                            | **Yes** (smooth everywhere)                    |
 | Region A                  | Good (`√(Kvb+Vp²)`)                           | Good (`√(Kvb+Vg2²)`)                          | Good (`√(Kvb_t+Vp²)`)                         |
@@ -823,7 +874,7 @@ of σ.
 
 |                             | Koren         | Derk             | DerkE            | Derk/E+SE        | **Dempwolf v2**   |
 |-----------------------------|:-------------:|:----------------:|:----------------:|:----------------:|:-----------------:|
-| Triode parameters           | 5             | 5                | 5                | 5                | **8**             |
+| Triode parameters           | 5             | 5                | 5                | 5                | **9**             |
 | Pentode parameters          | 6             | 9                | 9                | 9                | **12**            |
 | Variable-mu parameters      | —             | 12               | 12               | 17               | **15**            |
 | Beam tetrode parameters     | 6             | —                | 9                | 14               | **17**            |
@@ -938,11 +989,13 @@ C3 A K {CCP}
 > verbatim: like the pentode generator it uses Koren's diode `D3`+`RGI`
 > for grid current and does **not** subtract `IGK` from the plate
 > current (equivalent for `VGK < 0`; the fitted `Gg/ξ/Cg` stay
-> Python-side). The templates here are the analytic-IGK design study.
+> Python-side). Its `E1` carries the width of the bend, `(1/C +
+> KW*MAX(V(A,K),0))`, in the place of `1/C` (§3.4). The templates here are
+> the analytic-IGK design study on the published equation.
 
 ### 8.2 Pentode Subcircuit (v2)
 
-Generated by `_generate_dempwolf_pentode_subcircuit()` in `spice_export.py`.
+Generated by `_generate_dempwolf_pentode_subcircuit()` in `spice_export/dempwolf.py`.
 Uses Kp-normalized softplus, fg2 geometric interception, and Durchgriff (A).
 
 ```spice
@@ -1090,7 +1143,7 @@ from typing import Optional, Tuple
 
 @dataclass
 class DempwolfParams:
-    """All 21 parameters for the Dempwolf Extended v2 model."""
+    """All 22 parameters for the Dempwolf Extended v2 model."""
     # Cathode emission (triode + pentode)
     mu: float = 100.0          # amplification factor (section A)
     G: float = 2.242e-3        # cathode current perveance (A)
@@ -1100,8 +1153,9 @@ class DempwolfParams:
     Gg: float = 6.177e-4       # grid current perveance (A)
     xi: float = 1.314          # grid current exponent
     Cg: float = 9.901          # grid transition sharpness
-    # Triode Region A
+    # Triode: Region A, the bend that widens with the anode voltage
     Kvb_t: float = 300.0       # Region A parameter (V²)
+    Kw: float = 0.0            # growth of the bend's width (V per V of Va)
     # Pentode knee
     Kvb: float = 24.0          # base knee voltage (V)
     Kvb1: float = 0.0          # knee broadening coefficient
@@ -1154,8 +1208,9 @@ def dempwolf_v2(
 
     # --- cathode emission ---
     if is_triode:
-        # original Dempwolf softplus: ln(1+exp(C·(Va/µ + Vg_eff))) / C
-        sp = softplus(p.C * (v_accel / p.mu + v_grid_eff), p.C)
+        # Dempwolf softplus over a bend 1/C + Kw·Va wide (Kw 0: as published)
+        c = p.C / (1.0 + p.C * p.Kw * vpk_safe)
+        sp = softplus(c * (v_accel / p.mu + v_grid_eff), c)
     else:
         # Kp-normalized softplus: (Vg2/C) · ln(1+exp(C·(1/µ + Vgk/Vg2)))
         arg = p.C * (1.0 / p.mu + v_grid_eff / v_accel)
@@ -1283,9 +1338,11 @@ grid current behavior for most triodes.
 
 **Data:** Full triode dataset (all points).
 
-**Fit:** All 8 parameters `µ, G, γ, C, Gg, ξ, Cg, Kvb_t` simultaneously
-(`_fit_triode_refine`), seeded by Phases 1–2. Kept only if it improves the
-Ia MSE — a dataset can never regress.
+**Fit:** All 9 parameters `µ, G, γ, C, Gg, ξ, Cg, Kvb_t, Kw`
+simultaneously (`_fit_triode_refine`), seeded by Phases 1–2, the bend that
+widens (§3.4) with the rest. It is kept only where it improves the Ia MSE — a
+dataset can never regress, and points of the published equation give that
+equation back.
 
 **Rationale:** Phases 1–2 alone leave the triode under-fit. Phase 1 freezes
 Kvb_t at the default while fitting the cathode params; Phase 2 fits Kvb_t
@@ -1294,19 +1351,32 @@ Region-A parameter that acts at LOW Va (`v_grid_eff` departs from VGK when
 `VPK² ≲ Kvb_t`). On data with no grid region at all (every real LM19 scan)
 Kvb_t silently stayed at the default. The joint pass identifies Kvb_t from
 the low-Va curvature and re-balances the cathode params against it.
-Empirically (2026-07-02, 80 triode datasets): 79 improved, 0 regressed,
-median RMS 1.25 → 0.81 mA; battery triodes measured at low Va (DL92–DL98)
-improved ~95%.
+Empirically (80 triode datasets), with a bend of one width against Phases
+1–2: 79 improved, 0 regressed, median RMS 1.25 → 0.81 mA; battery triodes
+measured at low Va (DL92–DL98) improved ~95%. The bend that widens more than
+halves the RMS again (median of the ratio 2.2 over 110 triodes) and brings
+the second harmonic to that of the points (§3.4).
 
 **Kvb_t multi-start:** C (softplus width) and Kvb_t are correlated in the
 low-current region; a single start can settle in a local minimum (observed:
 true 1200 → fitted 16). The refine restarts from Kvb_t ∈ {30, 300, 3000} V²
 plus the phase-2 value and keeps the best Ia MSE.
 
-**Grid-parameter freeze:** When the data has no grid region (< 3 points
-with VGK > −1 V), `Gg, ξ, Cg` are frozen at the defaults during the refine:
-with IGK ≈ 0 everywhere they are unidentifiable and would wander to the
-bounds, exporting fictional grid current into SPICE models.
+**Grid-parameter freeze:** `Gg, ξ, Cg` are fitted only where the data have
+a grid region: at least 3 points with VGK > −1 V, one of them at a positive
+grid. Otherwise they are frozen at the defaults through the refine. Up to
+VGK = 0 a grid takes microamps, and the anode current — all that was
+measured — says nothing of them: left free, the three became a knob shaping
+the anode current near the top level of the scan and, past zero grid volts,
+a grid current larger than the cathode current. A real EL84 scan fitted
+that way gave 132 mA at VGK = 0 and none at +2 V, and every solver that
+crossed zero grid volts lost its root; of 110 measured triodes, with the
+three free wherever the scan came within a volt of zero, 15 lost their
+anode current by +5 V, and the exported sub-circuit, which takes no grid
+current off the anode, stood more than 1.5 times farther from the points
+than the fit it printed on 31 of them. Held, none and 8 (those measured at
+a positive grid). The pentode fit holds them the same way through Phase 4
+and the beam-tetrode joint refine (one criterion for every phase).
 
 ### 10.3 Phase 3 — Pentode Knee
 
@@ -1393,6 +1463,7 @@ Gg:    [1e-6,    1e-2]     A
 ξ:     [0.8,     2.5]
 Cg:    [1.0,     50.0]
 Kvb_t: [10.0,    5000.0]   V²
+Kw:    [0.0,     1.0]
 ```
 
 **Pentode phases 3–4 and beam joint refine (`_PENTODE_BOUNDS_LO/HI`,
@@ -1442,11 +1513,11 @@ residual = ia_model_A - ia_meas_A
 
 ```python
 r_ia  = ia_pred_A - ia_A
-r_ig2 = (ig2_pred_A - ig2_A) * sqrt(w_ig2)
+r_ig2 = (ig2_pred_A - ig2_A) * sqrt(_IG2_WEIGHT)
 residual = np.concatenate([r_ia, r_ig2])
 ```
 
-Where `w_ig2 = 0.3` — screen current gets lower weight because it is less
+Where `_IG2_WEIGHT = 0.3` — screen current gets lower weight because it is less
 critical and less accurately measured. Note the weight applies in the raw
 ampere domain: since Ig2 is typically ~10× smaller than Ia, its effective
 influence is lower than a per-channel-normalized scheme would give.
@@ -1647,12 +1718,12 @@ This creates a subtle dip in the Ia-Va characteristic at that voltage.
    cathode emission and secondary emission.
 
 3. **exp() overflow:** `clip(arg, -700, 700)` — float64 overflows at
-   `exp(709)`, 700 keeps headroom. Until 2026-07-11 the clip sat at ±50,
-   which **saturated** the Kp-normalized softplus in-range for
+   `exp(709)`, 700 keeps headroom. A clip at ±50
+   would **saturate** the Kp-normalized softplus in-range for
    hand-curated high-C parameter sets: `arg = C·(1/µ + Vg/Vg2)` crosses
    50 already at Vg ≈ −6 V for C = 750, µ = 11, Vg2 = 250 — flattening
-   gm to ≈ 0 near Vg = 0. Fitted models never reached the zone (real
-   fits give C ≤ ~120, arg ≤ ~5), so the fix is bit-identical for them.
+   gm to ≈ 0 near Vg = 0. Fitted models never reach the zone (real
+   fits give C ≤ ~120, arg ≤ ~5).
 
 4. **Negative softplus:** Due to floating-point rounding, softplus
    can be very slightly negative near cutoff. `max(softplus, 0)` before
@@ -1885,21 +1956,24 @@ knee.
 
 ### 14.5 v2 Complete Equations
 
-#### 14.5.1 Triode (8 parameters — unchanged from v1)
+#### 14.5.1 Triode (9 parameters)
 
-Parameters: `µ, G, γ, C, Gg, ξ, Cg, Kvb_t`
+Parameters: `µ, G, γ, C, Gg, ξ, Cg, Kvb_t, Kw`
 
 ```
 V_grid_eff = VGK · VPK / sqrt(Kvb_t + VPK²)
+w          = 1/C + Kw · VPK
 
-IK  = G  · (ln(1 + exp(C  · (VPK/µ + V_grid_eff))) / C )^γ
-IGK = Gg · (ln(1 + exp(Cg · VGK))                   / Cg)^ξ
+IK  = G  · (w · ln(1 + exp((VPK/µ + V_grid_eff) / w)))^γ
+IGK = Gg · (ln(1 + exp(Cg · VGK)) / Cg)^ξ
 
 IPK = max(IK − IGK, 0)
 ```
 
-No changes from v1. The triode model does not have the Ig2 problem,
-and Durchgriff is not applicable (plate IS the accelerating electrode).
+`Kw` lets the cut-off bend widen with the anode voltage (§3.4); at 0 the
+equation is the published one. The triode model does not have the Ig2
+problem, and Durchgriff is not applicable (plate IS the accelerating
+electrode).
 
 #### 14.5.2 Pentode (12 parameters)
 
@@ -2003,7 +2077,8 @@ Changes from v1 variable-mu: +fg2 (geometric interception), +A (Durchgriff).
 | 19 | λ         | —     | —      | —       | —      | +         | G2 screening factor            | v2  |
 | 20 | ν         | —     | —      | —       | —      | +         | Space charge Vco modulation    | v2  |
 | 21 | w         | V     | —      | —       | —      | +         | Crossover voltage offset       | v2  |
-|    | **Total** |       | **8**  | **12**  | **15** | **17**    |                                |     |
+| 22 | Kw        | —     | +      | —       | —      | —         | Growth of the bend's width with Va | v2 |
+|    | **Total** |       | **9**  | **12**  | **15** | **17**    |                                |     |
 
 #### 14.5.6 v2 Model Hierarchy
 
@@ -2016,7 +2091,7 @@ Pentode (12 params)          Beam Tetrode (17 params)
   │ fg2 = 0, A = 0,            ▼
   │ Kn = 1, Kvb → ∞           Pentode (12 params)
   ▼                              │ ...
-Triode (8 params)
+Triode (9 params)
 ```
 
 Variable-mu and Beam Tetrode are independent extensions of the
@@ -2066,6 +2141,7 @@ provide reasonable behavior:
 | Ks        | 4.0      | Kink peak at x = 0.25 (VPK ≈ 0.75·Vco)    |
 | Kvb1      | 0.0      | Fixed knee shape (reverts to Koren-like)   |
 | svar      | 0.0      | Single-section (no variable-mu)            |
+| Kw        | 0.0      | The published triode: one width of the bend |
 
 With all defaults, pentode v2 reduces to v1 (which reduces to Koren-
 like behavior when also Gg → 0 and C → Kp).
@@ -2207,7 +2283,7 @@ Vco = Vg2/λ − ν·Vg1 − w
 
 **Additional parameters:** S, ap, λ, ν, w (5 parameters).
 
-> **LM19 port (audit 2026-07-12):** `lm19/reefman.py::_derk_ia_ig2`
+> **LM19 port:** `lm19/reefman.py::_derk_ia_ig2`
 > implements eq. (43)-(46) in full — Psec is subtracted from Ia **and
 > added to Ig2** (constant space current; the measured Ig2 hump of
 > Theory.pdf Fig. 14 is exactly this term). NB Reefman's own TubeLib.inc
@@ -2247,6 +2323,7 @@ analytic grid current, current conservation by construction.
 - Variable-mu (dual-section cathode) — after Reefman's approach
 - Unified framework — one equation set for triode/pentode/beam tetrode/variable-mu
 - Region A correction for triodes (from Koren's `√(Kvb + Va²)`)
+- A cut-off bend that widens with the anode voltage, for triodes (§3.4)
 
 **Pentode equations (summary, Kp-normalized):**
 ```
@@ -2259,9 +2336,10 @@ IPK     = I_thr · α
 IG2K    = I_thr · (1 − α)
 ```
 
-Note: Triode path uses original Dempwolf `ln(1+exp(C·x))/C` form.
+Note: the triode path is `w·ln(1+exp(x/w))`, `w = 1/C + Kw·Va` — the
+original Dempwolf `ln(1+exp(C·x))/C` at `Kw = 0`.
 
-**Parameters:** 8 (triode) / 12 (pentode) / 15 (variable-mu) / 17 (beam tetrode).
+**Parameters:** 9 (triode) / 12 (pentode) / 15 (variable-mu) / 17 (beam tetrode).
 
 **Status:** Fully implemented in `lm19/dempwolf.py` with 94 tests.
 
@@ -2270,7 +2348,7 @@ Note: Triode path uses original Dempwolf `ln(1+exp(C·x))/C` form.
 | Aspect                   | Koren          | Derk              | DerkE             | Dempwolf v1        | **Dempwolf v2**    |
 |--------------------------|----------------|-------------------|-------------------|--------------------|--------------------|
 | **Cathode emission**     |                |                   |                   |                    |                    |
-| Softplus form            | `ln(1+exp(…))` | `ln(1+exp(…))`    | `ln(1+exp(…))`    | `ln(1+exp(…))/C`  | tri: `ln(…)/C`, pent: `(Vg2/C)·ln(…)` |
+| Softplus form            | `ln(1+exp(…))` | `ln(1+exp(…))`    | `ln(1+exp(…))`    | `ln(1+exp(…))/C`  | tri: `(1/C+Kw·Va)·ln(…)`, pent: `(Vg2/C)·ln(…)` |
 | Scale / perveance        | `1/Kg1`        | `1/Kg1`           | `1/Kg1`           | `G`                | `G`                |
 | Exponent                 | `Ex` on E1     | `Ex` on E1        | `Ex` on E1        | `γ` on softplus    | `γ` on softplus    |
 | Controlling electrode    | Va (triode), Vg2 (pent.) | Vg2       | Vg2               | Vp (tri.), Vg2 (p.)| Vp (tri.), Vg2 (p.)|
@@ -2313,7 +2391,7 @@ Note: Triode path uses original Dempwolf `ln(1+exp(C·x))/C` form.
 
 |                   | Koren | Derk   | DerkE  | Derk+SE | DerkE+SE | Dempwolf v1 | **Dempwolf v2** |
 |-------------------|:-----:|:------:|:------:|:-------:|:--------:|:-----------:|:---------------:|
-| Triode            | 5     | 5      | 5      | 5       | 5        | 8           | **8**           |
+| Triode            | 5     | 5      | 5      | 5       | 5        | 8           | **9**           |
 | Pentode           | 6     | 9      | 9      | 9       | 9        | 10          | **12**          |
 | Beam tetrode      | 6     | —      | 9      | 14      | 14       | 12          | **17**          |
 | Variable-mu pent. | —     | 12     | 12     | 17      | 17       | 13          | **15**          |
@@ -2585,9 +2663,10 @@ THD depends on higher-order derivatives of the transfer function.
 | Derk/DerkE  | ✅ Good      | Consistent I-V scaling                |
 | Dempwolf v2 | ✅ Good      | Adaptive knee → correct at all biases |
 
-For single-ended Class A triode amplifiers, all models give similar
-THD because the operating point is far from the knee. Differences
-appear in:
+For single-ended Class A triode amplifiers, Koren and Dempwolf v2 give
+similar THD: both let the cut-off widen with the anode voltage, and the
+second harmonic of a triode stage is made of that (§3.4; the published
+Dempwolf triode, without it, reads about half). Differences appear in:
 
 - **Push-pull Class AB:** Load line crosses the knee region. Adaptive
   knee (Dempwolf v2) gives the most accurate crossover distortion.
@@ -2667,7 +2746,7 @@ For LM19 SPICE export (built-in fitter):
 ### 17.6 Migration Path
 
 1. **Now:** .utd export → access to ExtractModel ecosystem (zero effort)
-2. **Now:** Koren fitter (already implemented in `spice_export.py`)
+2. **Now:** Koren fitter (already implemented: `fit_koren()` in `tube_sim.py`)
 3. **Future:** Dempwolf v2 model functions (for amplifier analysis)
 4. **Future:** Dempwolf v2 fitter (phased, as described in §10, §14.6)
 5. **Future:** Dempwolf v2 SPICE subcircuit export

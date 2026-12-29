@@ -1,7 +1,5 @@
-"""Unit tests for lm19/import_helpers.py — pure, Qt-free import helpers.
-
-Previously untested (blind zone, audit-tests).
-"""
+"""Unit tests for lm19/import_helpers.py — pure, Qt-free import helpers."""
+from i18n_setup import translator_for
 from lm19.import_helpers import (
     build_csv_description,
     build_utd_description,
@@ -14,23 +12,26 @@ from lm19.constants import (
     TOPOLOGY_TRIODE,
     TOPOLOGY_TRIODE_CONNECTED,
 )
+from lm19.utracer_export import UTD_OUTPUT, UTD_TRANSFER
+
+EN = translator_for("en")
 
 
 class TestImportTopologyPayload:
     def test_triode(self):
-        p = import_topology_payload("triode")
+        p = import_topology_payload(TOPOLOGY_TRIODE)
         assert p["topology"] == TOPOLOGY_TRIODE
         assert p["scan"]["ug2_mode"] == TOPOLOGY_TRIODE
         assert p["scan"]["ug2_track_ua"] is False
 
     def test_triode_connected_is_pentode_topology_tracking_ua(self):
-        p = import_topology_payload("triode_connected")
+        p = import_topology_payload(TOPOLOGY_TRIODE_CONNECTED)
         assert p["topology"] == TOPOLOGY_PENTODE
         assert p["scan"]["ug2_mode"] == TOPOLOGY_TRIODE_CONNECTED
         assert p["scan"]["ug2_track_ua"] is True
 
     def test_pentode(self):
-        p = import_topology_payload("pentode")
+        p = import_topology_payload(TOPOLOGY_PENTODE)
         assert p["topology"] == TOPOLOGY_PENTODE
         assert p["scan"]["ug2_track_ua"] is False
 
@@ -65,22 +66,23 @@ class TestDescriptions:
     def test_utd_description_includes_fields(self):
         d = build_utd_description(
             "/x/foo.utd",
-            {"format": "pentode", "has_is": True,
-             "x_values": [1, 2], "step_values": [1]},
-            250.0,
+            {"format": UTD_TRANSFER, "has_is": True, "x_values": [1, 2], "step_values": [1]},
+            250.0, EN,
         )
         assert "foo.utd" in d
-        assert "pentode" in d
-        assert "Has Is/Ig2: yes" in d
-        assert "Guessed Vs from filename: 250 V" in d
+        assert EN("utd.Transfer_curves") in d and EN("utd.Output_curves") not in d
+        assert EN("import.Desc_with_is") in d
+        assert EN("import.Desc_matrix", rows=2, columns=1) in d
+        assert EN("import.Desc_vs_guessed", vs="250") in d
 
     def test_utd_description_omits_vs_when_zero(self):
-        d = build_utd_description("/x/foo.utd", {}, 0.0)
-        assert "Guessed Vs" not in d
-        assert "Has Is/Ig2: no" in d  # missing has_is → falsy → "no"
+        d = build_utd_description("/x/foo.utd", {"format": UTD_OUTPUT}, 0.0, EN)
+        assert EN("import.Desc_vs_guessed", vs="0") not in d
+        assert EN("import.Desc_without_is") in d
+        assert EN("utd.Output_curves") in d
 
     def test_csv_description_header_and_comments(self):
-        d = build_csv_description("/x/data.csv", "# Tube: 6L6\nUa,Ia\n1,2")
+        d = build_csv_description("/x/data.csv", "# Tube: 6L6\nUa,Ia\n1,2", EN)
         assert "data.csv" in d
-        assert "Header: Ua,Ia" in d
+        assert EN("import.Desc_header", header="Ua,Ia") in d
         assert "Tube: 6L6" in d

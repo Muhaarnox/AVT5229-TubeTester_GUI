@@ -13,8 +13,10 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from lm19 import calibration, health_measurements, health_refs, measurements
-from lm19.io_utils import make_unique_path, write_json
+from lm19.io_utils import RecordUnreadable, append_json_line, make_unique_path, strings_at_the_head, write_json
 
 
 class TestMakeUniquePath:
@@ -156,6 +158,48 @@ class TestWriteJson:
         _assert_lf_json(p, {"k": 1})
 
 
+class TestAppendJsonLine:
+    """Contract of the writer of a file of records (JSON Lines)."""
+
+    def test_each_record_is_one_line_ended_by_lf(self, tmp_path: Path):
+        p = tmp_path / "a.jsonl"
+        append_json_line(p, {"a": 1})
+        append_json_line(p, {"b": [1, 2]})
+        raw = p.read_bytes()
+        assert b"\r" not in raw
+        assert raw.endswith(b"\n")
+        records = [json.loads(line) for line in raw.decode("utf-8").splitlines()]
+        assert records == [{"a": 1}, {"b": [1, 2]}]
+
+    def test_non_ascii_kept_verbatim(self, tmp_path: Path):
+        value = "".join(chr(c) for c in (0x141, 0xF3, 0x64, 0x17A))  # native-script sample
+        p = tmp_path / "a.jsonl"
+        append_json_line(p, {"name": value})
+        assert value in p.read_text(encoding="utf-8")
+
+    def test_default_turns_what_json_cannot_hold(self, tmp_path: Path):
+        p = tmp_path / "a.jsonl"
+        append_json_line(p, {"where": tmp_path}, default=str)
+        assert json.loads(p.read_text(encoding="utf-8")) == {"where": str(tmp_path)}
+
+
+class TestTheHeadOfAFile:
+
+    def test_only_what_stands_before_the_points_is_of_the_file(self, tmp_path: Path) -> None:
+        path = tmp_path / "scan.json"
+        path.write_text(json.dumps({"lamp_id": "L1", "count": 3, "points": [{"name": "a point", "lamp_id": "L9"}],
+                                    "timestamp": "2026-12-01"}), encoding="utf-8")
+        assert strings_at_the_head(path, ("lamp_id", "name", "timestamp", "count"), before="points") == {"lamp_id": "L1"}
+
+    def test_a_string_that_is_broken_is_an_error(self, tmp_path: Path) -> None:
+        path = tmp_path / "scan.json"
+        path.write_text('{"lamp_id": "L\\q1", "points": []}', encoding="utf-8")
+        with pytest.raises(RecordUnreadable, match="lamp_id"):
+            strings_at_the_head(path, ("lamp_id",), before="points")
+        with pytest.raises(RecordUnreadable):
+            strings_at_the_head(tmp_path / "none.json", ("lamp_id",), before="points")
+
+
 class TestJsonSaveCallSitesUseHelper:
     """Call-site pins: the helper respecting LF proves nothing about the
     savers actually calling it. Each save path is exercised end-to-end and
@@ -174,42 +218,37 @@ class TestJsonSaveCallSitesUseHelper:
         "points": [{"ua": 250.0, "ug1": -7.0, "ia": 48.0}],
     }
 
-    def test_save_measurement_writes_lf(self, tmp_path: Path, monkeypatch):
-        monkeypatch.setattr(measurements, "_root", lambda: tmp_path)
+    def test_save_measurement_writes_lf(self):
         path = measurements.save_measurement("EL84", "L1", dict(self._MEASUREMENT))
         raw = path.read_bytes()
         assert b"\r" not in raw and raw.endswith(b"\n")
 
-    def test_save_imported_measurement_writes_lf(self, tmp_path: Path, monkeypatch):
-        monkeypatch.setattr(measurements, "_root", lambda: tmp_path)
+    def test_save_imported_measurement_writes_lf(self):
         path = measurements.save_imported_measurement(
             "EL84", "L1", dict(self._MEASUREMENT), source="utd", source_stem="s1")
         raw = path.read_bytes()
         assert b"\r" not in raw and raw.endswith(b"\n")
 
-    def test_save_health_measurement_writes_lf(self, tmp_path: Path, monkeypatch):
-        monkeypatch.setattr(health_measurements, "_root", lambda: tmp_path)
+    def test_save_health_measurement_writes_lf(self):
         path = health_measurements.save_health_measurement(
             "EL84", "L1", dict(self._MEASUREMENT))
         raw = path.read_bytes()
         assert b"\r" not in raw and raw.endswith(b"\n")
 
-    def test_health_ref_savers_write_lf(self, tmp_path: Path, monkeypatch):
-        monkeypatch.setattr(health_refs, "_root", lambda: tmp_path)
+    def test_health_ref_savers_write_lf(self):
         type_path = health_refs.save_type_ref("EL84", "ref1", {"emission_ratio": 0.9})
         pers_path = health_refs.save_personal_baseline("EL84", "L1", {"ia": 48.0})
         for p in (type_path, pers_path):
             raw = p.read_bytes()
             assert b"\r" not in raw and raw.endswith(b"\n"), p
 
-    def test_set_active_type_ref_rewrite_keeps_lf(self, tmp_path: Path, monkeypatch):
+    def test_set_active_type_ref_rewrite_keeps_lf(self, stores: Path):
         """The rewrite path (load → flag → save) is a separate call site
         from save_type_ref and flipped EOL independently."""
-        monkeypatch.setattr(health_refs, "_root", lambda: tmp_path)
         health_refs.save_type_ref("EL84", "ref1", {"emission_ratio": 0.9})
         health_refs.save_type_ref("EL84", "ref2", {"emission_ratio": 1.1})
         health_refs.set_active_type_ref("EL84", "ref2")
-        for p in sorted((tmp_path / "config" / "health_refs" / "type" / "EL84").glob("*.json")):
+        for p in sorted((stores / "config" / "health_refs" / "type" / "EL84").glob("*.json")):
             raw = p.read_bytes()
             assert b"\r" not in raw and raw.endswith(b"\n"), p
 

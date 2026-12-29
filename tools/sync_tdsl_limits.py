@@ -1,7 +1,16 @@
+"""Fetch the limits of config/lamp_limits.json from TDSL.
+
+The cards and their limits are made from the data sheets (the entries of
+lamp_limits.json name them). TDSL differs from the sheets in many places,
+so the run is refused without --force-overwrite.
+"""
+
+import argparse
 import json
 import re
 import sys
 from pathlib import Path
+from typing import Optional, Sequence
 from urllib.parse import quote
 from urllib.request import urlopen
 
@@ -10,7 +19,9 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from lm19.io_utils import write_json
-from lm19.tube_params import lookup_tube
+from lm19.tube_params import lookup_tube, names_of_set, reference_borrowed_from
+from lm19.constants import TOPOLOGY_PENTODE
+from tools._curated import add_force_flag, refuse
 
 LAMPS_PATH = ROOT / "config" / "lamps.json"
 LIMITS_PATH = ROOT / "config" / "lamp_limits.json"
@@ -90,7 +101,17 @@ def _load_json(path: Path):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def main() -> None:
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Fetch the limits of config/lamp_limits.json from TDSL.")
+    add_force_flag(parser, "limits read from the data sheets are replaced by "
+                           "those of TDSL")
+    args = parser.parse_args(argv)
+    if LIMITS_PATH.exists() and not args.force_overwrite:
+        return refuse([LIMITS_PATH], "Its values are read from the data sheets "
+                                     "named in it; TDSL differs from them in many "
+                                     "places.")
+
     lamps = _load_json(LAMPS_PATH)["lamps"]
     limits_data = _load_json(LIMITS_PATH)
     limits = limits_data.get("limits", {})
@@ -110,9 +131,10 @@ def main() -> None:
             continue
         candidates = [primary, tube_type]
         ref = lookup_tube(tube_type)
-        if ref:
-            candidates.append(ref.name)
-            candidates.extend(ref.aliases)
+        # a tube whose model stands in for this one is another tube, with
+        # ratings of its own
+        if ref and reference_borrowed_from(tube_type) is None:
+            candidates.extend(names_of_set(ref.name))
         # de-dup, keep order
         seen = set()
         candidates = [x for x in candidates if x and not (x in seen or seen.add(x))]
@@ -159,13 +181,13 @@ def main() -> None:
         if ratings["ik_max_ma"] is not None:
             entry["ia_max"] = ratings["ik_max_ma"]
             changed = True
-        if lamp.get("topology") == "pentode":
+        if lamp.get("topology") == TOPOLOGY_PENTODE:
             if ratings["Pig2_max"] is not None:
                 entry["Pig2_max"] = ratings["Pig2_max"]
                 changed = True
             if ratings["ug2_max"] is not None:
                 # Vg2MaxV used to be parsed and silently dropped
-                # (ML-131) — the per-lamp screen-voltage cap never reached
+                # — the per-lamp screen-voltage cap never reached
                 # the loader/UI chain.
                 entry["ug2_max"] = ratings["ug2_max"]
                 changed = True
@@ -182,7 +204,8 @@ def main() -> None:
     print(f"Unresolved: {len(unresolved)}")
     for tube_type, reason in unresolved[:40]:
         print(f" - {tube_type}: {reason}")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

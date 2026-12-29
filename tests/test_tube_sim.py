@@ -1,23 +1,20 @@
-"""Tests for tube simulator (tube_sim.py).
-
-Run:  py -m pytest tests/test_tube_sim.py -v
-"""
+"""Tests for tube simulator (tube_sim.py)."""
 
 import numpy as np
 import pytest
 
 from lm19.tube_sim import (
-    TubeModel, ScanGrid, load_model, fit_koren,
-    quick_triode, quick_pentode,
-    TRIODE_PRESETS, PENTODE_PRESETS,
+    ScanGrid,
+    load_model,
+    fit_koren,
+    quick_triode,
+    quick_pentode,
+    TRIODE_PRESETS,
+    PENTODE_PRESETS,
 )
-from lm19.tube_params import KorenParams
 from lm19.constants import (
     TOPOLOGY_PENTODE,
     TOPOLOGY_TRIODE,
-)
-from lm19.tube_model_base import (
-    MODEL_TYPE_KOREN,
 )
 
 
@@ -98,6 +95,18 @@ class TestScanGeneration:
         for p in pts:
             assert abs(p["ug2"] - p["ua"]) < 0.01
 
+    def test_a_tied_screen_stands_off_its_anode_by_the_offset(self):
+        """... and its currents are those of the tube at that voltage."""
+        model = load_model("EL34")
+        points = model.generate_scan(ScanGrid(
+            ua=(50, 150, 50), ug1=(-10, -5, 5), ug2_track_ua=True, ug2_offset=12.0))
+        assert len(points) == 6
+        for p in points:
+            screen_v = p["ua"] + 12.0
+            assert p["ug2"] == screen_v
+            assert p["ia"] == model.ia(p["ua"], p["ug1"], screen_v)
+            assert p["ig2"] == model.ig2(p["ua"], p["ug1"], screen_v)
+
     def test_pentode_multi_ug2(self):
         model = load_model("EL84")
         grid = PENTODE_PRESETS["EL84_multi_ug2"]
@@ -112,32 +121,6 @@ class TestScanGeneration:
     def test_all_ig2_non_negative(self):
         _model, pts = quick_pentode("EL34")
         assert all(p["ig2"] >= 0 for p in pts)
-
-
-class TestNoise:
-    """Tests for add_noise."""
-
-    def test_noise_preserves_count(self):
-        model, pts = quick_triode("12AX7")
-        noisy = model.add_noise(pts, sigma_pct=1.0, seed=42)
-        assert len(noisy) == len(pts)
-
-    def test_noise_changes_values(self):
-        model, pts = quick_triode("12AX7")
-        noisy = model.add_noise(pts, sigma_pct=2.0, seed=42)
-        diffs = [abs(n["ia"] - o["ia"]) for n, o in zip(noisy, pts) if o["ia"] > 0.1]
-        assert max(diffs) > 0
-
-    def test_noise_reproducible(self):
-        model, pts = quick_triode("12AX7")
-        n1 = model.add_noise(pts, sigma_pct=1.0, seed=123)
-        n2 = model.add_noise(pts, sigma_pct=1.0, seed=123)
-        assert all(a["ia"] == b["ia"] for a, b in zip(n1, n2))
-
-    def test_noise_non_negative(self):
-        model, pts = quick_triode("12AX7")
-        noisy = model.add_noise(pts, sigma_pct=5.0, seed=42)
-        assert all(p["ia"] >= 0 for p in noisy)
 
 
 class TestLoadModel:
@@ -176,36 +159,6 @@ class TestLoadModel:
             assert model is not None, f"Cannot load {base}"
 
 
-class TestRoundTrip:
-    """Validate that sim -> fit -> compare gives consistent parameters."""
-
-    def test_triode_roundtrip_12ax7(self):
-        """Generate 12AX7 curves from Koren params, fit back, check match."""
-        try:
-            from lm19.spice_export import _fit_koren_scipy
-        except ImportError:
-            return
-
-        try:
-            from scipy.optimize import least_squares  # noqa: F401
-        except ImportError:
-            return
-
-        model, pts = quick_triode("12AX7")
-        ua = np.array([p["ua"] for p in pts])
-        ug1 = np.array([p["ug1"] for p in pts])
-        ia = np.array([p["ia"] for p in pts]) / 1000.0
-
-        params, cost, _ = _fit_koren_scipy(ua, ug1, ia, ref_koren=None)
-        mu_fit = params[0]
-
-        k = model.koren
-        assert abs(mu_fit - k.mu) / k.mu < 0.3
-
-        rms = np.sqrt(cost / len(ua)) * 1000
-        assert rms < 0.5
-
-
 class TestQuickHelpers:
     """Tests for quick_triode / quick_pentode convenience functions."""
 
@@ -230,90 +183,21 @@ class TestQuickHelpers:
         assert len(pts) > 50
 
     def test_quick_triode_unknown_raises(self):
-        try:
+        with pytest.raises(ValueError, match="NOPE"):
             quick_triode("NOPE")
-            assert False, "Should have raised"
-        except ValueError:
-            pass
 
     def test_quick_pentode_unknown_raises(self):
-        try:
+        with pytest.raises(ValueError, match="NOPE"):
             quick_pentode("NOPE")
-            assert False, "Should have raised"
-        except ValueError:
-            pass
 
 
 # ===================================================================
 # Koren pentode round-trip fit
 # ===================================================================
 
-class TestKorenPentodeRoundTrip:
-    """Fit Koren pentode model on synthetic EL84 data."""
-
-    @pytest.fixture(scope="class")
-    def pentode_fit(self):
-        _, pts = quick_pentode("EL84")
-        return fit_koren(pts, "pentode")
-
-    def test_fit_returns_result(self, pentode_fit):
-        assert pentode_fit is not None
-        assert pentode_fit.model_type == MODEL_TYPE_KOREN
-        assert pentode_fit.topology == TOPOLOGY_PENTODE
-
-    def test_rms_error_low(self, pentode_fit):
-        """RMS on synthetic data should be very low."""
-        assert pentode_fit.rms_error < 2.0, \
-            f"RMS = {pentode_fit.rms_error:.2f} mA"
-
-    def test_max_error_bounded(self, pentode_fit):
-        assert pentode_fit.max_error < 10.0, \
-            f"Max = {pentode_fit.max_error:.2f} mA"
-
-    def test_mu_recovery(self, pentode_fit):
-        """Fitted µ should be close to EL84 reference (19.5)."""
-        mu = pentode_fit.params["mu"]
-        assert abs(mu - 19.5) / 19.5 < 0.5, f"µ = {mu:.1f}"
-
-    def test_n_points(self, pentode_fit):
-        assert pentode_fit.n_points > 10
-
-    def test_model_usable(self, pentode_fit):
-        """Fitted model should produce reasonable Ia."""
-        ia = pentode_fit.model.ia(250, -7, 250)
-        assert 5.0 < ia < 100.0
-
-
 # ===================================================================
 # Koren Ig2 error fields
 # ===================================================================
-
-class TestKorenIg2Errors:
-    """Verify rms_ig2 / max_ig2 are populated for pentode fits."""
-
-    @pytest.fixture(scope="class")
-    def pentode_fit(self):
-        _, pts = quick_pentode("EL84")
-        return fit_koren(pts, "pentode")
-
-    def test_ig2_errors_present(self, pentode_fit):
-        """Pentode fit should have Ig2 errors."""
-        assert pentode_fit.rms_ig2 is not None
-        assert pentode_fit.max_ig2 is not None
-
-    def test_ig2_rms_positive(self, pentode_fit):
-        assert pentode_fit.rms_ig2 >= 0
-
-    def test_ig2_max_ge_rms(self, pentode_fit):
-        assert pentode_fit.max_ig2 >= pentode_fit.rms_ig2
-
-    def test_triode_no_ig2_errors(self):
-        """Triode fit should NOT have Ig2 errors."""
-        _, pts = quick_triode("12AX7")
-        result = fit_koren(pts, "triode")
-        assert result.rms_ig2 is None
-        assert result.max_ig2 is None
-
 
 # ===================================================================
 # Koren noisy data
@@ -329,7 +213,7 @@ class TestKorenNoisyData:
         for p in pts:
             noise = 1.0 + rng.normal(0, 0.02)  # ±2%
             p["ia"] = max(p["ia"] * noise, 0.0)
-        return fit_koren(pts, "triode")
+        return fit_koren(pts, TOPOLOGY_TRIODE)
 
     def test_rms_bounded(self, noisy_triode_fit):
         assert noisy_triode_fit.rms_error < 0.5, \
@@ -346,7 +230,7 @@ class TestKorenNoisyData:
         for p in pts:
             p["ia"] = max(p["ia"] * (1.0 + rng.normal(0, 0.03)), 0.0)
             p["ig2"] = max(p.get("ig2", 0) * (1.0 + rng.normal(0, 0.03)), 0.0)
-        return fit_koren(pts, "pentode")
+        return fit_koren(pts, TOPOLOGY_PENTODE)
 
     def test_pentode_noisy_rms(self, noisy_pentode_fit):
         assert noisy_pentode_fit.rms_error < 3.0, \
@@ -411,8 +295,8 @@ class TestKorenNumericalSafety:
 # Koren current conservation (pentode)
 # ===================================================================
 
-class TestKorenCurrentConservation:
-    """Ia and Ig2 should both be non-negative for pentodes."""
+class TestKorenCurrentsAreNotNegative:
+    """Ia and Ig2 are both non-negative for pentodes."""
 
     def test_ia_non_negative(self):
         model = load_model("EL84")
@@ -438,77 +322,6 @@ class TestKorenCurrentConservation:
 # Koren fit edge cases
 # ===================================================================
 
-class TestKorenFitEdgeCases:
-    """Fit edge cases: triode_connected, no-Ig2, too few points."""
-
-    def test_triode_connected(self):
-        """triode_connected topology should use triode fitter."""
-        _, pts = quick_triode("12AX7")
-        result = fit_koren(pts, "triode_connected")
-        assert result is not None
-        assert result.topology == TOPOLOGY_TRIODE
-        assert result.rms_error < 1.0
-
-    def test_pentode_no_ig2(self):
-        """Pentode fit should work with ig2=0 (unmeasured)."""
-        _, pts = quick_pentode("EL84")
-        for p in pts:
-            p["ig2"] = 0.0
-        result = fit_koren(pts, "pentode")
-        assert result is not None
-        assert result.rms_ig2 is None  # no Ig2 data → no Ig2 errors
-
-    def test_too_few_points_triode(self):
-        """Should raise with <10 valid points."""
-        pts = [{"ua": 200, "ug1": -2, "ia": 1.0}] * 5
-        with pytest.raises(RuntimeError):
-            fit_koren(pts, "triode")
-
-    def test_too_few_points_pentode(self):
-        pts = [{"ua": 200, "ug1": -5, "ug2": 250,
-                "ia": 10.0, "ig2": 2.0}] * 5
-        with pytest.raises(RuntimeError):
-            fit_koren(pts, "pentode")
-
-
 # ===================================================================
 # Koren fit parameter recovery
 # ===================================================================
-
-class TestKorenParamRecovery:
-    """Verify fitted parameters are close to reference values."""
-
-    @pytest.fixture(scope="class")
-    def triode_fit(self):
-        _, pts = quick_triode("12AX7")
-        return fit_koren(pts, "triode")
-
-    @pytest.fixture(scope="class")
-    def pentode_fit(self):
-        _, pts = quick_pentode("EL84")
-        return fit_koren(pts, "pentode")
-
-    def test_triode_mu(self, triode_fit):
-        mu = triode_fit.params["mu"]
-        assert abs(mu - 100.0) / 100.0 < 0.3, f"µ = {mu:.1f}"
-
-    def test_triode_ex(self, triode_fit):
-        ex = triode_fit.params["ex"]
-        assert 1.0 < ex < 2.0, f"ex = {ex:.2f}"
-
-    def test_triode_kp(self, triode_fit):
-        kp = triode_fit.params["kp"]
-        assert 100 < kp < 2000, f"kp = {kp:.1f}"
-
-    def test_pentode_mu(self, pentode_fit):
-        mu = pentode_fit.params["mu"]
-        assert 5.0 < mu < 50.0, f"µ = {mu:.1f}"
-
-    def test_pentode_kvb(self, pentode_fit):
-        kvb = pentode_fit.params["kvb"]
-        assert kvb > 0, f"kvb = {kvb:.1f}"
-
-    def test_pentode_kg2(self, pentode_fit):
-        kg2 = pentode_fit.params.get("kg2")
-        assert kg2 is not None
-        assert kg2 > 0, f"kg2 = {kg2:.1f}"

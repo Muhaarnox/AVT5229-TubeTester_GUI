@@ -1,16 +1,15 @@
 """Absolute datasheet pins for transformer stages (EL84).
 
-A mutation/vacuity audit showed the project's documented datasheet claims
-(EL84 PP 17 W @ ~9% THD etc.) had no absolute assertion behind them — the
-only absolute PP pin ran at a hot bias with no THD check. These tests pin
+The documented datasheet claims (EL84 PP 17 W @ ~9% THD etc.) need an
+absolute assertion behind them, with the THD, at the bias of the sheet.
+These tests pin
 Pout AND THD at the DOCUMENTED datasheet operating points, with tolerances
 wide enough for model error but narrow enough to kill physics regressions
 (AC-line sign, Q-point placement, ra_per_tube, UL wiring all land far
 outside the bands).
 
-References (external_sources/lamp_datasheets, LAMP_DATASHEETS.md;
-true operating rows verified against the primary source,
-docs/KOREN_KNEE_RESEARCH.md):
+References (external_sources/lamp_datasheets, LAMP_DATASHEETS.md; the
+operating rows are those of the primary source):
   - Philips EL84 PP (Jan-1969 p.4): Va=Vg2=300 V, Iq≈36 mA/tube,
     Ra-a=8 kΩ, Vi=10 Vrms → Wo=17 W @ dtot=4% (class B row: fixed
     bias −14.7 V, same drive/output).
@@ -21,20 +20,13 @@ joint ideal-OPT PP solver): PP at the historical pin
 conditions (−11 V, ±9 V): pout_mw 14.7 W @ 9.7%; SE 5.71 W @ 12.2%
 (datasheet-exact power). At the TRUE datasheet row the reference is
 pinned by TestEl84ReferenceCalibration below.
-(History: the former fixed-Ra_aa/4 per-tube solve gave PP 15.8 W —
-the joint solve models the impedance kink exactly; the rev-32
-EL34-template reference (kvb=48) gave PP 11.8 W @ 11.3% and SE
-5.0 W @ 12.7% — the soft knee, since recalibrated.)
 """
 
 from __future__ import annotations
 
 import os
-import sys
 
 import pytest
-
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from lm19.amplifier import (
     PushPullLoadLine,
@@ -58,7 +50,7 @@ _POUT_TOL = 0.40
 _PP_THD_BAND_PCT = (5.0, 13.0)     # calibrated model: 9.7% @ ±9 V
 _SE_THD_BAND_PCT = (7.0, 18.0)     # calibrated model: 12.2%
 # TestEl84ReferenceCalibration bands — sized to kill the plausible
-# wrong parameter sets measured in KOREN_KNEE_RESEARCH.md:
+# wrong parameter sets (measured with tools/koren_knee_research.py):
 #   rev-32 EL34-template (kvb=48): knee rms 27%, P1 15.1 W, THD 5.24%
 #   kg1 unrescaled (650 @ kvb=20): grid anchor +6.4%
 #   published SMB-2008 (kvb=17.9): grid anchor +11%, knee rms 11%
@@ -102,8 +94,8 @@ class TestEl84SeXfmrDatasheetPin:
         5.7 W @ 10%. Calibrated model: 5.71 W @ 12.2% (power
         datasheet-exact). Runs the full transformer pipeline (DC
         Q-point + AC line through it) — integration-level kill for
-        AC-line regressions that unit tests of ia_at_ua_ac cannot see
-        (production uses internal closures)."""
+        regressions of the AC line, which the methods build for
+        themselves."""
         ll = TransformerLoadLine(ub=250.0, ra_dc=0.1, ra_ac=5.2)
         d = compute_distortion_dft(
             el84, ll, ug1_bias=-6.5, half_swing=6.5, ug2=250.0, ub=250.0)
@@ -119,9 +111,8 @@ class TestEl84SeXfmrDatasheetPin:
         assert _SE_THD_BAND_PCT[0] <= d["thd"] <= _SE_THD_BAND_PCT[1], d["thd"]
 
     def test_se_xfmr_swing_exceeds_supply(self, el84) -> None:
-        """The anode waveform must swing ABOVE Ub (the transformer
-        physics the whole #10/M3 story is about) — ua_max from the DFT
-        solve, not from a unit formula."""
+        """The anode of a transformer stage swings ABOVE Ub — ua_max is of
+        the DFT solve, not of a unit formula."""
         ll = TransformerLoadLine(ub=250.0, ra_dc=0.1, ra_ac=5.2)
         d = compute_distortion_dft(
             el84, ll, ug1_bias=-6.5, half_swing=6.5, ug2=250.0, ub=250.0)
@@ -144,7 +135,7 @@ class TestPpJointSolveKink:
 
     def _solve(self, el84, bias: float, swing: float, n: int = 64):
         import numpy as np
-        from lm19.amplifier.distortion import _pp_joint_solve_vec
+        from lm19.amplifier.circuit_solver import _pp_joint_solve_vec
         from lm19.tube_model_base import model_ia_array
 
         ug2 = 300.0
@@ -192,8 +183,7 @@ class TestPpJointSolveKink:
 
 
 class TestOtherPentodeReferencesSanity:
-    """Coarse sanity pins of the EL34/6L6/KT88 references (see
-    KOREN_KNEE_RESEARCH.md, other-tubes section): the sets are genuine
+    """Coarse sanity pins of the EL34/6L6/KT88 references: the sets are genuine
     Koren publications, uniformly 'hot' at +4..+15% against datasheet
     printed tables (bogey spread; knee shapes are healthy — NOT the
     EL84 disease), hence the wide band (+-25%): the pin only catches
@@ -229,8 +219,7 @@ class TestOtherPentodeReferencesSanity:
 
 
 class TestEl84ReferenceCalibration:
-    """Pins the knee-recalibrated EL84 reference (A1,
-    docs/KOREN_KNEE_RESEARCH.md): kvb 48→20 + kg1 650→692.
+    """Pins the knee-recalibrated EL84 reference: kvb 48→20 + kg1 650→692.
 
     Anchors are imported from tools/koren_knee_research.py — the single
     source of truth for the Philips Jan-1969 readings (p.8 Vg2=300
@@ -286,7 +275,3 @@ class TestEl84ReferenceCalibration:
         assert lo < r["p1_w"] < hi, f"P1 {r['p1_w']:.2f} W"
         lo, hi = _REF_CLASSB_THD_BAND_PCT
         assert lo < r["thd"] < hi, f"THD {r['thd']:.2f}%"
-
-
-if __name__ == "__main__":
-    pytest.main([__file__, "-v"])

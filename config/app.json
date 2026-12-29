@@ -1,7 +1,6 @@
 {
   "locale": "en",
   "default_com_port": "COM5",
-  "settle_s": 0.3,
   "live_poll_ms": 500,
   "live_poll_during_test": true,
   "manual_heater_tolerance_pct": 10.0,
@@ -36,6 +35,7 @@
   "ug1_cluster_threshold": 0.3,
   "ug2_cluster_threshold": 2.0,
   "ig2_hw_margin_pct": 80,
+  "ia_hw_margin_pct": 90,
   "cal_measure_samples": 10,
   "cal_measure_interval_ms": 200,
   "debug_params": false,
@@ -46,5 +46,7 @@
   "measurements_dir": "measurements",
   "health_measurements_dir": "health_measurements",
   "health_refs_dir": "config/health_refs",
-  "compare_matching_algorithm": "optimal"
+  "datasheets_dir": "external_sources/lamp_datasheets",
+  "compare_matching_algorithm": "optimal",
+  "compare_matching_group_rule": "least_spread"
 }

@@ -1,7 +1,7 @@
 # Amplifier Theory Appendix
 
 This appendix consolidates theory references used by amplifier analysis.
-Source entries below are duplicated from `lm19_app/external_sources/SOURCES_INDEX.md`
+Source entries below are duplicated from `external_sources/SOURCES_INDEX.md`
 for convenient traceability in amplifier documentation.
 
 ## References (from SOURCES_INDEX)
@@ -10,196 +10,214 @@ for convenient traceability in amplifier documentation.
 - url: <https://worldradiohistory.com/ENCYCLOPEDIAS/Radiotron-Designers-Handbook-4th-Edition-1953.pdf>
 - type: theory
 - used_in:
-  - `lm19_app/lm19/amplifier/`
-  - `lm19_app/docs/AMPLIFIER_ANALYSIS_PLAN.md`
-  - `lm19_app/docs/AMPLIFIER_THEORY_APPENDIX.md`
+  - `lm19/amplifier/`
+  - `docs/AMPLIFIER_THEORY_APPENDIX.md`
 - note: Primary reference for 5-point distortion, SE gain/Zout, CF, PP theory.
 
 ### ResearchGate — Methods for Computing Harmonic Distortion (paper) [ResearchGate]
 - url: <https://www.researchgate.net/publication/242307545_METHODS_FOR_COMPUTING_HARMONIC_DISTORTION_IN_LOW_FREQUENCY_POWER_AMPLIFIER>
 - type: theory
 - used_in:
-  - `lm19_app/lm19/amplifier/`
-  - `lm19_app/docs/AMPLIFIER_THEORY_APPENDIX.md`
+  - `lm19/amplifier/`
+  - `docs/AMPLIFIER_THEORY_APPENDIX.md`
 - note: Cross-check for selected-ordinate methods (3/5/7/11-point) and HD formulas.
 
 ### Terman — Electronic and Radio Engineering, 4th ed. (1955) [Terman]
 - url: n/a (book: Terman F.E., McGraw-Hill, 1955)
 - type: theory
 - used_in:
-  - `lm19_app/lm19/amplifier/`
-  - `lm19_app/docs/AMPLIFIER_ANALYSIS_PLAN.md`
-  - `lm19_app/docs/AMPLIFIER_THEORY_APPENDIX.md`
+  - `lm19/amplifier/`
+  - `docs/AMPLIFIER_THEORY_APPENDIX.md`
 - note: Independent reference for selected-ordinate harmonic analysis, IMD, tube small-signal model.
 
 ### Valley & Wallman — Vacuum Tube Amplifiers (MIT Rad. Lab. Vol. 18, 1948) [V&W]
 - url: <https://archive.org/details/MITRadiationLaboratorySeries>
 - type: theory
 - used_in:
-  - `lm19_app/lm19/amplifier/`
-  - `lm19_app/docs/AMPLIFIER_ANALYSIS_PLAN.md`
-  - `lm19_app/docs/AMPLIFIER_THEORY_APPENDIX.md`
+  - `lm19/amplifier/`
+  - `docs/AMPLIFIER_THEORY_APPENDIX.md`
 - note: Foundation for small-signal derivations (Av, Zout, Thevenin/Norton equivalents).
 
 ### Blencowe — Designing Tube Preamps for Guitar and Bass, 2nd ed. (2012) [Blencowe]
 - url: n/a (book: Merlin Blencowe, 2012)
 - type: theory
 - used_in:
-  - `lm19_app/docs/AMPLIFIER_THEORY_APPENDIX.md`
+  - `docs/AMPLIFIER_THEORY_APPENDIX.md`
 - note: Supplemental reference for practical power and cathode-follower interpretations.
 
 ### Next Electronics — Harmonic Distortion in Amplifiers Tutorial [NextElectronics]
 - url: <https://next.gr/tutorials/audio-electronics/harmonic-distortion-in-amplifiers-tutorial>
 - type: theory
 - used_in:
-  - `lm19_app/lm19/amplifier/`
-  - `lm19_app/docs/AMPLIFIER_THEORY_APPENDIX.md`
+  - `lm19/amplifier/`
+  - `docs/AMPLIFIER_THEORY_APPENDIX.md`
 - note: THD/IMD definitions and Fourier/Taylor interpretation.
 
 ### TubeCad — Cathode Follower Output Stage & Simple Tube Math [TubeCad]
 - url: <https://tubecad.com/2005/June/blog0049.htm>
 - type: theory
 - used_in:
-  - `lm19_app/lm19/amplifier/`
-  - `lm19_app/docs/AMPLIFIER_ANALYSIS_PLAN.md`
-  - `lm19_app/docs/AMPLIFIER_THEORY_APPENDIX.md`
+  - `lm19/amplifier/`
+  - `docs/AMPLIFIER_THEORY_APPENDIX.md`
 - note: CF formulas for gain and output impedance.
 
 ### VTADiy — Push-Pull Loadline in Class AB [VTADiy]
 - url: <https://www.vtadiy.com/book/chapter-4-integrated-push-pull-vacuum-tube-amplifier/4-1-output-stage-or-power-stage/4-1-6-push-pull-loadline-in-class-ab/>
 - type: theory
 - used_in:
-  - `lm19_app/lm19/amplifier/`
-  - `lm19_app/docs/AMPLIFIER_ANALYSIS_PLAN.md`
-  - `lm19_app/docs/AMPLIFIER_THEORY_APPENDIX.md`
+  - `lm19/amplifier/`
+  - `docs/AMPLIFIER_THEORY_APPENDIX.md`
 - note: PP load-line and output power relationships.
 
 ### Vacuum-tube.eu — Push-Pull Transformer Impedance [VacTube]
 - url: <https://www.vacuum-tube.eu/www.voltsecond/Push-Pull_Z/Push-Pull_Pri_Z.html>
 - type: theory
 - used_in:
-  - `lm19_app/lm19/amplifier/`
-  - `lm19_app/docs/AMPLIFIER_ANALYSIS_PLAN.md`
-  - `lm19_app/docs/AMPLIFIER_THEORY_APPENDIX.md`
+  - `lm19/amplifier/`
+  - `docs/AMPLIFIER_THEORY_APPENDIX.md`
 - note: Derivation for per-tube impedance scaling (`Ra_per_tube = Ra_aa / 4`).
 
 ### DAFx-23 — A Quadric Surface Model of Vacuum Tubes for Virtual Analog Applications [DAFx23]
 - url: <https://dafx.de/paper-archive/2023/DAFx23_paper_15.pdf>
 - type: theory
 - used_in:
-  - `lm19_app/docs/AMPLIFIER_THEORY_APPENDIX.md`
+  - `docs/AMPLIFIER_THEORY_APPENDIX.md`
 - note: Modern virtual-analog tube modeling context (supplementary, not primary for classic closed-form equations).
 
 ### Aiken Amps — Designing Common-Cathode Triode Amplifiers [Aiken]
 - url: <https://www.aikenamps.com/index.php/designing-common-cathode-triode-amplifiers>
 - type: theory
 - used_in:
-  - `lm19_app/docs/AMPLIFIER_THEORY_APPENDIX.md`
+  - `docs/AMPLIFIER_THEORY_APPENDIX.md`
 - note: Practical load-line and triode-stage explanations as modern supplementary reference.
 
 ### Stanford CCRMA — Real-Time Wave Digital Simulation of Cascaded Vacuum Tube Amplifiers [StanfordWDF]
 - url: <https://ccrma.stanford.edu/~jingjiez/publications/Real-Time%20Wave%20Digital%20Simulation%20of%20Cascaded%20Vacuum%20Tube%20Amplifiers%20using%20Modified%20Blockwise%20Method.pdf>
 - type: theory
 - used_in:
-  - `lm19_app/docs/AMPLIFIER_THEORY_APPENDIX.md`
+  - `docs/AMPLIFIER_THEORY_APPENDIX.md`
 - note: Modern wave-digital simulation approach for virtual-analog tube amplifier modeling.
 
 ### IEEE — A Vacuum-Tube Guitar Amplifier Model Using Long/Short-Term Memory Networks [IEEELSTM]
 - url: <https://ieeexplore.ieee.org/document/8479039/>
 - type: theory
 - used_in:
-  - `lm19_app/docs/AMPLIFIER_THEORY_APPENDIX.md`
+  - `docs/AMPLIFIER_THEORY_APPENDIX.md`
 - note: Data-driven modern modeling direction (LSTM-based approximation of tube amplifier behavior).
 
 ### Hafler & Keroes — An Ultra-Linear Amplifier (Audio Engineering, 1951) [Hafler&Keroes]
 - url: <https://rubli.net/classic_amps/files/articles/ulamp/ulamp.htm>
 - type: theory
 - used_in:
-  - `lm19_app/docs/AMPLIFIER_THEORY_APPENDIX.md`
+  - `docs/AMPLIFIER_THEORY_APPENDIX.md`
 - note: Original UL paper. Screen tap at ~18.5% plate impedance. IM distortion minimum.
+
+### Menno van der Veen — Special Coupling Techniques Between the Valves and the Transformer (book chapter 3) [vdVeen]
+- url: <https://mennovanderveen.nl/images/producten/VDV-2100-CFB-PPS_/2018-11-09_VDV-2100-CFB__CFBH-applications.pdf>
+- type: theory
+- local_copy: `theory/vanderveen_special_coupling_techniques_ch3.pdf`
+- status: downloaded
+- role here: §15b — the general model of a stage whose screen and cathode are tied to transformer windings
+- note: One two-parameter family (screen winding `x`, cathode winding `Γ`, both relative to the anode winding) covers pentode, ultralinear, triode, cathode-feedback and unity-coupled stages. Equations 3.1.1–3.1.12; calculated and measured tables for 2×EL34.
+
+### Williamson & Walker — Amplifiers and Superlatives (Wireless World, 1952) [W&W]
+- url: <https://www.worldradiohistory.com/UK/Wireless-World/50s/Wireless-World-1952-09.pdf>
+- type: theory
+- local_copy: `theory/williamson_walker_1952_amplifiers_and_superlatives.pdf`
+- status: downloaded
+- role here: §15b — closed-form gain and output resistance of the distributed-load and cathode-coupled stages
+- note: Appendix derivations for a load shared between anode and screen and for the same winding in the cathode circuit (Acoustical / Q.U.A.D.); comparison table of triode, tetrode, distributed-load and cathode-coupled stages.
+
+### McIntosh & Gow — Description and Analysis of a New 50-Watt Amplifier Circuit (Audio Engineering, 1949) [McIntosh]
+- url: <https://www.cieri.net/Documenti/Schemi/McIntosh%20-%20Description%20and%20analysis%20of%20a%20new%2050%20watt%20tube%20amplifier%20circuit.pdf>
+- type: theory
+- local_copy: `theory/mcintosh_gow_1949_new_50w_amplifier_circuit.pdf`
+- status: downloaded
+- role here: §15b — the unity-coupled stage as the limiting case
+- note: Primary split equally between the anode and cathode circuits of each valve; removes the switching transients of class B caused by leakage inductance between primary halves.
 
 ### RCA Receiving Tube Manual, RC-30 (1975) [RCA RC-30]
 - url: <https://archive.org/details/RCA_RC-30_1975>
 - type: theory
 - used_in:
-  - `lm19_app/docs/AMPLIFIER_THEORY_APPENDIX.md`
+  - `docs/AMPLIFIER_THEORY_APPENDIX.md`
 - note: Tube data, noise characteristics, thermal derating, class A/AB/B operation.
 
 ### Mullard — Circuits for Audio Amplifiers (1963) [Mullard]
 - url: <https://www.worldradiohistory.com/BOOKSHELF-ARH/Circuits-For-Audio-Amplifiers-Mullard-1963%20.pdf>
 - type: theory
 - used_in:
-  - `lm19_app/docs/AMPLIFIER_THEORY_APPENDIX.md`
+  - `docs/AMPLIFIER_THEORY_APPENDIX.md`
 - note: Phase splitters, UL output stages, NFB design, complete amplifier circuits.
 
 ### Valve Wizard — Cathodyne Phase Inverter (Blencowe) [Blencowe cathodyne]
 - url: <https://valvewizard.co.uk/cathodyne.html>
 - type: theory
 - used_in:
-  - `lm19_app/docs/AMPLIFIER_THEORY_APPENDIX.md`
+  - `docs/AMPLIFIER_THEORY_APPENDIX.md`
 - note: Cathodyne gain mu/(mu+2), Zout differential vs common-mode, overdrive behavior.
 
 ### Valve Wizard — DC Coupled Long-Tailed Pair (Blencowe) [Blencowe LTP]
 - url: <https://www.valvewizard.co.uk/dcltp.html>
 - type: theory
 - used_in:
-  - `lm19_app/docs/AMPLIFIER_THEORY_APPENDIX.md`
+  - `docs/AMPLIFIER_THEORY_APPENDIX.md`
 - note: LTP gain A/2 per output, balance via Ra mismatch, tail resistor design.
 
 ### VTADiy — Global Negative Feedback §4.4 [VTADiy NFB]
 - url: <https://www.vtadiy.com/book/chapter-4-integrated-push-pull-vacuum-tube-amplifier/4-4-global-negative-feedback/>
 - type: theory
 - used_in:
-  - `lm19_app/docs/AMPLIFIER_THEORY_APPENDIX.md`
+  - `docs/AMPLIFIER_THEORY_APPENDIX.md`
 - note: Afb = A/(1+β*A), THD reduction, stability analysis, step network compensation.
 
 ### MIT — Johnson Noise and Shot Noise (Perepelitsa, 2006) [MIT noise]
 - url: <https://web.mit.edu/dvp/Public/noise-paper.pdf>
 - type: theory
 - used_in:
-  - `lm19_app/docs/AMPLIFIER_THEORY_APPENDIX.md`
+  - `docs/AMPLIFIER_THEORY_APPENDIX.md`
 - note: I_shot = sqrt(2*e*Idc*BW), V_johnson = sqrt(4*k*T*R*BW). Experimental verification.
 
 ### Carniti et al. — Rosenstark Extended Method (Electronics, 2025) [Rosenstark2025]
 - url: <https://www.mdpi.com/2079-9292/14/8/1558>
 - type: theory
 - used_in:
-  - `lm19_app/docs/AMPLIFIER_THEORY_APPENDIX.md`
+  - `docs/AMPLIFIER_THEORY_APPENDIX.md`
 - note: Unified gain/impedance/noise in feedback amps. Open-access.
 
 ### SB-LAB — NFB Position (Bianchini, 2025) [SB-LAB NFB 2025]
 - url: <https://www.sb-lab.eu/en/negative-feedback-and-zero-feedback-in-tube-amplifiers-my-position/>
 - type: theory
 - used_in:
-  - `lm19_app/docs/AMPLIFIER_THEORY_APPENDIX.md`
+  - `docs/AMPLIFIER_THEORY_APPENDIX.md`
 - note: Practical NFB analysis: myths, moderate feedback benefits, stability criticalities.
 
 ### SB-LAB — UL in SE Myth (Bianchini, 2025) [SB-LAB UL 2025]
 - url: <https://www.sb-lab.eu/en/the-great-myth-debunked-why-ultralinear-in-single-ended-designs-is-a-mistake/>
 - type: theory
 - used_in:
-  - `lm19_app/docs/AMPLIFIER_THEORY_APPENDIX.md`
+  - `docs/AMPLIFIER_THEORY_APPENDIX.md`
 - note: UL effective only in PP; SE+UL increases odd-harmonic distortion.
 
 ### DAFx 2022 — Neural WDF Tube Model [DAFx22]
 - url: <https://dafx.de/paper-archive/2022/papers/DAFx20in22_paper_13.pdf>
 - type: theory
 - used_in:
-  - `lm19_app/docs/AMPLIFIER_THEORY_APPENDIX.md`
+  - `docs/AMPLIFIER_THEORY_APPENDIX.md`
 - note: Neural networks in WDF for multiport tube nonlinearities.
 
 ### Cascade Tubes — EL84 SE-UL Optimization (2024) [CascadeEL84 2024]
 - url: <https://www.cascadetubes.com/2024/04/26/more-thoughts-on-the-el84-se-ul-optimization/>
 - type: theory
 - used_in:
-  - `lm19_app/docs/AMPLIFIER_THEORY_APPENDIX.md`
+  - `docs/AMPLIFIER_THEORY_APPENDIX.md`
 - note: Experimental EL84 UL data. Beam power vs pentode differences. Max 275V.
 
 ### Analog Ethos — Ultralinear Mode Explained (2024) [AnalogEthos UL 2024]
 - url: <https://www.analogethos.com/post/screen-ultralinear>
 - type: theory
 - used_in:
-  - `lm19_app/docs/AMPLIFIER_THEORY_APPENDIX.md`
+  - `docs/AMPLIFIER_THEORY_APPENDIX.md`
 - note: Modern explanation of triode/pentode/UL trade-offs. Screen tap 40-45%.
 
 ### Terman Electronic and Radio Engineering metadata pages
@@ -239,8 +257,8 @@ for convenient traceability in amplifier documentation.
 Use the following traceability chain for each non-trivial formula:
 
 - source (theory reference tag, for example `[RDH]`, `[Terman]`);
-- implemented_in (`lm19_app/lm19/amplifier/` function);
-- validated_by (`lm19_app/tests/...` test case).
+- implemented_in (`lm19/amplifier/` function);
+- validated_by (`tests/...` test case).
 
 Minimal template:
 
@@ -271,12 +289,12 @@ Derivation:
 
 Implemented in:
 
-- `lm19_app/lm19/amplifier/` -> `_numerical_gm_ra()`, `compute_stage_params()`.
+- `lm19/amplifier/` -> `_numerical_gm_ra()`, `compute_stage_params()`.
 
 Validated by:
 
-- `lm19_app/tests/test_amplifier_real_data.py`
-- `lm19_app/tests/test_amplifier_smoke.py`
+- `tests/test_amplifier_real_data.py`
+- `tests/test_amplifier_smoke.py`
 
 ### 2) 5-point selected-ordinate distortion [RDH Ch.7, Terman §13.5]
 
@@ -300,14 +318,14 @@ Distortion metrics:
 
 Implemented in:
 
-- `lm19_app/lm19/amplifier/` -> `compute_distortion()`.
+- `lm19/amplifier/` -> `compute_distortion()`.
 
 Validated by:
 
-- `lm19_app/tests/test_amplifier.py` -> `TestAnalyticalHD`.
-- `lm19_app/tests/test_amplifier.py` -> `TestDistortionGuards`.
+- `tests/test_amplifier.py` -> `TestDistortion`.
+- `tests/test_amplifier.py` -> `TestDistortionGuards`.
 
-Extended details (restored from the previous plan revision):
+Extended details:
 
 Trigonometric sampling table for selected ordinates:
 
@@ -355,7 +373,7 @@ Units in implementation: `mA * V = mW`.
 
 Implemented in:
 
-- `lm19_app/lm19/amplifier/` -> `compute_distortion()`, `pp_distortion()`.
+- `lm19/amplifier/` -> `compute_distortion()`, `pp_distortion()`.
 
 ### 3b) SE resistive load line [RDH]
 
@@ -372,12 +390,12 @@ determines crossing.
 
 Implemented in:
 
-- `lm19_app/lm19/amplifier/` -> `ResistiveLoadLine.ia_at_ua()`, `find_intersections()`.
+- `lm19/amplifier/` -> `ResistiveLoadLine.ia_at_ua()`, `find_intersections()`.
 
 Validated by:
 
-- `lm19_app/tests/test_amplifier.py`
-- `lm19_app/tests/test_amplifier_smoke.py`
+- `tests/test_amplifier.py`
+- `tests/test_amplifier_smoke.py`
 
 ### 4) SE gain and output impedance [RDH Ch.5, V&W Ch.2]
 
@@ -398,9 +416,9 @@ Fallback without SRK data:
 
 Implemented in:
 
-- `lm19_app/lm19/amplifier/` -> `compute_stage_params()`, `_numerical_gm_ra()`.
+- `lm19/amplifier/` -> `compute_stage_params()`, `_numerical_gm_ra()`.
 
-Extended details (restored):
+Extended details:
 
 Thevenin equivalent small-signal model at the anode: voltage source `mu*Vgk`
 in series with internal resistance `ra`, loaded by `Ra` to ground.
@@ -428,12 +446,12 @@ Meaning:
 
 Implemented in:
 
-- `lm19_app/lm19/amplifier/` -> `TransformerLoadLine.ia_at_ua()`, `ia_at_ua_ac(ua, q_ua, q_ia)`.
+- `lm19/amplifier/` -> `TransformerLoadLine.ia_at_ua()`.
 
 Validated by:
 
-- `lm19_app/tests/test_amplifier.py`
-- `lm19_app/tests/test_amplifier_smoke.py`
+- `tests/test_amplifier.py`
+- `tests/test_amplifier_smoke.py`
 
 ### 5) Cathode follower formulas [RDH Ch.12, TubeCad]
 
@@ -443,9 +461,10 @@ Output impedance: `Zout_cf = ra / (mu + 1) ~= 1/gm`
 
 Implemented in:
 
-- `lm19_app/lm19/amplifier/` -> `compute_cf_stage_params()`.
+- `lm19/amplifier/stage_params.py` -> `compute_stage_params()`
+  (the branch of the cathode follower).
 
-Extended derivation (restored):
+Extended derivation:
 
 - `Vgk = Vin - Vout`
 - `Vak = -Vout`
@@ -472,15 +491,15 @@ Class A note: effective per-tube load is typically `Ra_aa / 2`.
 
 Implemented in:
 
-- `lm19_app/lm19/amplifier/` -> `composite_characteristic()`, `PushPullLoadLine`, `pp_distortion()`.
+- `lm19/amplifier/` -> `composite_characteristic()`, `PushPullLoadLine`, `pp_distortion()`.
 
 Validated by:
 
-- `lm19_app/tests/test_amplifier.py`
-- `lm19_app/tests/test_amplifier_smoke.py`
-- `lm19_app/tests/test_amplifier_spice_dataset.py`
+- `tests/test_amplifier.py`
+- `tests/test_amplifier_smoke.py`
+- `tests/test_amplifier_spice_dataset.py`
 
-Additional notes (restored):
+Additional notes:
 
 - Class AB/B approximation uses `Ra_per_tube = Ra_aa/4`.
 - Class A operation is typically approximated by `Ra_per_tube = Ra_aa/2`.
@@ -496,56 +515,72 @@ This is a known trade-off for robustness vs mathematical purity.
 
 ### 7) IMD model [Terman §13.7]
 
-Polynomial approximation around bias:
+The SMPTE two-tone figure. A low tone `f1 = 60 Hz` and a high tone
+`f2 = 7 kHz` are mixed 4 : 1 by amplitude, their sum peaking at the
+half-swing `S` the harmonics are computed at:
 
-`Ia(v) ~= a0 + a1*v + a2*v^2 + a3*v^3`, where `v = Vg - V_bias`
+`v(t) = A1*cos(w1*t) + A2*cos(w2*t)`, `A1 = 0.8*S`, `A2 = 0.2*S`
 
-Simplified IMD metrics:
-
-- `IMD2 = |a2 / a1| * 100%`
-- `IMD3 = |a3 / a1| * 100%`
+- `IMD2 = mean(A(f2 - f1), A(f2 + f1)) / A(f2) * 100%`
+- `IMD3 = mean(A(f2 - 2*f1), A(f2 + 2*f1)) / A(f2) * 100%`
 - `IMD_total = sqrt(IMD2^2 + IMD3^2)`
+
+`A(f)` is the amplitude of the load current at that frequency. For the
+polynomial characteristic `Ia(v) ~= a0 + a1*v + a2*v^2 + a3*v^3`
+(`v = Vg - V_bias`) the products of the two tones give, in closed form:
+
+- `A(f2) = |a1 + a3*(0.75*A2^2 + 1.5*A1^2)| * A2`
+- `A(f2 +- f1) = |a2| * A1 * A2`
+- `A(f2 +- 2*f1) = 0.75 * |a3| * A1^2 * A2`
+
+so `IMD2 = |a2|*A1 / |a1 + a3*(0.75*A2^2 + 1.5*A1^2)|` grows as the
+swing and `IMD3 = 0.75*|a3|*A1^2 / |...|` as its square. The ratios
+`|a2/a1|` and `|a3/a1|` alone are figures per volt: they do not grow
+with the swing and are not an intermodulation figure.
+
+The stage is solved without memory, so the figures depend on the two
+amplitudes, not on the frequencies.
 
 Implemented in:
 
-- `lm19_app/lm19/amplifier/` -> `compute_imd()`.
+- `lm19/amplifier/imd.py` -> `compute_imd_model()` (a
+  stage with a tube model: the circuit is solved at every sample of the
+  two tones, with the solver of the DFT) and `compute_imd()` (measured
+  curves: the two tones pass through the cubic fitted to the crossings
+  inside the swing, at least four of them).
 
 Validated by:
 
-- `lm19_app/tests/test_amplifier.py` -> `TestIMD`.
-
-Implementation note: coefficients are obtained via `numpy.polyfit` (degree 3, cubic fit
-around bias point). The polynomial is fitted to measured `Ia(Ug1)` data within the
-signal swing range.
-
-Normalization note: `IMD2 = |a2/a1|` implicitly assumes unit signal amplitude (A=1V).
-Standard SMPTE IMD (two-tone test, e.g. 60+7000 Hz, 4:1 ratio) depends on the LF tone
-amplitude: `IMD2_SMPTE = |a2 * A_LF / a1|`. The metric here is the normalized
-nonlinearity ratio, proportional to SMPTE IMD but independent of test amplitude.
+- `tests/test_two_tone_imd.py` (the closed forms above, an
+  independent solve by bisection, the reader of an LTspice run);
+  `tests/test_amplifier.py` -> `TestAnalyticalIMD`.
 
 Numerical sanity example:
 
-- Given: `Ia(Vg) = 10 + 5*Vg + 0.3*Vg^2 + 0.05*Vg^3`, `bias = 0`, swing `A = 2V`
-- `a1 = 5`, `a2 = 0.3`, `a3 = 0.05`
-- `IMD2 = |0.3/5| * 100% = 6.0%`
-- `IMD3 = |0.05/5| * 100% = 1.0%`
+- Given: `Ia(Vg) = 10 + 5*Vg + 0.3*Vg^2 + 0.05*Vg^3`, `bias = 0`, swing `S = 2V`
+- `A1 = 1.6`, `A2 = 0.4`; `a1 + a3*(0.75*A2^2 + 1.5*A1^2) = 5 + 0.05*3.96 = 5.198`
+- `IMD2 = 0.3*1.6 / 5.198 * 100% = 9.23%`
+- `IMD3 = 0.75*0.05*1.6^2 / 5.198 * 100% = 1.85%`
 
 ### 8) Auto-bias cathode resistor estimate
 
 For auto-bias estimate from operating point:
 
-`Rk = |Ug1| / Ia * 1000` (Ohm)
+`Rk = |Ug1| / (Ia + Ig2) * 1000` (Ohm)
 
 where:
 
 - `Ug1` is bias voltage in volts (typically negative);
-- `Ia` is quiescent current in mA.
+- `Ia` is quiescent anode current in mA, `Ig2` — that of the screen of a
+  pentode (0 for a triode): the resistor carries both. Where the screen
+  current is not known the figure of `Ia` alone is an upper bound, and is
+  shown as one.
 
 Unit check: `V / mA = kOhm`, then `*1000 -> Ohm`.
 
 Implemented in:
 
-- `lm19_app/lm19/amplifier/` -> `optimize_bias()` (`rk_auto_bias`).
+- `app/amplifier_report.py` (the line of Rk); `Ig2` at rest — `lm19/amplifier/` -> `TubeScreen.current()`.
 
 Validation notes:
 
@@ -553,7 +588,7 @@ Validation notes:
 
 Numerical sanity example:
 
-- Given: `Ug1 = -8V`, `Ia = 40 mA`
+- Given: a triode at `Ug1 = -8V`, `Ia = 40 mA`
 - `Rk = 8 / 40 * 1000 = 200 Ohm`
 - With bypass capacitor, this sets the DC operating point while AC signal
   passes through unimpeded.
@@ -576,11 +611,11 @@ Auxiliary operating-point power: `Pa_q = Ua_q * Ia_q / 1000` (W)
 
 Implemented in:
 
-- `lm19_app/lm19/amplifier/` -> `compute_headroom()`.
+- `lm19/amplifier/` -> `compute_headroom()`.
 
 Validated by:
 
-- `lm19_app/tests/test_amplifier.py` (`TestHeadroom`).
+- `tests/test_amplifier.py` (`TestHeadroom`).
 
 Numerical sanity example:
 
@@ -596,9 +631,11 @@ Closed-loop gain: `Afb = A / (1 + β*A)`
 
 where `A` is open-loop gain, `β` is feedback factor (voltage divider `R2 / (R1 + R2)`).
 
-Derived effects:
+Derived effects (linear theory):
 
-- `Zout_fb = Zout / (1 + β*A)` — output impedance reduced by feedback factor
+- `Zout_fb = Zout / (1 + β*A0)` — output impedance reduced by the depth of
+  the loop WITHOUT the load: `A0 = A * (Zout + RL) / RL`, for a tube behind a
+  transformer its `μ` ([RDH] Ch. 7 Sect. 1(ii)E)
 - `THD_fb = THD / (1 + β*A)` — distortion reduced at same output level
 - `BW_fb = BW * (1 + β*A)` — bandwidth extended
 
@@ -607,7 +644,21 @@ Amount of feedback in dB: `fb_dB = 20*log10(A / Afb) = 20*log10(1 + β*A)`
 Stability criterion: at frequency where phase shift = 180°, loop gain `β*A` must be < 1.
 Compensation: step network (`Csn` parallel with `R1`) shifts phase margin.
 
-Implemented in: ✅ `lm19/amplifier/` -> `compute_nfb_effect()`.
+What the program computes. Gain and output impedance — by the formulas
+above, for one single-ended stage. Distortion is NOT taken as
+`THD / (1 + β*A)`: that holds while `A` is the gain at rest, and a tube
+driven hard has less gain, so the loop is shallower than its figure in
+decibels and the quotient comes out too good (on an EL84 stage at 20 dB:
+0.094 % solved against 0.093 % by the quotient at a 1 V swing, 1.08 %
+against 0.55 % at 5 V). The loop is solved instead: the grid is given
+`Uin + β*(Ua - Ua_rest)`, and the drive is raised until the output is
+that of the stage without feedback. Bandwidth and stability are not
+modelled, and no bandwidth figure is shown.
+
+Implemented in: ✅ `lm19/amplifier/feedback.py` -> `compute_nfb_effect()`
+(gain, output impedance);
+`compute_closed_loop_model()`, `compute_closed_loop_curves()` (distortion
+of the solved loop). Validated by `tests/test_feedback_loop_is_solved.py`.
 
 Sources: [RDH] Ch.12, [VTADiy] §4.4.
 
@@ -747,9 +798,55 @@ Effective parameters (approximate interpolation):
 
 Typical tap values: KT88/6550 ~ 43%, EL34 ~ 40%, 6L6 ~ 18.5% (Hafler original).
 
-Implemented in: ✅ `lm19/amplifier/` -> `UltralinearModelWrapper`, `ul_screen_voltage()`. Model wrapper approach: dynamic Ug2(Ua) = Ug2_nom*(1-tap) + Ua*tap instead of interpolation.
+Implemented in: ✅ `lm19/amplifier/stage_params.py` as the `Γ = 0` case of the general winding model of §15b: the screen follows the anode dynamically, `Ug2k = Ug2 + x*(Ua - Ub)`, and the share `x` of the screen current reaches the load — no interpolation of parameters.
 
 Sources: [Hafler & Keroes 1951], [Mullard].
+
+### 15b) Screen and cathode windings: the general coupling model [vdVeen, W&W, McIntosh]
+
+A screen tap and a cathode feedback winding are two cases of one thing: an
+electrode tied to a winding of the output transformer. With both fractions
+taken as turns relative to the anode winding,
+
+- `x = N_screen / N_anode` (negative: the winding connected the other way round),
+- `Γ = N_cathode / N_anode`,
+
+the source writes the stage against ground (`Va0` — supply at the centre
+tap, `ΔVa` — deviation of the anode voltage against ground from `Va0`):
+
+- `Vk = -Γ*ΔVa`
+- `Vg1k = Vg1 + Γ*ΔVa`
+- `Vg2k = Vg20 + (x + Γ)*ΔVa`
+- `Vak = Va + Γ*ΔVa`
+- `Ieff = Ia + x*Ig2 + Γ*(Ia + Ig2)` — the ampere-turns that drive the anode winding
+
+Reduction to the tube's own coordinates (everything against the cathode),
+with `d = Vak - Ub` and hence `ΔVa = d/(1+Γ)`:
+
+- `β = Γ/(1+Γ)`: `Ug1k = U_drive + β*d`
+- `κ = (x+Γ)/(1+Γ)`: `Ug2k = Ug2 + κ*d`
+- `I_load = Ia + κ*Ig2`, and `Ieff = (1+Γ)*I_load`
+- the load seen by the tube is `Ra*(1+Γ)^2`, its DC resistance `Ra_dc*(1+Γ)`
+
+Power is the same in both frames: `ΔVa*Ieff = d*I_load`. For a linear valve
+(`S`, `Ri`, `μ = S*Ri`, screen `m` times weaker than the grid) and no screen
+current in the load:
+
+- `K = S*R / (1 + S*R*(1/μ + κ/m + β))`
+- `Rout = Ri / (1 + μ*(κ/m + β))`
+
+With `β = 0`, `κ = x` these are the distributed-load formulas of [W&W]; with
+`κ = β` they are its formulas for the winding in the cathode circuit — the
+statement of that paper that the cathode-coupled stage is a distributed-load
+stage with grid feedback of the same fraction added. Unity coupling
+([McIntosh]) is `x = -1`, `Γ = 1`: `β = 0.5`, `κ = 0`, the tube sees four
+times the impedance of the anode winding.
+
+Implemented in: ✅ `lm19/amplifier/stage_params.py` -> `StageCoupling`, `CoupledStageModel`, `wrap_model_for_stage()`, `build_stage_load_line()`.
+
+Validated by: `tests/test_coupling_paper_pins.py` (independent re-implementation of the source equations and of the [W&W] formulas), `tests/test_coupling_acceptance.py` (the calculated tables of [vdVeen] on its own valve equation), `tests/test_simulator_ltspice.py` (netlist with the windings as coupled inductors).
+
+Sources: [vdVeen] ch. 3, [W&W] appendix, [McIntosh].
 
 ### 16) Efficiency and class of operation [RDH Ch.13, RCA RC-30]
 
@@ -760,7 +857,7 @@ Sources: [Hafler & Keroes 1951], [Mullard].
 - PP class A theoretical max: 50%
 - PP class AB: up to 60-70% depending on bias point
 
-**PP class-A power threshold:** `P_A = Iq² × Ra_aa / 8` (Iq=A, Ra_aa=Ω, P_A=W). Output power at which one tube reaches cutoff and the amp transitions from class A to class AB. Used in optimizer `class_a_power_mode/value` filter. Source: Aiken «Last Word on Class A», sound-au.com.
+**PP class-A power threshold:** `P_A = Iq² × Ra_aa / 2` (Iq=A, the rest current of one tube; Ra_aa=Ω, P_A=W; with the rest current of the pair the divisor is 8). Output power at which one tube of straight curves reaches cutoff and the amp transitions from class A to class AB; tubes of curved ones leave it later. Used in optimizer `class_a_power_mode/value` filter. Source: Aiken «Last Word on Class A», sound-au.com.
 
 **Class of operation (detection criteria):**
 
@@ -866,15 +963,19 @@ Sources: [V&W] Ch.2-3, [RDH] Ch.5.
 
 `DF = Z_load / Z_out`
 
-For SE triode without NFB: `DF = Z_speaker / (ra || Ra)` — typically 2-5.
-For SE pentode: `DF < 1` (ra >> Ra, so `Zout ~ Ra`).
-With NFB: `DF_fb = Z_load / (Zout / (1 + β*A))` — greatly improved.
+The load is not a part of `Z_out`: behind a transformer the tube alone
+damps the loudspeaker ([RDH] Ch. 20 Sect. 2(x)), so `DF = Ra / ra`.
+
+For SE triode without NFB: typically 2-5.
+For SE pentode: `DF << 1` (ra >> Ra).
+With NFB: `DF_fb = Z_load / (Z_out / (1 + β*A0))`, `A0` — the gain without
+the load — greatly improved.
 
 Significance: DF controls transient response of loudspeaker. `DF > 8` considered adequate
 for good speaker control. Tube amps with low DF produce characteristic "warm" bass
 (underdamped speaker resonance).
 
-Implemented in: ✅ `lm19/amplifier/` -> DF computed in `compute_stage_params()` (df field). DF = Ra_load / Zout.
+Implemented in: ✅ `lm19/amplifier/` -> DF computed in `compute_stage_params()` (df field), under feedback in `compute_nfb_effect()`.
 
 Sources: [RDH] Ch.13.
 
@@ -882,30 +983,31 @@ Sources: [RDH] Ch.13.
 
 | Topic | Formula or claim | Implemented in | Validated by | Sources |
 |---|---|---|---|---|
-| SE load line | `Ia = (Ub - Ua) / Ra` | `amplifier.py::ResistiveLoadLine.ia_at_ua()` | `test_amplifier.py` | [RDH] |
-| 5-point HD | `B1/B2/B3` selected-ordinate equations | `amplifier.py::compute_distortion()` | `test_amplifier.py::TestAnalyticalHD`, `TestDistortionGuards` | [RDH], [Terman] |
-| THD approximation | `THD ~= sqrt(HD2^2 + HD3^2)` | `amplifier.py::compute_distortion()` | `test_amplifier.py` | [RDH], [ResearchGate] |
-| Output power | `Pout = I_pp * U_pp / 8` | `amplifier.py::compute_distortion()`, `pp_distortion()` | `test_amplifier.py`, `test_amplifier_smoke.py` | [RDH], [Blencowe] |
-| SE stage params | `Av`, `Zout`, fallback `gm/ra` slopes | `amplifier.py::compute_stage_params()`, `_numerical_gm_ra()` | `test_amplifier_real_data.py`, `test_amplifier_smoke.py` | [V&W], [RDH] |
-| Transformer AC/DC line | `Ia_dc=(Ub-Ua)/Ra_dc`, `Ia_ac=Ia_q-(Ua-Ua_q)/Ra_ac` | `amplifier.py::TransformerLoadLine` | `test_amplifier.py`, `test_amplifier_smoke.py` | [RDH] |
-| Cathode follower | `Av_cf`, `Zout_cf` | `amplifier.py::compute_cf_stage_params()` | `test_amplifier.py`, `test_amplifier_smoke.py` | [TubeCad], [RDH] |
-| Push-pull composite | odd symmetry suppresses even harmonics | `amplifier.py::composite_characteristic()`, `pp_distortion()` | `test_amplifier.py` | [RDH], [VTADiy] |
-| PP reflected load | `Ra_per_tube = Ra_aa / 4` (Class AB/B) | `amplifier.py::PushPullLoadLine.ra_per_tube` | `test_amplifier.py`, `test_amplifier_spice_dataset.py` | [VacTube], [VTADiy] |
-| IMD model | cubic fit and `IMD2/IMD3` metrics | `amplifier.py::compute_imd()` | `test_amplifier.py::TestIMD` | [Terman], [NextElectronics] |
-| Auto-bias estimate | `Rk = \|Ug1\|/Ia * 1000` | `amplifier.py::optimize_bias()` | `test_amplifier.py` | [RDH] |
-| Headroom limits | `max_swing = min(swing_neg, swing_pos)` | `amplifier.py::compute_headroom()` | `test_amplifier.py::TestHeadroom` | [RDH] |
-| NFB closed-loop | `Afb = A/(1+β*A)`, `Zout_fb`, `THD_fb` | planned: `compute_nfb_effect()` | planned | [RDH], [VTADiy] |
+| SE load line | `Ia = (Ub - Ua) / Ra` | `amplifier/loadlines.py::ResistiveLoadLine.ia_at_ua()` | `test_amplifier.py` | [RDH] |
+| 5-point HD | `B1/B2/B3` selected-ordinate equations | `amplifier/five_ordinates.py::compute_distortion()` | `test_amplifier.py::TestDistortion`, `TestDistortionGuards` | [RDH], [Terman] |
+| THD approximation | `THD ~= sqrt(HD2^2 + HD3^2)` | `amplifier/five_ordinates.py::compute_distortion()` | `test_amplifier.py` | [RDH], [ResearchGate] |
+| Output power | `Pout = I_pp * U_pp / 8` | `amplifier/five_ordinates.py::compute_distortion()`, `amplifier/pair_on_curves.py::pp_distortion()` | `test_amplifier.py`, `test_amplifier_smoke.py` | [RDH], [Blencowe] |
+| SE stage params | `Av`, `Zout`, fallback `gm/ra` slopes | `amplifier/stage_params.py::compute_stage_params()`, `_numerical_gm_ra()` | `test_amplifier_real_data.py`, `test_amplifier_smoke.py` | [V&W], [RDH] |
+| Transformer AC/DC line | `Ia_dc=(Ub-Ua)/Ra_dc`, `Ia_ac=Ia_q-(Ua-Ua_q)/Ra_ac` | `amplifier/loadlines.py::TransformerLoadLine` | `test_amplifier.py`, `test_amplifier_smoke.py` | [RDH] |
+| Cathode follower | `Av_cf`, `Zout_cf` | `amplifier/stage_params.py::compute_stage_params()` | `test_amplifier.py`, `test_amplifier_smoke.py` | [TubeCad], [RDH] |
+| Push-pull composite | odd symmetry suppresses even harmonics | `amplifier/pair_composite.py::composite_characteristic()`, `amplifier/pair_on_curves.py::pp_distortion()` | `test_amplifier.py` | [RDH], [VTADiy] |
+| PP reflected load | `Ra_per_tube = Ra_aa / 4` (Class AB/B) | `amplifier/loadlines.py::PushPullLoadLine.ra_per_tube` | `test_amplifier.py`, `test_amplifier_spice_dataset.py` | [VacTube], [VTADiy] |
+| IMD model | SMPTE two-tone `IMD2/IMD3`: solved on the model, or through the cubic of the crossings | `amplifier/imd.py::compute_imd_model()`, `compute_imd()` | `test_two_tone_imd.py` | [Terman], [NextElectronics] |
+| Auto-bias estimate | `Rk = \|Ug1\|/(Ia+Ig2) * 1000` | `app/amplifier_report.py`, `amplifier/sweeps.py::TubeScreen.current()` | `test_auto_q_of_one_tube.py` | [RDH] |
+| Headroom limits | `max_swing = min(swing_neg, swing_pos)` | `amplifier/sweeps.py::compute_headroom()` | `test_amplifier.py::TestHeadroom` | [RDH] |
+| NFB closed-loop | `Afb = A/(1+β*A)`, `Zout_fb`; distortion — the loop solved at the same output | `amplifier/feedback.py::compute_nfb_effect()`, `amplifier/feedback.py::compute_closed_loop_model()`, `compute_closed_loop_curves()` | `test_amplifier.py`, `test_feedback_loop_is_solved.py` | [RDH], [VTADiy] |
 | Miller bandwidth | `C_miller = C_gp*(1+Av)`, `f_h` | planned: `estimate_bandwidth()` | planned | [V&W], [Terman] |
 | Cathode bypass | `Av_unbypassed`, `f_c = 1/(2π*Rk*Ck)` | planned: `gain_vs_frequency()` | planned | [RDH], [Blencowe] |
 | PSRR | `PSRR = Ra/(ra+Ra)` | planned: `estimate_psrr()` | planned | [V&W], [RDH] |
 | Phase splitter | Cathodyne `mu/(mu+2)`, LTP balance | planned: `compute_phase_splitter()` | planned | [RDH], [Blencowe], [Mullard] |
-| Ultralinear mode | Screen tap interpolation | planned: `compute_ul_params()` | planned | [Hafler&Keroes], [Mullard] |
+| Ultralinear mode | `Ug2k = Ug2 + x*(Ua - Ub)`, `I_load = Ia + x*Ig2` | `amplifier/stage_params.py::wrap_model_for_stage()` | `test_coupling_call_sites.py`, `test_ul_chebyshev_model.py`, `test_simulator_ltspice.py` | [Hafler&Keroes], [Mullard], [vdVeen] |
+| Screen and cathode windings | `β = Γ/(1+Γ)`, `κ = (x+Γ)/(1+Γ)`, load `Ra*(1+Γ)^2` | `amplifier/stage_params.py::StageCoupling`, `CoupledStageModel`, `build_stage_load_line()` | `test_coupling_paper_pins.py`, `test_coupling_acceptance.py`, `test_simulator_ltspice.py` | [vdVeen], [W&W], [McIntosh] |
 | Efficiency | `η = Pout/(Ub*Ia_q)` | planned: `compute_efficiency()` | planned | [RDH], [RCA RC-30] |
 | Class detection | A/AB1/AB2/B from swing | planned: `detect_operation_class()` | planned | [RDH], [RCA RC-30] |
 | Tube noise/SNR | Shot + Johnson noise | planned: `estimate_snr()` | planned | [V&W], [MIT], [RCA RC-30] |
 | Bias stability | `S = 1+gm*Rk`, thermal | planned: `compare_bias_methods()` | planned | [RDH], [RCA RC-30] |
 | Cascade loading | `Av*Zin/(Zout+Zin)` | planned: `cascade_stages()` | planned | [V&W], [RDH] |
-| Damping factor | `DF = Z_load/Z_out` | planned: `compute_damping_factor()` | planned | [RDH] |
+| Damping factor | `DF = Z_load/Z_out` | `amplifier/stage_params.py::damping_factor()` | done | [RDH] |
 
 ## Modern supplementary theory (2000+)
 

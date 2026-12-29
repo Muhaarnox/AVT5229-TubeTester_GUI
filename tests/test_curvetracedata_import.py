@@ -1,14 +1,7 @@
-"""Unit tests for lm19.curvetracedata_import module.
+"""Unit tests for lm19.curvetracedata_import module."""
 
-Run:  py -m pytest tests/test_curvetracedata_import.py -v
-"""
 
-import os
-import sys
-import tempfile
-import unittest
-
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+import pytest
 
 from lm19.curvetracedata_import import (
     parse_curvetracedata_dat,
@@ -37,52 +30,38 @@ SAMPLE_DAT = """\
 """
 
 
-def _write_tmp(content: str) -> str:
-    fd, path = tempfile.mkstemp(suffix=".dat")
-    os.write(fd, content.encode("utf-8"))
-    os.close(fd)
-    return path
+class TestParseCurveTraceData:
+    def test_parse_dat(self, written):
+        path = written(SAMPLE_DAT, ".dat")
+        result = parse_curvetracedata_dat(path)
 
-
-class TestParseCurveTraceData(unittest.TestCase):
-    def test_parse_dat(self):
-        path = _write_tmp(SAMPLE_DAT)
-        try:
-            result = parse_curvetracedata_dat(path)
-        finally:
-            os.unlink(path)
-
-        self.assertEqual(result["sample_name"], "PCC88_5_Vh=6.3V")
-        self.assertTrue(result["date_str"].startswith("2025-01-29"))
+        assert result["sample_name"] == "PCC88_5_Vh=6.3V"
+        assert result["date_str"].startswith("2025-01-29")
         # limiter=1 row should be skipped
-        self.assertEqual(len(result["points"]), 3)
-        self.assertAlmostEqual(result["points"][0]["ua"], 0.1)
-        self.assertAlmostEqual(result["points"][1]["ua"], 5.1)
-        self.assertAlmostEqual(result["points"][2]["ug1"], -0.101)
+        assert len(result["points"]) == 3
+        assert result["points"][0]["ua"] == pytest.approx(0.1)
+        assert result["points"][1]["ua"] == pytest.approx(5.1)
+        assert result["points"][2]["ug1"] == pytest.approx(-0.101)
 
-    def test_parse_empty_raises(self):
-        path = _write_tmp("% no data\n")
-        try:
-            with self.assertRaises(ValueError):
-                parse_curvetracedata_dat(path)
-        finally:
-            os.unlink(path)
+    def test_parse_empty_raises(self, written):
+        path = written("% no data\n", ".dat")
+        with pytest.raises(ValueError):
+            parse_curvetracedata_dat(path)
 
-    def test_duplicate_ua_ug1_rows_are_deduplicated(self):
+    def test_duplicate_ua_ug1_rows_are_deduplicated(self, written):
         content = """\
 % * Sample: EL34_1
 10.00 0.02500 10.1 0.00158 0 -0.000 -1.000 -1.500 -0.000 0 NA
 10.00 0.02500 10.1 0.00160 0 -0.000 -1.000 -1.500 -0.000 0 NA
 """
-        path = _write_tmp(content)
-        try:
-            result = parse_curvetracedata_dat(path)
-        finally:
-            os.unlink(path)
-        self.assertEqual(len(result["points"]), 1)
+        path = written(content, ".dat")
+        result = parse_curvetracedata_dat(path)
+        assert len(result["points"]) == 1
 
 
-class TestDatToLm19Points(unittest.TestCase):
+class TestDatToLm19Points:
+    @pytest.mark.smoke
+    @pytest.mark.smoke_data
     def test_convert_points(self):
         parsed = {
             "points": [
@@ -91,35 +70,38 @@ class TestDatToLm19Points(unittest.TestCase):
             ]
         }
         points = dat_to_lm19_points(parsed, vs=250.0, vh=6.3)
-        self.assertEqual(len(points), 2)
-        self.assertAlmostEqual(points[0]["ua"], 100.2)
-        self.assertAlmostEqual(points[0]["ug1"], -1.5)
-        self.assertAlmostEqual(points[0]["ia"], 12.34)  # A -> mA
-        self.assertAlmostEqual(points[0]["ug2"], 250.0)
-        self.assertAlmostEqual(points[0]["uh"], 6.3)
-        self.assertAlmostEqual(points[0]["ig2"], 0.0)
-        self.assertAlmostEqual(points[0]["ih"], 0.0)
+        assert len(points) == 2
+        assert points[0]["ua"] == pytest.approx(100.2)
+        assert points[0]["ug1"] == pytest.approx(-1.5)
+        assert points[0]["ia"] == pytest.approx(12.34)  # A -> mA
+        assert points[0]["ug2"] == pytest.approx(250.0)
+        assert points[0]["uh"] == pytest.approx(6.3)
+        # the format holds no screen current and no heater current
+        assert "ig2" not in points[0]
+        assert "ih" not in points[0]
+
+    def test_voltages_not_given_are_no_reading(self):
+        """A triode, and no heater voltage given: no Ug2, no Uh."""
+        points = dat_to_lm19_points(
+            {"points": [{"ua": 100.2, "ug1": -1.50, "ia_A": 0.01234}]})
+        assert sorted(points[0]) == ["ia", "ua", "ug1"]
 
 
-class TestGuessMeta(unittest.TestCase):
+class TestGuessMeta:
     def test_guess_from_data_folder(self):
         meta = guess_meta_from_dat_filename(
             "D:/raw/curvetracedata/PCC88/data/PCC88_5_Vh=6.3V.dat",
             sample_name="PCC88_5_Vh=6.3V",
         )
-        self.assertEqual(meta["tube_type"], "PCC88")
-        self.assertEqual(meta["lamp_id"], "PCC88_5_Vh=6.3V")
-        self.assertEqual(meta["name"], "PCC88_5_Vh=6.3V")
+        assert meta["tube_type"] == "PCC88"
+        assert meta["lamp_id"] == "PCC88_5_Vh=6.3V"
+        assert meta["name"] == "PCC88_5_Vh=6.3V"
 
     def test_guess_from_stem(self):
         meta = guess_meta_from_dat_filename("EL34_12.dat")
-        self.assertEqual(meta["tube_type"], "EL34")
-        self.assertEqual(meta["lamp_id"], "EL34_12")
+        assert meta["tube_type"] == "EL34"
+        assert meta["lamp_id"] == "EL34_12"
 
     def test_guess_multi_part_tube_from_stem(self):
         meta = guess_meta_from_dat_filename("801_VT62_12.dat")
-        self.assertEqual(meta["tube_type"], "801_VT62")
-
-
-if __name__ == "__main__":
-    unittest.main()
+        assert meta["tube_type"] == "801_VT62"

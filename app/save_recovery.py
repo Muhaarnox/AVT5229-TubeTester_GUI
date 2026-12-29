@@ -1,8 +1,7 @@
 """Save-with-recovery dialog for measurement persistence (scan + health).
 
-A failed save used to be a dead end: ``QMessageBox.critical`` and the
-result lived only in memory until the next test or the app close. The
-recovery loop gives the operator real options:
+A failed save must not be a dead end: a result that lives only in memory is
+gone with the next test or with the program. The operator has real options:
 
 - **Retry** — run the same save again (disk space freed / dir unlocked);
 - **Save As…** — write the measurement JSON to any reachable location
@@ -22,8 +21,9 @@ from typing import Callable, Dict, Optional
 
 from PySide6.QtWidgets import QFileDialog, QMessageBox, QWidget
 
+from app.export_manager import failure_text
 from i18n_setup import t
-from lm19.io_utils import write_json
+from lm19.io_utils import in_one_cell, write_json
 
 log = logging.getLogger(__name__)
 
@@ -31,6 +31,11 @@ log = logging.getLogger(__name__)
 RETRY = "retry"
 SAVE_AS = "save_as"
 CLOSE = "close"
+
+# ── module local constants ──
+# What a file name of Windows cannot hold. A slash is not even refused: an
+# ID of "L1/2" makes a folder of what stands before it.
+_NOT_IN_A_FILE_NAME = frozenset(':<>"|?*/\\')
 
 
 def _ask_recovery(parent: Optional[QWidget], error: str) -> str:
@@ -72,7 +77,7 @@ def save_with_recovery(
             return save_fn()
         except OSError as exc:
             log.exception("Save failed")
-            error = str(exc)
+            error = failure_text(exc)
         # Recovery loop for this failure.
         while True:
             choice = _ask_recovery(parent, error)
@@ -93,10 +98,10 @@ def save_with_recovery(
                 return p
             except OSError as exc2:
                 log.exception("Save As failed")
-                error = str(exc2)
+                error = failure_text(exc2)
 
 
 def suggested_filename(tube_type: str, lamp_id: str, timestamp: str) -> str:
     """Windows-safe default name for the Save As dialog."""
-    raw = f"{tube_type}_{lamp_id}_{timestamp}.json"
-    return "".join("-" if c in ':<>"|?*' else c for c in raw)
+    raw = in_one_cell(f"{tube_type}_{lamp_id}_{timestamp}.json")
+    return "".join("-" if c in _NOT_IN_A_FILE_NAME else c for c in raw)

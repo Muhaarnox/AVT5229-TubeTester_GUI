@@ -3,10 +3,7 @@
  "tube_type": "6P1P",
  "topology": "pentode",
  "source": "AVT5229 / LM19 measurement",
- "aliases": [
-  "EF95",
-  "6AK5"
- ],
+ "aliases": [],
  "measurement_date": "2026-04-10",
  "_units": {
   "ua": "V",

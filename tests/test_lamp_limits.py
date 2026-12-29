@@ -1,6 +1,6 @@
-"""ML-130/131 — per-lamp limit chain: lamps.json → load_lamps → UI clamps.
+"""Per-lamp limit chain: lamps.json → load_lamps → UI clamps.
 
-Before ML-130/131 the sync/extract tools copied ``uh_max``/``ih_max`` onto
+Once the sync/extract tools copied ``uh_max``/``ih_max`` onto
 the lamp cards but ``load_lamps`` never read them (dead per-lamp heater
 protection), and TDSL's ``Vg2Max`` was parsed and dropped before ever
 reaching a card. These tests pin the whole consumption chain.
@@ -15,16 +15,14 @@ from __future__ import annotations
 
 import importlib.util
 import json
-import sys
 from pathlib import Path
 
 import pytest
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(PROJECT_ROOT))
 
 from lm19.config import (
-    DEFAULT_LIMITS, IH_MAX_HEADROOM, find_lamp, load_lamps,
+    DEFAULT_LIMITS, IH_MAX_HEADROOM, _default_range, find_lamp, load_lamps,
 )
 from lm19.constants import (
     TOPOLOGY_PENTODE,
@@ -43,18 +41,8 @@ class TestLoaderReadsPerLampLimits:
         lamp = find_lamp(lamps, "6P18P")
         assert lamp is not None
         assert lamp.limits["uh_max"] == pytest.approx(6.9)
-        # card stores 820 mA nominal -> 0.82 A * 1.1 headroom
-        assert lamp.limits["ih_max"] == pytest.approx(0.82 * IH_MAX_HEADROOM)
-
-    def test_lamp_without_card_cap_keeps_device_limit(self, lamps):
-        raw = json.loads(
-            (PROJECT_ROOT / "config" / "lamps.json").read_text("utf-8"))
-        no_ih = [x["type"] for x in raw["lamps"] if "ih_max" not in x]
-        assert no_ih, "census drift: every lamp now carries ih_max — " \
-                      "pick the invariant test another way"
-        lamp = find_lamp(lamps, no_ih[0])
-        assert lamp.limits["ih_max"] == pytest.approx(
-            load_device_limit("ih_max"))
+        # the card stores the 760 mA of the sheet -> 0.76 A * 1.1 headroom
+        assert lamp.limits["ih_max"] == pytest.approx(0.76 * IH_MAX_HEADROOM)
 
     def test_caps_never_below_nominal(self, lamps):
         """Broken cards (seen: E182CC/ECC99 — 12.6 V heaters carrying
@@ -147,10 +135,6 @@ def _device_limits():
     return load_device_limits()
 
 
-def load_device_limit(key: str) -> float:
-    return _device_limits()[key]
-
-
 class TestLoaderUg2Cap:
     """ug2_max consumption on a crafted config (no shipped lamp carries it
     yet — the sync tool writes it only on fresh syncs)."""
@@ -173,8 +157,12 @@ class TestLoaderUg2Cap:
             "type": "TL2", "topology": TOPOLOGY_PENTODE,
             "uh": 6.3, "ih": 0.0, "ug1": -8.0, "ua": 250.0, "ia": 48.0,
             "ug2": 250.0, "ig2": 5.0, "s": 11.3, "r": 38.0, "k": 19.5,
-            "uh_max": 99.0,          # over the device ceiling -> capped
+            "uh_max": 99.0, "ug2_max": 500.0,       # over the device ceiling -> capped
             "ih_max": 820.0,         # mA nominal
+        }, {
+            "type": "BARE", "topology": TOPOLOGY_PENTODE,
+            "uh": 6.3, "ih": 0.0, "ug1": -8.0, "ua": 250.0, "ia": 48.0,
+            "ug2": 250.0, "ig2": 5.0, "s": 11.3, "r": 38.0, "k": 19.5,
         }]}
         (cfg / "lamps.json").write_text(
             json.dumps(lamps), encoding="utf-8")
@@ -193,15 +181,72 @@ class TestLoaderUg2Cap:
     def test_device_ceiling_and_ih_units(self, crafted_root):
         lamps = load_lamps()
         tl2 = find_lamp(lamps, "TL2")
-        assert tl2.limits["uh_max"] == pytest.approx(
-            DEFAULT_LIMITS["uh_max"])  # 99 V capped by the device ceiling
+        for name in ("uh_max", "ug2_max"):
+            assert tl2.limits[name] == pytest.approx(DEFAULT_LIMITS[name])
         assert tl2.limits["ih_max"] == pytest.approx(
             0.82 * IH_MAX_HEADROOM)   # mA -> A + headroom
+
+    def test_a_card_without_a_cap_keeps_the_device_limit(self, crafted_root):
+        bare = find_lamp(load_lamps(), "BARE")
+        for name in ("uh_max", "ih_max", "ug2_max"):
+            assert bare.limits[name] == pytest.approx(DEFAULT_LIMITS[name])
+
+
+class TestTheRangeACardGivesNone:
+    """A range the card does not give is taken around its point."""
+
+    @pytest.fixture(scope="class")
+    def lamps(self):
+        return load_lamps()
+
+    def test_every_range_is_one(self, lamps):
+        """A point above the reach of the instrument (a 6L6G is specified at
+        350 V) left a range of one voltage, and a scan of one column of
+        points."""
+        for lamp in lamps:
+            for name, device in (("ua", "ua_max"), ("ug1", "ug1_max"), ("ug2", "ug2_max")):
+                low, high = lamp.ranges[name].min, lamp.ranges[name].max
+                assert 0.0 <= low < high <= lamp.limits[device], (lamp.tube_type, name)
+                # ... with room for a curve
+                assert high - low >= lamp.ranges[name].step * 5, (lamp.tube_type, name)
+
+    def test_the_point_of_the_card_is_in_it(self, lamps):
+        beyond = []
+        for lamp in lamps:
+            for name, point in (("ua", lamp.ua), ("ug1", abs(lamp.ug1)), ("ug2", lamp.ug2)):
+                held = lamp.ranges[name].min <= point <= lamp.ranges[name].max
+                if point <= lamp.limits[f"{name}_max"]:
+                    assert held, (lamp.tube_type, name)
+                else:
+                    beyond.append((lamp.tube_type, name))
+        assert beyond == [("6L6G", "ua")]
+
+    def test_a_card_may_give_one_of_the_three(self, lamps):
+        """The screen of a 6P1P ends at what its sheet prints; the anode and
+        the grid are taken around the point, as for any other tube."""
+        given = [(lamp.tube_type, lamp.ranges["ug2"].max) for lamp in lamps
+                 if not lamp.is_triode
+                 and lamp.ranges["ug2"].max != min(
+                     lamp.ug2 + 50.0, lamp.limits["ug2_max"])]
+        assert ("6P1P", 250.0) in given and len(given) >= 2
+        for lamp in lamps:
+            assert set(lamp.ranges) == {"ua", "ug1", "ug2"}, lamp.tube_type
+
+    @pytest.mark.parametrize("center, low, high", [
+        (200.0, 150.0, 250.0),      # to both sides
+        (20.0, 0.0, 70.0),          # not below zero
+        (285.0, 235.0, 300.0),      # cut by the instrument
+        (300.0, 250.0, 300.0),
+        (350.0, 250.0, 300.0),      # beyond it: the top of its reach
+    ])
+    def test_its_ends(self, center, low, high):
+        got = _default_range(center, 300.0, 10.0, 50.0)
+        assert (got.min, got.max, got.step) == (low, high, 10.0)
 
 
 class TestExtractLampsAllowsUg2Max:
     """extract_lamps must copy ug2_max from lamp_limits.json onto the card
-    (the allowed-list silently dropped it before, ML-131)."""
+    (the allowed-list silently dropped it before)."""
 
     def test_apply_limits_passes_ug2_max(self):
         script = PROJECT_ROOT / "tools" / "extract_lamps.py"
@@ -214,7 +259,3 @@ class TestExtractLampsAllowsUg2Max:
                                            "source": "TDSL"}})
         assert lamps[0].get("ug2_max") == 300.0
         assert "source" not in lamps[0]   # non-allowed keys stay filtered
-
-
-if __name__ == "__main__":
-    pytest.main([__file__, "-v"])

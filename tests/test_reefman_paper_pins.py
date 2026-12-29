@@ -27,8 +27,17 @@ import numpy as np
 import pytest
 
 from lm19.reefman import _koren_cathode, _koren_cathode_vmu, _derk_ia_ig2
+from lm19.spice_export._common import SubcircuitFile
 from lm19.spice_export.reefman import _generate_reefman_subcircuit
-from lm19.tube_params import ReefmanParams
+from lm19.tube_params import (
+    REEFMAN_BTETRODE_D,
+    REEFMAN_BTETRODE_DE,
+    REEFMAN_PENTHODE_D,
+    REEFMAN_PENTHODE_DE,
+    REEFMAN_PENTHODE_VD,
+    REEFMAN_PENTHODE_VDE,
+    ReefmanParams,
+)
 from lm19.constants import (
     TOPOLOGY_PENTODE,
 )
@@ -51,21 +60,21 @@ def _ip_ref(vg2, vg1, mu, ex, kp, kvb):
 
 def _reefman_ref(va, vg1, vg2, p):
     """eq. (23)-(46) verbatim: returns (Ia, Ig2) in A, pre-clamp."""
-    if p.mu_b is not None and p.type in ("PenthodeVD", "PenthodeVDE"):
+    if p.mu_b is not None and p.type in (REEFMAN_PENTHODE_VD, REEFMAN_PENTHODE_VDE):
         ip = ((1.0 - p.svar) * _ip_ref(vg2, vg1, p.mu, p.ex, p.kp, p.kvb)
               + p.svar * _ip_ref(vg2, vg1, p.mu_b, p.ex_b, p.kp, p.kvb))
     else:
         ip = _ip_ref(vg2, vg1, p.mu, p.ex, p.kp, p.kvb)
     va_s = max(va, 0.001)
     alpha = 1.0 - (p.kg1 / p.kg2) * (1.0 + p.als)
-    if p.type in ("BTetrodeDE", "PenthodeDE", "PenthodeVDE"):
+    if p.type in (REEFMAN_BTETRODE_DE, REEFMAN_PENTHODE_DE, REEFMAN_PENTHODE_VDE):
         f = math.exp(-((p.be * va_s) ** 1.5))
     else:
         f = 1.0 / (1.0 + p.be * va_s)
     ia = ip * (1.0 / p.kg1 - 1.0 / p.kg2 + p.A * va_s / p.kg1
                - (alpha / p.kg1 + p.als / p.kg2) * f)
     ig2 = ip / p.kg2 * (1.0 + p.als * f)
-    if p.type in ("BTetrodeD", "BTetrodeDE") and p.Sc > 0:
+    if p.type in (REEFMAN_BTETRODE_D, REEFMAN_BTETRODE_DE) and p.Sc > 0:
         vco = vg2 / max(p.lam, 0.001) - p.nu * vg1 - p.w
         psec = (p.Sc / p.kg2) * va_s * (1.0 + math.tanh(-p.ap * (va_s - vco)))
         ia -= ip * psec
@@ -133,8 +142,8 @@ class TestCathodePaperEquations:
 # ---------------------------------------------------------------------------
 
 class TestDerkSplitting:
-    @pytest.mark.parametrize("rtype", ["PenthodeD", "PenthodeDE",
-                                       "PenthodeVD", "PenthodeVDE"])
+    @pytest.mark.parametrize("rtype", [REEFMAN_PENTHODE_D, REEFMAN_PENTHODE_DE,
+                                       REEFMAN_PENTHODE_VD, REEFMAN_PENTHODE_VDE])
     def test_matches_paper_on_random_grid(self, rtype):
         over = {}
         if rtype.startswith("PenthodeV"):
@@ -151,7 +160,7 @@ class TestDerkSplitting:
 
     def test_alpha_constraint_forces_ia_zero_at_va_zero(self):
         """eq. (26)-(27): alpha is derived so that Ia(Va=0) = 0."""
-        for rtype in ("PenthodeD", "PenthodeDE"):
+        for rtype in (REEFMAN_PENTHODE_D, REEFMAN_PENTHODE_DE):
             p = _make(rtype, A=0.0)
             ia, ig2 = _got(1e-3, -5.0, 250.0, p)
             assert ig2 > 1e-5           # screen carries the current
@@ -161,15 +170,15 @@ class TestDerkSplitting:
         """f(Va) forms must differ: exp(-(be*Va)^1.5) decays past the knee
         much faster than 1/(1+be*Va) — pin at be*Va = 3."""
         va, vg1, vg2 = 150.0, -5.0, 250.0
-        ia_d, _ = _got(va, vg1, vg2, _make("PenthodeD", A=0.0))
-        ia_de, _ = _got(va, vg1, vg2, _make("PenthodeDE", A=0.0))
+        ia_d, _ = _got(va, vg1, vg2, _make(REEFMAN_PENTHODE_D, A=0.0))
+        ia_de, _ = _got(va, vg1, vg2, _make(REEFMAN_PENTHODE_DE, A=0.0))
         # DerkE: f = exp(-3^1.5) ~ 0.0055; Derk: f = 0.25 -> Ia_DE > Ia_D
         assert ia_de > ia_d * 1.05
 
     def test_high_va_limit_ig2(self):
         """eq. (23): Ig2(Va->inf) -> Ip/kg2 (f -> 0). Va = 1e9 keeps the
         residual als*f = 3/(be*Va) far below the 1e-4 tolerance."""
-        p = _make("PenthodeD", A=0.0)
+        p = _make(REEFMAN_PENTHODE_D, A=0.0)
         _, ig2 = _got(1e9, -5.0, 250.0, p)
         ip = _ip_ref(250.0, -5.0, p.mu, p.ex, p.kp, p.kvb)
         assert ig2 == pytest.approx(ip / p.kg2, rel=1e-4)
@@ -182,7 +191,7 @@ class TestDerkSplitting:
 class TestSecondaryEmission:
     SE = dict(Sc=0.05, ap=0.2, w=5.0, nu=2.0, lam=1.2)
 
-    @pytest.mark.parametrize("rtype", ["BTetrodeD", "BTetrodeDE"])
+    @pytest.mark.parametrize("rtype", [REEFMAN_BTETRODE_D, REEFMAN_BTETRODE_DE])
     def test_matches_paper_including_ig2(self, rtype):
         """Unclamped equality: eq. (44)/(46) permit Ia < 0 (dynatron)."""
         p = _make(rtype, **self.SE)
@@ -200,7 +209,7 @@ class TestSecondaryEmission:
         G1 all yield Ia < 0 there (LTspice gave -1.4 mA at this exact
         point) — the old np.maximum(ia, 0) clamp silently
         diverged from all three."""
-        p = _make("BTetrodeD", Sc=0.03, ap=0.2, w=5.0, nu=2.0, lam=1.2)
+        p = _make(REEFMAN_BTETRODE_D, Sc=0.03, ap=0.2, w=5.0, nu=2.0, lam=1.2)
         ia_ref, ig2_ref = _reefman_ref(130.0, -10.0, 250.0, p)
         assert ia_ref < 0  # non-degenerate: the point really reverses
         ia, ig2 = _got(130.0, -10.0, 250.0, p)
@@ -213,8 +222,8 @@ class TestSecondaryEmission:
         Sc = 0.002 keeps Ia > 0 at every point so the physical >=0
         clamp stays inert (larger Sc drives Ia negative below the
         crossover and the clamp legitimately breaks the sum)."""
-        p0 = _make("BTetrodeD")
-        p1 = _make("BTetrodeD", Sc=0.002, ap=0.2, w=5.0, nu=2.0, lam=1.2)
+        p0 = _make(REEFMAN_BTETRODE_D)
+        p1 = _make(REEFMAN_BTETRODE_D, Sc=0.002, ap=0.2, w=5.0, nu=2.0, lam=1.2)
         for va, vg1, vg2 in ((60.0, -10.0, 250.0), (120.0, -20.0, 200.0),
                              (200.0, -5.0, 250.0)):
             ia0, ig20 = _got(va, vg1, vg2, p0)
@@ -226,8 +235,8 @@ class TestSecondaryEmission:
     def test_ig2_hump_in_kink_region(self):
         """Fig. 14 (EL500): measured Ig2 shows a hump where secondaries
         arrive; above the crossover (tanh -> -1) Psec dies out."""
-        p = _make("BTetrodeD", Sc=0.2, ap=0.2, w=5.0, nu=2.0, lam=1.2)
-        p0 = _make("BTetrodeD")
+        p = _make(REEFMAN_BTETRODE_D, Sc=0.2, ap=0.2, w=5.0, nu=2.0, lam=1.2)
+        p0 = _make(REEFMAN_BTETRODE_D)
         vg1, vg2 = -10.0, 250.0
         vco = vg2 / p.lam - p.nu * vg1 - p.w   # ~223 V
         _, ig2_kink = _got(vco * 0.6, vg1, vg2, p)
@@ -240,8 +249,8 @@ class TestSecondaryEmission:
     def test_crossover_shifts_with_grid_voltage(self):
         """eq. (42): Vco = Vg2/lam - nu*Vg1 - w, nu > 0 — the Psec hump
         centre moves to higher Va at more negative Vg1."""
-        p = _make("BTetrodeD", Sc=0.2, ap=0.2, w=5.0, nu=4.0, lam=1.2)
-        p0 = _make("BTetrodeD")
+        p = _make(REEFMAN_BTETRODE_D, Sc=0.2, ap=0.2, w=5.0, nu=4.0, lam=1.2)
+        p0 = _make(REEFMAN_BTETRODE_D)
         va_c = np.linspace(50, 400, 300)
 
         def hump_va(vg1):
@@ -259,7 +268,7 @@ class TestSecondaryEmission:
 class TestWrappersAndSpice:
     def test_model_ia_ig2_in_ma(self):
         from lm19.reefman import ReefmanModel
-        p = _make("BTetrodeD", **TestSecondaryEmission.SE)
+        p = _make(REEFMAN_BTETRODE_D, **TestSecondaryEmission.SE)
         m = ReefmanModel(name="z", topology=TOPOLOGY_PENTODE, reefman=p)
         ia_a, ig2_a = _got(120.0, -10.0, 250.0, p)
         assert m.ia(120.0, -10.0, 250.0) == pytest.approx(ia_a * 1e3,
@@ -270,18 +279,16 @@ class TestWrappersAndSpice:
     def test_spice_g2_carries_psec_for_beam_tetrodes(self):
         """The .sub G2 source must add Ip*V(9) (Psec node) — Theory.pdf
         eq. (43)/(45); TubeLib.inc omits it, LM19 follows the paper."""
-        for rtype in ("BTetrodeD", "BTetrodeDE"):
+        for rtype in (REEFMAN_BTETRODE_D, REEFMAN_BTETRODE_DE):
             rp = _make(rtype, **TestSecondaryEmission.SE)
-            content = _generate_reefman_subcircuit(
-                "ZR", "ZONE", rp, rms_error=0.1, max_error=0.2, n_points=10)
+            content = _generate_reefman_subcircuit(SubcircuitFile("ZR", "ZONE"), rp)
             g2 = [ln for ln in content.splitlines()
                   if ln.startswith("G2 G2 K")]
             assert len(g2) == 1
             assert "*V(9)" in g2[0], "G2 must carry the +Ip*Psec term"
 
     def test_spice_g2_no_psec_for_pure_pentodes(self):
-        rp = _make("PenthodeD")
-        content = _generate_reefman_subcircuit(
-            "ZR", "ZONE", rp, rms_error=0.1, max_error=0.2, n_points=10)
+        rp = _make(REEFMAN_PENTHODE_D)
+        content = _generate_reefman_subcircuit(SubcircuitFile("ZR", "ZONE"), rp)
         g2 = [ln for ln in content.splitlines() if ln.startswith("G2 G2 K")]
         assert len(g2) == 1 and "V(9)" not in g2[0]

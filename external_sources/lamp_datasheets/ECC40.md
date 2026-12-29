@@ -1,70 +1,69 @@
 # ECC40 — Datasheet Extract
 
-Primary: `ECC40`
-Aliases: `B65` (similar Mullard naming generation)
-Topology: dual triode (medium-µ, audio)
-Base/Construction: rimlock (B8A 8-pin), all-glass, early-1950s European
-Compiled: 2026-05-12
+Primary: `ECC40`  
+Topology: dual triode, medium µ, separate cathodes  
+Base: rimlock, 8 pins (B8A), no top cap  
+Heater: 6.3 V / 0.6 A between pins 1 and 8  
+Compiled: 2026-05-12, rewritten from the sheets 2026-12-13
 
 ## Local copies
 
-| File | Source | Manufacturer | Notes |
+| File | Document | Pages | Source |
 |---|---|---|---|
-| [ECC40_philips.pdf](ECC40_philips.pdf) | <https://frank.pocnet.net/sheets/046/e/ECC40.pdf> | Philips | scan, ~885 KB |
-| [ECC40_mullard.pdf](ECC40_mullard.pdf) | not recorded | Mullard (per file name) | scan, 171 KB, 8 p |
+| [ECC40_philips_book.pdf](ECC40_philips_book.pdf) | Philips ECC40, valve book pages 320-333 (undated) | 14 | <https://frank.pocnet.net/sheets/046/e/ECC40.pdf> |
+| [ECC40_philips_handbook.pdf](ECC40_philips_handbook.pdf) | Philips ECC40 (1953) | 8 | <https://frank.pocnet.net/sheets/030/e/ECC40.pdf> |
 
-## Typical operating point
+## Operating points
 
-Reference: Ua = 250 V, Rk = 1.3 kΩ self-bias (≈ Ug1 = −2 V)
+| Class | Circuit | Ua, V | Ug1, V | Rk, Ω | Ia, mA | S, mA/V | Ri, kΩ | µ | Ra, Ω | Pout, W | THD, % | Sheet | Remark |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+|  | single | 250 |  | 920 | 6 | 2.9 | 11 | 32 |  |  |  | [1] | each section; typical characteristics with cathode bias, bias not printed |
+| A | single | 250 | −5.6 |  | 6 | 2.9 | 11 | 32 | 15000 | 0.28 | 8.5 | [2] | one system as output valve; the Philips valve book (pages 324-325) gives the same with Rk 920 ohm instead of the bias |
+| A | push-pull | 250 |  | 560 | 5.2 |  |  |  | 30000 | 0.52 | 1 | [2] | both systems in push-pull, common cathode resistor; ia per system without signal (2 x 5.6 mA at full drive); the Philips valve book gives the same |
 
-| Parameter | Philips ECC40 | Unit |
-|---|---|---|
-| Ia per section | 6 | mA |
-| S (gm) | 2.5 | mA/V |
-| μ | 32 | — |
-| Ri (rp) | 12.5 | kΩ |
-| C_in (g-k) | 2.8 | pF |
-| C_gp | 2.7 | pF |
-| C_out (a-k) | 1.1 | pF |
+[1] Philips ECC40, valve book pages 320-333 (undated), p. 4  
+[2] Philips ECC40 (1953), p. 2  
 
 ## Maximum ratings
 
-| Parameter | Philips ECC40 | Unit |
+| Limit | [1] | [2] |
 |---|---|---|
-| Ua_max | 300 | V |
-| Pa_max per section | 1.0 | W |
-| Uh | 6.3 ± 10% | V |
-| Ih | 600 | mA |
+| Ua, V | 300 (550 cold) | 300 (550 cold) |
+| Pa, W | 1.5 | 1.5 |
+| Ik, mA | 10 | 10 |
+| Ih, mA (nominal) | 600 | 600 |
 
-## Pinout (rimlock B8A, 8-pin bottom view)
+[1] Philips ECC40, valve book pages 320-333 (undated), p. 3-4  
+[2] Philips ECC40 (1953), p. 1, 5  
 
-Rimlock socket — uncommon today, requires specific adapter. Pin numbering reference:
+## Capacitances
 
-| Pin | Function |
+- grid to all but the anode 2.8, grid to anode 2.7, anode to all but the grid 1.1 pF (Philips ECC40 datasheet, frank.pocnet.net/sheets/046/e/ECC40.pdf)
+
+## Pinout (rimlock, bottom view)
+
+Philips ECC40, valve book pages 320-333 (undated), p. 3:
+
+| Pin | Electrode |
 |---|---|
-| 1 | Heater H |
-| 2 | Cathode K1 |
-| 3 | Grid G1 |
-| 4 | Plate A1 |
-| 5 | Plate A2 |
-| 6 | Grid G2 |
-| 7 | Cathode K2 |
-| 8 | Heater H |
-| top cap | none |
+| 1 | heater |
+| 2 | anode, first system |
+| 3 | grid, first system |
+| 4 | cathode, first system |
+| 5 | anode, second system |
+| 6 | grid, second system |
+| 7 | cathode, second system |
+| 8 | heater |
 
-## Equivalents
+## Related tubes
 
-- No direct pin-compatible noval substitute — rimlock base is unique
-- Parametric similar (electrically): `12AU7` / `ECC82` (μ=20) or `12AT7` / `ECC81` (μ=60) — but **not pin-compatible** (different base)
-- Used in 1950s European radios and small amplifiers (Telefunken, Philips, Valvo)
+- Similar data, other pins or heater: `12AU7`, `12AT7`
 
 ## Search log
 
-- ✓ frank.pocnet.net/sheets/046/e/ECC40.pdf — Philips, saved
+- ✓ frank.pocnet.net/sheets/046/e/ECC40.pdf — Philips ECC40, valve book pages 320-333 (undated)
+- ✓ frank.pocnet.net/sheets/030/e/ECC40.pdf — Philips ECC40 (1953)
 
 ## Notes
 
-- **Rimlock base** (B8A) is the predecessor to noval — has 8 pins on a small base with one fatter "key" pin for socket orientation. Adapters to noval exist for restoration
-- Designed primarily for AC line-operated portable / table radios; replaced by noval ECC81/82/83 family
-- Tester compatibility: AVT5229 may not have rimlock socket — requires noval adapter or external pinout breakout
-- PDF is image-only scan
+- Rimlock base; no noval tube plugs into its socket.

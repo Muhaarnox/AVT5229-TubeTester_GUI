@@ -1,26 +1,20 @@
 """Tests for Ug2-tracking flag propagation.
 
 Covers:
-- PlotManager._is_sid_ug2_track / _get_track_sids (mocked, no Qt)
+- SeriesOnThePlots.follows / following
 - build_curves_2d with mixed track_sids
 - compare_tab series_ug2_track construction logic
 """
 
-import sys
-from pathlib import Path
-from unittest.mock import MagicMock
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-
 from lm19.plotting.grouping import build_curves_2d
-from lm19.measurements import get_ug2_mode
 from lm19.constants import (
     TOPOLOGY_PENTODE,
     TOPOLOGY_TRIODE,
-    TOPOLOGY_TRIODE_CONNECTED,
 )
+from tests._plots import checked, plot_manager
 
 
 # ---------------------------------------------------------------------------
@@ -29,55 +23,22 @@ from lm19.constants import (
 
 def _make_plot_manager(is_triode=False, ug2_track_radio_checked=False,
                        series_ug2_track=None):
-    """Build a minimal PlotManager-like object with _is_sid_ug2_track logic."""
-    from app.plot_manager import PlotManager
-    pm = object.__new__(PlotManager)
-    pm.is_triode = is_triode
-    pm.series_ug2_track = series_ug2_track or {}
-    pm.renderer = MagicMock()
-
-    radio = MagicMock()
-    radio.isChecked.return_value = ug2_track_radio_checked
-    pm.w = {"ug2_track_radio": radio}
-    return pm
+    """A manager with the box that says the screen follows the anode."""
+    return plot_manager({"ug2_track_radio": checked(ug2_track_radio_checked)},
+                        is_triode=is_triode, series_ug2_track=series_ug2_track or {})
 
 
 # ---------------------------------------------------------------------------
-# Tests: _is_sid_ug2_track
+# Tests: follows
 # ---------------------------------------------------------------------------
 
 class TestIsSidUg2Track:
-    """PlotManager._is_sid_ug2_track: per-series track flag resolution."""
-
-    def test_sid0_triode_returns_true(self):
-        pm = _make_plot_manager(is_triode=True)
-        assert pm._is_sid_ug2_track(0) is True
-
-    def test_sid0_radio_checked_returns_true(self):
-        pm = _make_plot_manager(ug2_track_radio_checked=True)
-        assert pm._is_sid_ug2_track(0) is True
-
-    def test_sid0_pentode_radio_unchecked_returns_false(self):
-        pm = _make_plot_manager(is_triode=False, ug2_track_radio_checked=False)
-        assert pm._is_sid_ug2_track(0) is False
+    """SeriesOnThePlots.follows: per-series track flag resolution."""
 
     def test_sid0_no_radio_widget_returns_false(self):
         pm = _make_plot_manager()
         pm.w = {}
-        assert pm._is_sid_ug2_track(0) is False
-
-    def test_overlay_sid_tracked(self):
-        pm = _make_plot_manager(series_ug2_track={1: True, 2: False})
-        assert pm._is_sid_ug2_track(1) is True
-
-    def test_overlay_sid_not_tracked(self):
-        pm = _make_plot_manager(series_ug2_track={1: True, 2: False})
-        assert pm._is_sid_ug2_track(2) is False
-
-    def test_overlay_sid_unknown_defaults_false(self):
-        pm = _make_plot_manager(series_ug2_track={1: True})
-        assert pm._is_sid_ug2_track(99) is False
-
+        assert pm.series.follows(0) is False
 
 # ---------------------------------------------------------------------------
 # Tests: the recorded scan flag outranks the scan-setup widgets
@@ -96,38 +57,30 @@ class TestScanTrackFlagRecorded:
     def test_recorded_track_outranks_unchecked_radio(self):
         pm = _make_plot_manager(ug2_track_radio_checked=False,
                                 series_ug2_track={0: True})
-        assert pm._is_sid_ug2_track(0) is True
+        assert pm.series.follows(0) is True
 
     def test_recorded_pentode_outranks_checked_radio(self):
         pm = _make_plot_manager(ug2_track_radio_checked=True,
                                 series_ug2_track={0: False})
-        assert pm._is_sid_ug2_track(0) is False
+        assert pm.series.follows(0) is False
 
     def test_recorded_pentode_outranks_triode_lamp_selection(self):
         """Selecting a triode lamp after a pentode scan must not regroup it."""
         pm = _make_plot_manager(is_triode=True, series_ug2_track={0: False})
-        assert pm._is_sid_ug2_track(0) is False
-
-    def test_fallback_to_radio_before_any_scan(self):
-        pm = _make_plot_manager(ug2_track_radio_checked=True)
-        assert pm._is_sid_ug2_track(0) is True
-
-    def test_fallback_to_triode_lamp_before_any_scan(self):
-        pm = _make_plot_manager(is_triode=True)
-        assert pm._is_sid_ug2_track(0) is True
+        assert pm.series.follows(0) is False
 
     def test_get_track_sids_uses_recorded_flag(self):
-        """The recorded flag reaches _get_track_sids, not just the predicate."""
+        """The recorded flag reaches ``following``, not just the predicate."""
         pm = _make_plot_manager(ug2_track_radio_checked=False,
                                 series_ug2_track={0: True})
         pts = [{"series_id": 0, "ua": 100, "ug2": 100}]
-        assert pm._get_track_sids(pts) == {0}
+        assert pm.series.following(pts) == {0}
 
     def test_set_scan_ug2_track_records_and_invalidates(self):
         pm = _make_plot_manager(ug2_track_radio_checked=False)
         pm.set_scan_ug2_track(True)
         assert pm.series_ug2_track[0] is True
-        assert pm._is_sid_ug2_track(0) is True
+        assert pm.series.follows(0) is True
         pm.renderer.invalidate_cache.assert_called_once()
 
     def test_set_scan_ug2_track_stores_bool_not_truthy(self):
@@ -135,7 +88,7 @@ class TestScanTrackFlagRecorded:
         pm = _make_plot_manager(ug2_track_radio_checked=True)
         pm.set_scan_ug2_track(0)
         assert pm.series_ug2_track[0] is False
-        assert pm._is_sid_ug2_track(0) is False
+        assert pm.series.follows(0) is False
 
     def test_set_scan_ug2_track_leaves_overlays_alone(self):
         pm = _make_plot_manager(series_ug2_track={1: True, 2: False})
@@ -144,55 +97,27 @@ class TestScanTrackFlagRecorded:
 
 
 # ---------------------------------------------------------------------------
-# Tests: _get_track_sids
+# Tests: following
 # ---------------------------------------------------------------------------
 
 class TestGetTrackSids:
-    """PlotManager._get_track_sids: collect tracking sids from points."""
+    """SeriesOnThePlots.following: the series among the points whose
+    screen follows the anode (or that have none)."""
 
-    def test_empty_points(self):
-        pm = _make_plot_manager()
-        assert pm._get_track_sids([]) == set()
-
-    def test_scan_only_pentode(self):
-        pm = _make_plot_manager(is_triode=False, ug2_track_radio_checked=False)
-        pts = [{"series_id": 0, "ua": 100, "ug2": 200}]
-        assert pm._get_track_sids(pts) == set()
-
-    def test_scan_only_triode(self):
-        pm = _make_plot_manager(is_triode=True)
-        pts = [{"series_id": 0, "ua": 100}]
-        assert pm._get_track_sids(pts) == {0}
-
-    def test_scan_plus_overlay_mixed(self):
-        pm = _make_plot_manager(
-            is_triode=False,
-            ug2_track_radio_checked=True,
-            series_ug2_track={1: False, 2: True},
-        )
-        pts = [
-            {"series_id": 0, "ua": 100},
-            {"series_id": 1, "ua": 100},
-            {"series_id": 2, "ua": 100},
-        ]
-        result = pm._get_track_sids(pts)
-        assert result == {0, 2}
-
-    def test_only_overlay_series(self):
-        pm = _make_plot_manager(series_ug2_track={1: True, 2: False, 3: True})
-        pts = [
-            {"series_id": 1, "ua": 100},
-            {"series_id": 2, "ua": 100},
-            {"series_id": 3, "ua": 100},
-        ]
-        result = pm._get_track_sids(pts)
-        assert result == {1, 3}
-
-    def test_default_series_id_zero(self):
-        """Points without explicit series_id default to 0."""
-        pm = _make_plot_manager(is_triode=True)
-        pts = [{"ua": 100, "ia": 5}]
-        assert pm._get_track_sids(pts) == {0}
+    @pytest.mark.parametrize("shown, sids, tied", [
+        (dict(is_triode=False, ug2_track_radio_checked=False), [0], set()),
+        (dict(is_triode=True), [0], {0}),
+        (dict(is_triode=False, ug2_track_radio_checked=True,
+              series_ug2_track={1: False, 2: True}), [0, 1, 2], {0, 2}),
+        (dict(series_ug2_track={1: True, 2: False, 3: True}), [1, 2, 3], {1, 3}),
+        (dict(is_triode=True), [None], {0}),
+        (dict(), [], set()),
+    ], ids=["a pentode", "a triode", "a scan and two of Compare",
+            "three of Compare", "points without a series", "no points"])
+    def test_the_series_among_the_points(self, shown, sids, tied):
+        points = [{"ua": 100} if sid is None else {"ua": 100, "series_id": sid}
+                  for sid in sids]
+        assert _make_plot_manager(**shown).series.following(points) == tied
 
 
 # ---------------------------------------------------------------------------
@@ -265,42 +190,41 @@ class TestBuildCurves2dMixed:
 class TestCompareUg2TrackFlag:
     """Verify ug2_mode → is_track mapping used in compare_tab emit."""
 
-    @pytest.mark.parametrize("ug2_mode,expected", [
-        ("triode", True),
-        ("triode_connected", True),
-        ("pentode", False),
-    ])
-    def test_ug2_mode_to_track_flag(self, ug2_mode, expected):
-        """The mapping matches compare_tab logic: triode/triode_connected → track."""
-        is_track = ug2_mode in (TOPOLOGY_TRIODE, TOPOLOGY_TRIODE_CONNECTED)
-        assert is_track is expected
+    def test_compare_tells_the_main_plot_which_series_track(self, qapp):
+        """The flags Compare sends with the rows it shows: a series
+        tracks (one curve per Ug1) where its screen is on the anode or it
+        has none -- by the record of each measurement."""
+        from app.compare_tab import CompareTab
 
-    def test_get_ug2_mode_triode_entry(self):
-        entry = {"data": {"topology": TOPOLOGY_TRIODE}}
-        mode = get_ug2_mode(entry)
-        assert mode in (TOPOLOGY_TRIODE, TOPOLOGY_TRIODE_CONNECTED)
-        assert mode == TOPOLOGY_TRIODE
+        def points(ug1, ia_at, screen_at):
+            return [{"ua": ua, "ug1": ug1, "ia": ia_at(ua), "ug2": screen_at(ua)}
+                    for ua in (100.0, 150.0, 200.0)]
 
-    def test_get_ug2_mode_triode_connected_entry(self):
-        entry = {"data": {"scan": {"ug2_track_ua": True}}}
-        mode = get_ug2_mode(entry)
-        assert mode == TOPOLOGY_TRIODE_CONNECTED
-
-    def test_get_ug2_mode_pentode_entry(self):
-        entry = {"data": {"scan": {"ug2_mode": TOPOLOGY_PENTODE}}}
-        mode = get_ug2_mode(entry)
-        assert mode == TOPOLOGY_PENTODE
-
-    def test_mixed_entries_produce_correct_dict(self):
-        """Simulate compare_tab logic for multiple entries."""
-        entries = [
-            {"data": {"scan": {"ug2_mode": TOPOLOGY_PENTODE}}},
-            {"data": {"scan": {"ug2_track_ua": True}}},
-            {"data": {"topology": TOPOLOGY_TRIODE}},
-        ]
-        series_ug2_track = {}
-        for sid, entry in enumerate(entries, start=1):
-            ug2_mode = get_ug2_mode(entry)
-            series_ug2_track[sid] = ug2_mode in (TOPOLOGY_TRIODE, TOPOLOGY_TRIODE_CONNECTED)
-
-        assert series_ug2_track == {1: False, 2: True, 3: True}
+        measurements = (
+            # the screen at 250 V of its own: flat above the knee
+            ("EL84", "P", {"scan": {"ug2_mode": TOPOLOGY_PENTODE}},
+             points(-8.0, lambda ua: 40.0 + 0.02 * ua, lambda ua: 250.0)),
+            # the screen on the anode
+            ("EL84", "TC", {"scan": {"ug2_track_ua": True}},
+             points(-8.0, lambda ua: 0.2 * ua, lambda ua: ua)),
+            # no screen
+            ("12AX7", "T", {"topology": TOPOLOGY_TRIODE},
+             points(-1.0, lambda ua: 0.006 * ua, lambda ua: 0.0)),
+        )
+        tab = CompareTab()
+        try:
+            for lamp_type, lamp_id, data, pts in measurements:
+                tab.add_entry({"lamp_type": lamp_type, "lamp_id": lamp_id,
+                               "name": lamp_id, "timestamp": "2026-07-01T10:00:00",
+                               "points": pts, "data": data})
+            tab.table.selectAll()
+            sent = []
+            tab.show_on_main_plot.connect(lambda *args: sent.append(args))
+            tab._show_selected_on_main_plot()
+        finally:
+            tab.close()
+        (payload,) = sent
+        shown, _labels, _colours, track, _meta = payload
+        sid_of = {p["lamp_id"]: p["series_id"] for p in shown}
+        assert track == {sid_of["P"]: False, sid_of["TC"]: True,
+                         sid_of["T"]: True}

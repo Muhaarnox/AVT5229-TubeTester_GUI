@@ -1,34 +1,33 @@
 """Compare tab: state survives re-render.
 
 Pins:
-- ML-033: Show checkmarks and user colors survive ANY re-render
+- Show checkmarks and user colors survive ANY re-render
   (add entry, sort, extend), not just sorting;
-- ML-034: An sorting reads the same path as the renderer
-  (scan.an -> conditions.an) and does not crash on string codes;
-- ML-035: track-curve points stay in the snap marker under an active
+- An sorting reads the same path as the renderer
+  (scan.an -> conditions.an), and a file without one sorts first;
+- track-curve points stay in the snap marker under an active
   Ug2 filter (curves draw unfiltered — the marker must see them);
-- ML-036: a repeated Match washes the previous result's row fill.
+- a repeated Match washes the previous result's row fill.
 """
 
 from __future__ import annotations
 
-import sys
-from pathlib import Path
 from typing import Dict, List
 
 import pytest
 from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QProgressDialog
 from lm19.constants import (
     TOPOLOGY_PENTODE,
     TOPOLOGY_TRIODE_CONNECTED,
 )
-
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(PROJECT_ROOT))
+from lm19.measurements import measurement_folder
+from lm19.tube_matching import MATCH_MODE_SIMILAR
 
 
 def _entry(lamp_id: str, an=None, track: bool = False,
            n_pts: int = 12) -> Dict:
+    """A measurement of this lamp; the day of it is its own."""
     pts: List[Dict] = []
     for i in range(n_pts):
         ua = 50.0 + 20.0 * i
@@ -38,7 +37,7 @@ def _entry(lamp_id: str, an=None, track: bool = False,
         })
     return {
         "lamp_type": "EL84", "lamp_id": lamp_id, "name": f"run_{lamp_id}",
-        "timestamp": f"2026-07-0{(hash(lamp_id) % 8) + 1}T10:00:00",
+        "timestamp": f"2026-07-{sum(map(ord, lamp_id)) % 28 + 1:02}T10:00:00",
         "points": pts,
         "data": {"topology": TOPOLOGY_PENTODE,
                  "scan": ({"an": an} if an is not None else {})
@@ -53,10 +52,10 @@ def tab(qapp):
     return CompareTab()
 
 
-# -- ML-142: Find similar via progress + settings ---------------------
+# -- Find similar via progress + settings -----------------------------
 
 class TestFindSimilarProgressAndSettings:
-    """ML-142: Find similar must run behind the shared progress+Cancel
+    """Find similar must run behind the shared progress+Cancel
     dialog and honor the Match-row Max Δ / Min pts (both were ignored)."""
 
     def test_find_similar_routes_through_progress_helper(self, tab, monkeypatch):
@@ -66,76 +65,74 @@ class TestFindSimilarProgressAndSettings:
             seen["kw"] = kw
             seen["n"] = len(entries)
             from lm19.tube_matching import CurveMatchResult
-            return CurveMatchResult(mode="similar", groups=[], unmatched=[],
+            return CurveMatchResult(mode=MATCH_MODE_SIMILAR, groups=[], unmatched=[],
                                     pair_info={}, anchor_idx=kw.get("anchor_idx"))
-        monkeypatch.setattr(tab, "_match_curves_with_progress", fake_helper)
+        monkeypatch.setattr(tab.matching, "_match_with_progress", fake_helper)
         for lid in ("L1", "L2", "L3"):
             tab.add_entry(_entry(lid))
-        tab.match_max_delta_spin.setValue(7.5)
-        tab.match_min_overlap_spin.setValue(9)
-        tab._find_similar_curve(0)
+        tab.matching.max_delta_spin.setValue(7.5)
+        tab.matching.min_overlap_spin.setValue(9)
+        tab.matching.find_similar(0)
         assert seen, "find similar must call the progress helper"
-        assert seen["kw"]["mode"] == "similar"
+        assert seen["kw"]["mode"] == MATCH_MODE_SIMILAR
         assert seen["kw"]["max_delta"] == 7.5
         assert seen["kw"]["min_overlap"] == 9
 
     def test_helper_forwards_live_progress_callback(self, tab, monkeypatch):
-        """Mutation-audit: the earlier pin mocked the helper
-        itself, so the helper's OWN wiring (progress → match_curves) was
-        unpinned — progress=None would kill Cancel silently."""
-        seen = {}
+        """The helper hands the progress on to match_curves: the answer is to
+        go on until its dialog is cancelled, and to stop from then on."""
+        answers = []
 
         def fake_match_curves(entries, labels, progress=None, **kw):
-            seen["progress"] = progress
+            dialog, = tab.findChildren(QProgressDialog)
+            answers.append((progress(1, 3), dialog.value(), dialog.maximum()))
+            dialog.cancel()
+            answers.append(progress(2, 3))
             from lm19.tube_matching import CurveMatchResult
-            return CurveMatchResult(mode="similar", groups=[], unmatched=[],
+            return CurveMatchResult(mode=MATCH_MODE_SIMILAR, groups=[], unmatched=[],
                                     pair_info={}, anchor_idx=0)
-        monkeypatch.setattr("app.compare_tab.match_curves", fake_match_curves)
+        monkeypatch.setattr("app.compare_matching.match_curves", fake_match_curves)
         entries = [_entry("L1"), _entry("L2")]
         labels = ["L1", "L2"]
-        tab._match_curves_with_progress(entries, labels, mode="similar",
+        tab.matching._match_with_progress(entries, labels, mode=MATCH_MODE_SIMILAR,
                                         anchor_idx=0)
-        assert callable(seen.get("progress")), (
-            "helper must forward a live progress callback (Cancel support)")
-        assert seen["progress"](1, 2) in (True, False)
+        assert answers == [(True, 1, 3), False]
 
     def test_find_similar_passes_filtered_anchor_idx(self, tab, monkeypatch):
-        """Mutation-audit (degenerate-data checklist): the
-        original pin clicked row 0, where anchor_idx == default 0 —
-        dropping the argument survived. Row 2 with a track-mode entry in
-        between makes filtered index (1) differ from the row (2)."""
+        """Row 2 with a track-mode entry in between makes the filtered index
+        (1) differ from the row (2), and from the default (0)."""
         seen = {}
 
         def fake_helper(entries, labels, **kw):
             seen["kw"] = kw
             from lm19.tube_matching import CurveMatchResult
-            return CurveMatchResult(mode="similar", groups=[], unmatched=[],
+            return CurveMatchResult(mode=MATCH_MODE_SIMILAR, groups=[], unmatched=[],
                                     pair_info={}, anchor_idx=kw.get("anchor_idx"))
-        monkeypatch.setattr(tab, "_match_curves_with_progress", fake_helper)
+        monkeypatch.setattr(tab.matching, "_match_with_progress", fake_helper)
         tab.add_entry(_entry("L1"))
         tab.add_entry(_entry("L2", track=True))   # different ug2_mode
         tab.add_entry(_entry("L3"))
-        tab._find_similar_curve(2)                # L3: filtered idx = 1
+        tab.matching.find_similar(2)                # L3: filtered idx = 1
         assert seen["kw"].get("anchor_idx") == 1, (
             "anchor must be the index WITHIN the mode-filtered entries")
 
     def test_find_similar_cancel_is_graceful(self, tab, monkeypatch):
-        """Helper returns None on Cancel — must not crash or set result."""
-        monkeypatch.setattr(tab, "_match_curves_with_progress",
+        """A search cancelled from its progress dialog changes nothing: the
+        result shown before it stays."""
+        monkeypatch.setattr(tab.matching, "_match_with_progress",
                             lambda *a, **k: None)
         for lid in ("L1", "L2"):
             tab.add_entry(_entry(lid))
-        tab._match_result = None
-        tab._find_similar_curve(0)
-        assert tab._match_result is None
+        before = object()
+        tab.matching.result = before
+        tab.matching.find_similar(0)
+        assert tab.matching.result is before
 
-
-# ── ML-033 ───────────────────────────────────────────────────────────
 
 class TestStateSurvivesRerender:
 
     def test_check_and_color_survive_add(self, tab):
-        from app.compare_tab import _COL_COLOR
+        from app.compare_table import _COL_COLOR
         tab.add_entry(_entry("L1"))
         tab.table.item(0, 0).setCheckState(Qt.CheckState.Checked)
         color_item = tab.table.item(0, _COL_COLOR)
@@ -146,12 +143,27 @@ class TestStateSurvivesRerender:
         assert tab.table.item(0, _COL_COLOR).text() == "#123456"
         assert tab.table.item(1, 0).checkState() == Qt.CheckState.Unchecked
 
+    def test_a_colour_picked_stays_with_a_measurement_read_anew(self, tab, monkeypatch):
+        """The same colour as another row has, on purpose: "Reload" took it
+        for one handed out in turn and changed it."""
+        from app import compare_files, compare_table
+        stored = [dict(_entry(lamp), path=str(measurement_folder() / "EL84" / f"{lamp}.json")) for lamp in ("A", "B")]
+        monkeypatch.setattr(compare_files, "list_measurement_entries", lambda: [dict(entry) for entry in stored])
+        tab.files.reload()
+        of_the_first = tab.table.item(0, compare_table._COL_COLOR).text()
+        monkeypatch.setattr(compare_table.QColorDialog, "getColor", lambda *_a: compare_table.QColor(of_the_first))
+        tab.rows._edit_color(1, compare_table._COL_COLOR)
+        tab.rows.tick(tab.rows.entries)
+        for _ in range(3):
+            tab.files.reload()
+            assert [shown.color for shown in tab.rows.shown()] == [of_the_first] * 2
+
     def test_state_follows_entry_through_sort(self, tab):
         tab.add_entry(_entry("B"))
         tab.add_entry(_entry("A"))
         tab.table.item(0, 0).setCheckState(Qt.CheckState.Checked)  # lamp B
-        tab._sort_table(2)  # sort by Lamp ID → A first
-        ids = [tab.compare_entries[r]["lamp_id"] for r in range(2)]
+        tab.rows.sort_by(2)  # sort by Lamp ID → A first
+        ids = [tab.rows.entries[r]["lamp_id"] for r in range(2)]
         assert ids == ["A", "B"]
         checked = {ids[r]: tab.table.item(r, 0).checkState()
                    for r in range(2)}
@@ -159,31 +171,26 @@ class TestStateSurvivesRerender:
         assert checked["A"] == Qt.CheckState.Unchecked
 
 
-# ── ML-034 ───────────────────────────────────────────────────────────
-
 class TestAnSortMatchesRender:
 
     def test_sort_order_uses_render_path(self, tab):
         """The key must read scan.an -> conditions.an (like the renderer)
         and order by the DISPLAYED value — a key reading the wrong path
-        gives all entries the same key and a stable (original) order
-        (mutation lesson RV2)."""
-        from app.compare_tab import _COL_AN
-        tab.add_entry(_entry("L1", an="Au"))          # scan.an = "Au"
+        gives all entries the same key and a stable (original) order."""
+        from app.compare_table import _COL_AN
+        tab.add_entry(_entry("L1", an=2))              # scan.an
         health = _entry("L2")
-        health["data"]["conditions"] = {"an": 2}       # health-style path
+        health["data"]["conditions"] = {"an": 1}       # health-style path
         tab.add_entry(health)
         tab.add_entry(_entry("L3"))                    # no an anywhere
-        tab._sort_table(_COL_AN)
-        order = [tab.compare_entries[r]["lamp_id"] for r in range(3)]
-        # ascending by str key: "" < "2" < "Au"
-        assert order == ["L3", "L2", "L1"], order
-        # and the cells mirror the same path (no crash on mixed str/int)
+        tab.rows.sort_by(_COL_AN)
+        order = [tab.rows.entries[r]["lamp_id"] for r in range(3)]
+        # ascending, and what has no value after every value
+        assert order == ["L2", "L1", "L3"], order
+        # and the cells mirror the same path
         texts = [tab.table.item(r, _COL_AN).text() for r in range(3)]
-        assert texts == ["", "2", "Au"]
+        assert texts == ["1", "2", ""]
 
-
-# ── ML-035 ───────────────────────────────────────────────────────────
 
 class TestMarkerKeepsTrackPoints:
 
@@ -192,52 +199,41 @@ class TestMarkerKeepsTrackPoints:
         tab.add_entry(_entry("TR", track=True))    # track: ug2 = ua + 20
         for row in range(2):
             tab.table.item(row, 0).setCheckState(Qt.CheckState.Checked)
-        tab._plot_selected()
+        tab._draw()
         # Ug2-filter panel exists with the sweep's 250 V level; disable it
-        assert tab._ug2_checked, "ug2 panel must have levels"
-        for k in list(tab._ug2_checked):
-            tab._ug2_checked[k] = False
-        tab._plot_selected()
-        kinds = {p.get("lamp_id") for p in tab._compare_points_data}
+        assert tab.curves.levels.checked, "ug2 panel must have levels"
+        for k in list(tab.curves.levels.checked):
+            tab.curves.levels.checked[k] = False
+        tab._draw()
+        kinds = {p.get("lamp_id") for p in tab.curves.points}
         assert "TR" in kinds, \
             "track-curve points must survive the Ug2 filter (drawn unfiltered)"
         assert "SW" not in kinds, \
             "sweep points at the disabled level must be filtered"
 
 
-# ── ML-036 ───────────────────────────────────────────────────────────
-
 class TestMatchWashesStaleFill:
 
     def test_regrouped_row_loses_old_background(self, tab, qapp):
-        from lm19.tube_matching import CurveMatchResult
-        from app.compare_tab import _COL_GRP
+        from app.compare_table import _COL_GRP, MatchMarks, RowMark
+        from lm19.quality import AMP_CLASS_AB
         tab.add_entry(_entry("L1"))
         tab.add_entry(_entry("L2"))
-        e1, e2 = tab.compare_entries
+        e1, e2 = tab.rows.entries
 
         # first match: both in group 1
-        tab._match_result = CurveMatchResult(
-            mode="groups", groups=[[0, 1]], unmatched=[], pair_info={})
-        tab._match_entries = [e1, e2]
-        tab._match_grp_info = {id(e1): (1, 1.0, 30, False),
-                               id(e2): (1, 1.0, 30, False)}
-        tab._match_unmatched_ids = set()
-        tab._apply_curve_match_to_table()
+        one = RowMark(group=1, delta=1.0, points=30)
+        tab.rows.show_the_match(MatchMarks(
+            rows={id(e1): one, id(e2): one}, group_names=[("1 (L1, L2)", 1)], is_ranking=False, amp_class=AMP_CLASS_AB))
         bg_before = tab.table.item(0, 2).background().color().name()
+        assert tab.table.item(0, _COL_GRP).data(Qt.ItemDataRole.ForegroundRole) is not None
 
-        # second match: NOTHING matched — fills must wash off
-        tab._match_result = CurveMatchResult(
-            mode="groups", groups=[], unmatched=[0, 1], pair_info={})
-        tab._match_grp_info = {}
-        tab._match_unmatched_ids = set()  # not even flagged unmatched
-        tab._apply_curve_match_to_table()
+        # second match: NOTHING matched, nothing is even flagged unmatched —
+        # fills must wash off
+        tab.rows.show_the_match(MatchMarks(rows={}, group_names=[], is_ranking=False, amp_class=AMP_CLASS_AB))
         item = tab.table.item(0, 2)
         assert item.background().color().name() != bg_before or \
             item.background().style() == Qt.BrushStyle.NoBrush, \
             "stale group fill must be washed on re-match"
         assert tab.table.item(0, _COL_GRP).text() == ""
-
-
-if __name__ == "__main__":
-    pytest.main([__file__, "-v"])
+        assert tab.table.item(0, _COL_GRP).data(Qt.ItemDataRole.ForegroundRole) is None

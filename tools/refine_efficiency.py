@@ -6,8 +6,8 @@ Runs scans at several Ua step sizes with and without refine, measures:
   - approximation error against a fine-step reference (step=1V)
   - refine ratio (refine_pts / grid_pts)
 
-Usage:
-    cd d:\\work\\AVR\\AVT5229\\lm19_app && py tools/refine_efficiency.py
+Usage, from the application folder:
+    py tools/refine_efficiency.py
 """
 
 from __future__ import annotations
@@ -45,7 +45,7 @@ def tube_ia_ma(ua: float, ug1: float, ug2: float) -> float:
 def make_tube_client():
     """Mock client implementing the synthetic tube model."""
     client = _make_mock_client()
-    state = {"Ua": 0.0, "Ug1": 0.0, "Ug2": 0.0}
+    state = {"Ua": 0.0, "Ug1": 0.0, "Ug2": 0.0, "Uh": 0.0}
 
     def cap_set(name, value, delay=0.05):
         state[name] = float(value)
@@ -53,7 +53,7 @@ def make_tube_client():
     def get_s(name, real=False):
         if name == "Er":
             return 0
-        if name in ("Ua", "Ug2") and real:
+        if name in ("Ua", "Ug2", "Uh") and real:
             return state.get(name, 0)
         if name == "Ug1" and real:
             return state.get("Ug1", 0)

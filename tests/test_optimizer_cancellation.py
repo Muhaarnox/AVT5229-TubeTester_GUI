@@ -166,19 +166,23 @@ class TestOptimizeMeasurementsCancellation:
 
     def test_cancel_skips_swing_phase(self):
         """When cancel fires after Phase 1, Phase 2 swing sweep must
-        not start (it's another expensive nested loop)."""
+        not start (it's another expensive nested loop): the whole grid
+        comes back, and not one swing on top of it."""
         pts = _make_triode_points()
+        # how many times the grid alone asks
+        asked = MagicMock(return_value=False)
+        grid = optimize_measurements(
+            pts, ub=250.0, constraints=_basic_constraints(swing_steps=1),
+            cancelled=asked,
+        )
         c = _basic_constraints(swing_steps=4)
-        # Flip after enough calls to complete Phase 1 grid but before
-        # the swing top-N loop runs. Concretely: poll counter exhausts,
-        # then is_cancelled = True before _sweep_swing_top_n iterates.
-        # Simpler: full cancel — both phases skip.
+        uninterrupted = optimize_measurements(pts, ub=250.0, constraints=c)
+        assert len(uninterrupted.grid_points) > len(grid.grid_points) > 0
         r = optimize_measurements(
             pts, ub=250.0, constraints=c,
-            cancelled=lambda: True,
+            cancelled=_flip_after(asked.call_count),
         )
-        # No swing phase ran → no points were collected at all
-        assert len(r.grid_points) == 0
+        assert r.grid_points == grid.grid_points
 
     def test_bounded_blast_radius_first_ra_iteration(self):
         """After the first ra-loop iteration completes, the next poll
@@ -424,7 +428,6 @@ class TestOptimizeWorkerCancellationPlumbing:
         )
 
     def test_measurements_path_passes_cancelled(self, monkeypatch):
-        from app import optimize_worker as ow_mod
         captured = {}
 
         def fake_optimize_measurements(*args, **kwargs):
@@ -490,7 +493,7 @@ class TestOptimizeWorkerCancellationPlumbing:
 
 
 class TestRefineNarrowExcept:
-    """ML-091: an AttributeError/TypeError regression inside the NM
+    """An AttributeError/TypeError regression inside the NM
     objective must propagate — the old broad except silently substituted
     the unrefined grid point."""
 
@@ -499,7 +502,7 @@ class TestRefineNarrowExcept:
         monkeypatch.setattr(
             "scipy.optimize.minimize",
             lambda *a, **k: (_ for _ in ()).throw(AttributeError("drift")))
-        pt = opt.OptPoint(ub=250.0, ug2=250.0, ug1=-8.0, ra=5000.0,
+        pt = opt.OptPoint(ub=250.0, ug2=250.0, ug1=-8.0, ra=5.0,
                           thd=1.0, hd2=0.5, hd3=0.2, pout_mw=100.0,
                           pa_mw=1000.0, ia_0=30.0, ua_0=150.0,
                           amp_class="A", max_swing=4.0, half_swing=2.0)
@@ -514,7 +517,7 @@ class TestRefineNarrowExcept:
         monkeypatch.setattr(
             "scipy.optimize.minimize",
             lambda *a, **k: (_ for _ in ()).throw(ValueError("bad x0")))
-        pt = opt.OptPoint(ub=250.0, ug2=250.0, ug1=-8.0, ra=5000.0,
+        pt = opt.OptPoint(ub=250.0, ug2=250.0, ug1=-8.0, ra=5.0,
                           thd=1.0, hd2=0.5, hd3=0.2, pout_mw=100.0,
                           pa_mw=1000.0, ia_0=30.0, ua_0=150.0,
                           amp_class="A", max_swing=4.0, half_swing=2.0)

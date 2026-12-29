@@ -17,16 +17,13 @@ Part 4 (independent LTspice .tran cross-check) lives in
 
 from __future__ import annotations
 
-import os
-import sys
 from typing import Dict, List
 
 import numpy as np
 import pytest
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-
 from lm19.amplifier import (
+    NO_COUPLING,
     ResistiveLoadLine,
     compute_distortion,
     compute_distortion_chebyshev,
@@ -35,17 +32,19 @@ from lm19.amplifier import (
 )
 from lm19.optimizer import (
     OptimizerConstraints,
-    _evaluate_point_model,
-    _make_load_line,
     _score,
     optimize_model,
     refine_optimum,
 )
+from lm19.optimizer_point import StageSetting, TubeOnModel
 from lm19.tube_sim import quick_triode
 from lm19.amplifier.constants import (
     CIRCUIT_SE,
     HD_METHOD_DFT,
+    OPT_TARGET_MAX_POUT,
+    OPT_TARGET_MIN_THD,
 )
+from lm19.constants import TOPOLOGY_PENTODE, TOPOLOGY_TRIODE
 
 # ── module local constants ──
 _UB = 300.0
@@ -74,7 +73,7 @@ class _AnalyticTube:
 
     model_type = "analytic"
     name = "analytic"
-    topology = "pentode"       # ug2 accepted and ignored
+    topology = TOPOLOGY_PENTODE       # ug2 accepted and ignored
     pa_max, uh, ih = 100.0, 6.3, 0.0
 
     def __init__(self, law) -> None:
@@ -210,20 +209,20 @@ class TestLocalOptimality:
         scores = []
         span_ug1 = c.ug1_range[1] - c.ug1_range[0]
         span_ra = c.ra_range[1] - c.ra_range[0]
+        stages = TubeOnModel(model, lambda _ug2: ug1_vals, c, HD_METHOD_DFT)
         for dug1, dra in ((1, 0), (-1, 0), (0, 1), (0, -1)):
             ug1 = float(np.clip(refined.ug1 + dug1 * 0.01 * span_ug1,
                                 *c.ug1_range))
             ra = float(np.clip(refined.ra + dra * 0.01 * span_ra,
                                *c.ra_range))
-            ll = _make_load_line(refined.ub, ra, c)
-            pt = _evaluate_point_model(
-                model, ll, refined.ub, refined.ug2, ug1, ra, ug1_vals, c,
-                half_swing=refined.half_swing or None, method=HD_METHOD_DFT)
+            pt = stages.point(StageSetting(
+                refined.ub, refined.ug2, ug1, ra, NO_COUPLING,
+                half_swing=refined.half_swing or None))
             if pt is not None and pt.valid:
                 scores.append(_score(pt, c))
         return scores
 
-    @pytest.mark.parametrize("target", ["min_thd", "max_pout"])
+    @pytest.mark.parametrize("target", [OPT_TARGET_MIN_THD, OPT_TARGET_MAX_POUT])
     def test_refined_beats_neighbourhood(self, target: str) -> None:
         model, ug1_vals, c, r, refined = self._run(target)
         ref_score = _score(refined, c)
@@ -243,9 +242,9 @@ class TestTextbookLoadOptima:
     Ua ≈ Ub for every Ra_ac (a resistive stage moves its Q with Ra, so
     rp changes underfoot and the textbook comparison is confounded —
     probed: resistive argmax lands at 0.59×rp for exactly that reason).
-    The classic 2×rp rule is the max-UNDISTORTED-power variant — not
-    directly testable here because the optimizer has no THD-cap
-    constraint (targets are min_thd / max_pout / balanced)."""
+    The classic 2×rp rule is the max-UNDISTORTED-power variant: where that
+    optimum stands depends on the distortion allowed (``thd_max_pct``
+    of a run), not on rp alone. It is not checked here."""
 
     def _rp_at(self, model, ua: float, ug1: float) -> float:
         dua = 1.0
@@ -276,7 +275,7 @@ class TestTextbookLoadOptima:
         class _Doubled:
             model_type = "analytic"
             name = "2x12AU7"
-            topology = "triode"
+            topology = TOPOLOGY_TRIODE
             pa_max, uh, ih = 5.5, 6.3, 0.6
 
             def ia(self, ua, ug1, ug2=0.0):
@@ -295,12 +294,12 @@ class TestTextbookLoadOptima:
                 return {}
 
         c1 = OptimizerConstraints(
-            target="max_pout", hd_method=HD_METHOD_DFT, circuit=CIRCUIT_SE,
+            target=OPT_TARGET_MAX_POUT, hd_method=HD_METHOD_DFT, circuit=CIRCUIT_SE,
             pa_max_w=2.75, ug1_range=(-14.0, -4.0), ra_range=(1.0, 60.0),
             ug1_steps=8, ra_steps=30, swing_steps=2,
         )
         c2 = OptimizerConstraints(
-            target="max_pout", hd_method=HD_METHOD_DFT, circuit=CIRCUIT_SE,
+            target=OPT_TARGET_MAX_POUT, hd_method=HD_METHOD_DFT, circuit=CIRCUIT_SE,
             pa_max_w=5.5, ug1_range=(-14.0, -4.0), ra_range=(1.0, 60.0),
             ug1_steps=8, ra_steps=30, swing_steps=2,
         )
@@ -310,7 +309,3 @@ class TestTextbookLoadOptima:
         assert r2.best.ra / r1.best.ra == pytest.approx(0.5, rel=0.35)
         assert (r2.best.pout_mw / r1.best.pout_mw
                 == pytest.approx(2.0, rel=0.25))
-
-
-if __name__ == "__main__":
-    pytest.main([__file__, "-v"])

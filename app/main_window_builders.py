@@ -1,8 +1,7 @@
 """UI builder mixin for MainWindow.
 
-Holds the 20 ``_build_*`` UI construction methods so the host class
-stays focused on lifecycle/wiring and the layout code lives in one
-place.
+Holds the ``_build_*`` UI construction methods so the host class stays
+focused on lifecycle/wiring and the layout code lives in one place.
 
 The mixin assumes its host class:
   - is a QMainWindow subclass
@@ -23,8 +22,9 @@ are read directly by downstream slots via ``self.<widget>``.
 
 from __future__ import annotations
 
-import datetime as dt
-from typing import Dict
+import logging
+from pathlib import Path
+from typing import Dict, List, Mapping, Sequence, Tuple
 
 import pyqtgraph as pg
 from PySide6.QtCore import Qt, QTimer
@@ -32,7 +32,6 @@ from PySide6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
     QComboBox,
-    QDoubleSpinBox,
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
@@ -44,20 +43,23 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QSplitter,
     QStackedWidget,
-    QToolButton,
     QTabWidget,
     QVBoxLayout,
     QWidget,
 )
 
 from app.amp_control_panel import AmpControlPanel
+from app.amplifier_controller import AmplifierController, AmplifierParts
 from app.amplifier_tab import AmplifierTab
 from app.calibration_tab import CalibrationTab
 from app.checkable_combo import CheckableComboBox
 from app.compare_tab import CompareTab
+from app.export_manager import failure_text
 from app.health_tab import HealthTab
-from app.lamp_panel import DEFAULT_LAMP_ID, LampPanel
-from app.live_panel import LivePanel
+from app.heater_row import HeaterRow
+from app.hw_ownership import HW_BUSY_LABEL_KEYS
+from app.lamp_panel import LampPanel, lamp_by_now
+from app.live_panel import LIVE_COMPACT, LivePanel
 from app.manual_tab import ManualTab
 from app.plot_manager import (
     PlotManager,
@@ -66,34 +68,79 @@ from app.plot_manager import (
     TRANSFER_VIEW_DATASHEET,
     TRANSFER_VIEW_LOADLINE,
 )
+from app.plot_records import RecordsOfThePlots
+from app.plot_style_dialog import PlotStyleDialog
+from app.plots_export import ExportOfThePlots
+from lm19.app_config import save_view_settings
+from lm19.plot_look import view_defaults
+from lm19.plot_style import COLOR_MAPS
 from app.plotting import PlotRenderer
+from app.plotting.curve_labels import labelled_title
+from app.reference_tab import ReferenceTab
+from app.saved_by_hand import SavedByHand
+from app.scan_settings_file import ScanSettingsFile
+from app.srk_widget import Lamp, SrkController
+from app.tube_browser import load_reference_data
 from app.ui_theme import (
-    AMP_WARNING_HTML_COLOR,
-    COLOR_ACCENT_BLUE,
     COLOR_RED,
     MARGIN,
     SPACING_NORMAL,
-    STYLE_BOLD_LABEL_SM,
+    STYLE_BOLD,
+    STYLE_LOAD_LINE_INFO,
+    STYLE_WARNING_BOLD,
     apply_no_margin,
     apply_tight,
     connection_led_stylesheet,
     io_activity_stylesheet,
 )
-from app.widget_factory import make_double_spinbox, make_int_spinbox
+from app.warning_sign import WarningSign
+from app.widget_factory import (
+    FilledFields,
+    NumberField,
+    OneLineLabel,
+    fit_button_width,
+    make_double_spinbox,
+    make_int_spinbox,
+    prefer_width,
+)
 from i18n_setup import t
-from lm19.config import find_lamp
-from lm19.constants import DEFAULT_UB_V, TOPOLOGY_PENTODE
+from lm19.amp_engine import AmplifierEngine
+from lm19.config import LampConfig, find_lamp
+from lm19.label_formats import PARTS_SEPARATOR
+from lm19.tube_reference import cards_of_a_model
+from lm19.warm_up import WarmUp
+from lm19.constants import DEFAULT_UB_V, SCAN_UG1_STEP_SMALL_IA_V, SCAN_UG1_STEP_V, SMALL_IA_AT_REST_MA
+from lm19.curve_data import (
+    CURVE_ARGUMENTS,
+    CURVE_UA,
+    CURVE_UG1,
+    CURVE_UG2,
+    CURVE_GM,
+    CURVE_RP,
+    CURVE_MU,
+    CURVE_IA,
+    CURVE_IG2,
+    CURVE_PA,
+    CURVE_PG2,
+    CURVE_IA_PER_IG2,
+    CURVE_QUANTITIES,
+)
+from app.status_line import StatusLine
+from app.stop_in_reach import stop_tooltip
 
 
 # ── module local constants ──
-# Cap for the warning-indicator tooltip so a pathological startup does not
-# produce a screen-sized tooltip; the click dialog always shows everything.
-_WARNBAR_TOOLTIP_MAX_LINES = 12
-# Startup log-bridge cap — a corrupt measurements dir warns once per file;
-# the indicator keeps the first N and reports how many were suppressed.
-_STARTUP_WARNINGS_MAX = 30
 # Idle text of the TX/RX byte counters (no link → nothing transferred).
 _IO_COUNT_ZERO = "0"
+
+log = logging.getLogger(__name__)
+
+
+def two_d_plot_title() -> str:
+    """The title of the 2D plot: what it shows, and what the bare
+    numbers at the ends of its curves are — the grid voltage, named and
+    given its unit the way the axis of the Transfer plot names it."""
+    return labelled_title(t('plot.Ia_vs_Ua'), t('plot.Ug1_V'))
 
 
 class MainWindowBuilders:
@@ -106,64 +153,21 @@ class MainWindowBuilders:
     scan_ctrl, lamp_panel, live_panel") are set up.
     """
 
-    def _build_warning_indicator(self) -> None:
-        """Top-status-bar ⚠ indicator (failure-visibility rule: every failure must
-        reach the user — the indicator aggregates per-category warning
-        lists; empty → hidden). Click shows the full grouped list.
-
-        Creates the widget only; ``_build_top_status_bar`` places it, so
-        the window carries no QMainWindow status bar at all."""
-        self._ui_warnings: Dict[str, list] = {}
-        btn = QToolButton(self)
-        btn.setAutoRaise(True)
-        btn.setStyleSheet(f"color: {AMP_WARNING_HTML_COLOR}; font-weight: bold;")
-        btn.clicked.connect(self._show_ui_warnings)
-        btn.hide()
-        self.warning_indicator = btn
-
-    def _set_ui_warnings(self, category: str, items: list) -> None:
-        """Replace *category*'s warnings; refresh the indicator."""
-        if items:
-            self._ui_warnings[category] = list(items)
-        else:
-            self._ui_warnings.pop(category, None)
-        total = sum(len(v) for v in self._ui_warnings.values())
-        if total == 0:
-            self.warning_indicator.hide()
-            return
-        self.warning_indicator.setText(f"⚠ {total}")
-        lines = [line for v in self._ui_warnings.values() for line in v]
-        shown = lines[:_WARNBAR_TOOLTIP_MAX_LINES]
-        if len(lines) > _WARNBAR_TOOLTIP_MAX_LINES:
-            shown.append("…")
-        self.warning_indicator.setToolTip("\n".join(shown))
-        self.warning_indicator.show()
-
-    def set_startup_warnings(self, messages: list) -> None:
-        """Feed WARNING+ log records collected during startup into the
-        indicator (capped — a corrupt measurements dir can warn per file)."""
-        capped = list(messages[:_STARTUP_WARNINGS_MAX])
-        if len(messages) > _STARTUP_WARNINGS_MAX:
-            capped.append(
-                t("warnbar.More_suppressed",
-                  n=len(messages) - _STARTUP_WARNINGS_MAX))
-        self._set_ui_warnings("startup", capped)
-
-    def _show_ui_warnings(self) -> None:
-        parts = []
-        for category, items in self._ui_warnings.items():
-            parts.append(t(f"warnbar.category_{category}"))
-            parts.extend(f"  ⚠ {line}" for line in items)
-        QMessageBox.warning(
-            self, t("warnbar.Dialog_title"),
-            "\n".join(parts) or t("warnbar.No_warnings"),
-        )
-
     def _build_ui(self) -> None:
         self.top_status_bar = self._build_top_status_bar()
         self.tabs = QTabWidget()
-        self.tabs.addTab(self._build_measure_tab(), t('tab.Measure'))
+        self.measure_tab = self._build_measure_tab()
+        self.tabs.addTab(self.measure_tab, t('tab.Measure'))
         self._init_plot_manager()
+        self.records = RecordsOfThePlots(
+            self.plot_mgr, self.srk, labels_of_the_run=self.run_labels.of_the_run,
+            labels_of_the_next=self._scan_meta_live_fields)
+        self._init_amplifier()
+        self.exports = ExportOfThePlots(
+            self, self.plot_mgr, self.records, self.amplifier.stage, self.working_line, self.app_config,
+            pictures=(self.plot, self.transfer_plot), lamps=lambda: self.lamps,
+            chosen_tube=self.lamp_combo.currentText, mode_of_the_next_run=self._current_ug2_mode,
+            name_of_the_run=lambda: self.run_labels.of_the_run()["name"])
         self.tabs.addTab(self._build_manual_tab(), t('tab.Manual'))
         from app.app_context import AppContext
 
@@ -173,21 +177,21 @@ class MainWindowBuilders:
             get_app_config=lambda: self.app_config,
             get_calibration=lambda: self.calibration,
             get_lamps=lambda: self.lamps,
-            get_current_tube_type=lambda: self.lamp_combo.currentText() if hasattr(self, "lamp_combo") else "",
-            get_current_lamp_id=lambda: self.lamp_panel.lamp_id()
-            if hasattr(self, "lamp_panel")
-            else DEFAULT_LAMP_ID,
+            get_current_tube_type=lambda: self.lamp_combo.currentText(),
+            get_current_lamp_id=lambda: self.lamp_panel.typed_id(),
             set_poller_active=self.conn_mgr.set_poller_active,
+            on_write_failed=self._on_write_failed,
             get_hw_busy=self._hw_busy_reason,
-            get_preheat_enabled=lambda: self.preheat_enabled.isChecked() if hasattr(self, "preheat_enabled") else False,
-            get_preheat_done=lambda: bool(getattr(self, "preheat_done", False)),
-            request_start_preheat=lambda: self._start_preheat(),
-            request_stop_all=lambda: self._reset_outputs_after_scan(
-                reset_heater=True, reset_order=["Ug2", "Ug1", "Ua", "Uh", "Ih"]
-            ),
-            request_stop_keep_heater=lambda: self._reset_outputs_after_scan(
-                reset_heater=False, reset_order=["Ug2", "Ug1", "Ua"]
-            ),
+            get_tube_of_the_run=self._tube_of_the_run,
+            get_preheat_enabled=lambda: self.preheat_enabled.isChecked(),
+            get_preheat_done=lambda: self._warmed_for_health,
+            warm_up_is_unfinished=self._warm_up_is_unfinished,
+            get_preheat_target=self._preheat_target_of,
+            get_preheat_seconds=self._preheat_seconds_of,
+            get_preheat_left_s=self.warm_up.left_s,
+            request_start_preheat=self._start_preheat_of,
+            request_stop_all=self._stop_all_for_health,
+            request_stop_keep_heater=self._stop_for_health_keeping_the_heater,
         )
         self.health_tab = HealthTab(self._app_ctx)
         self.health_tab.on_load_to_manual = self._health_load_to_manual
@@ -198,19 +202,27 @@ class MainWindowBuilders:
             ug2_cluster_thr=self.app_config.ug2_cluster_threshold,
             ia_dead_thr=self.app_config.ia_dead_threshold,
             match_algorithm=self.app_config.compare_matching_algorithm,
+            match_group_rule=self.app_config.compare_matching_group_rule,
             get_app_config=lambda: self.app_config,
+            get_lamps=lambda: self.lamps,
+            get_view=lambda: self.plot_style_dialog.current_defaults(),
         )
         self.compare_tab.show_on_main_plot.connect(self._on_compare_show_main_plot)
         self.tabs.addTab(self.compare_tab, t('tab.Compare'))
         self.calibration_tab = CalibrationTab(
             get_client=lambda: self.client,
             get_calibration=lambda: self.calibration,
-            set_calibration=lambda cal: setattr(self, 'calibration', cal),
             app_config=self.app_config,
             get_write_locked=lambda: self._emergency_lock,
             get_hw_busy=self._hw_busy_reason,
+            on_reset_outcome=self._note_reset_outcome,
         )
         self.tabs.addTab(self.calibration_tab, t('tab.Calibration'))
+        self.reference_tab = ReferenceTab(data_loader=lambda: load_reference_data(self.lamps))
+        self.reference_tab.measure_requested.connect(self._use_tube_on_measure)
+        self.reference_tab.health_requested.connect(self._use_tube_on_health)
+        self.reference_tab.compare_requested.connect(self._show_tube_in_compare)
+        self.tabs.addTab(self.reference_tab, t('tab.Reference'))
         root = QWidget()
         root_layout = QVBoxLayout(root)
         root_layout.setContentsMargins(MARGIN, MARGIN, MARGIN, MARGIN)
@@ -218,6 +230,44 @@ class MainWindowBuilders:
         root_layout.addWidget(self.top_status_bar)
         root_layout.addWidget(self.tabs, 1)
         self.setCentralWidget(root)
+
+    # ── the actions of the Reference tab ──
+    @staticmethod
+    def _choose_tube_in(combo: QComboBox, tube_type: str) -> bool:
+        """Set a tube list to *tube_type* the way choosing it does: the
+        list's own signal carries the choice on."""
+        index = combo.findText(tube_type)
+        if index < 0:
+            return False
+        combo.setCurrentIndex(index)
+        return True
+
+    def _use_tube_on_measure(self, tube_type: str) -> None:
+        if not self._refuse_tube_switch() and \
+                self._choose_tube_in(self.lamp_panel.tube_combo, tube_type):
+            self.tabs.setCurrentWidget(self.measure_tab)
+
+    def _use_tube_on_health(self, tube_type: str) -> None:
+        if not self._refuse_tube_switch() and \
+                self._choose_tube_in(self.health_tab.lamp_panel.tube_combo, tube_type):
+            self.tabs.setCurrentWidget(self.health_tab)
+
+    def _refuse_tube_switch(self) -> bool:
+        """The reference does not switch the tube under a run that drives
+        the tester (asked from another tab, the run may go unseen): the
+        window would change around the run while the tester stays as it
+        is. The refusal is told in the status line until the tester is
+        free."""
+        busy = self._hw_busy_reason()
+        if busy is None:
+            return False
+        self._watch_refusal(t("tubes.switch_busy",
+                              owner=t(HW_BUSY_LABEL_KEYS[busy])))
+        return True
+
+    def _show_tube_in_compare(self, tube_type: str, files: List[Path]) -> None:
+        self.compare_tab.show_measurements_of(tube_type, files)
+        self.tabs.setCurrentWidget(self.compare_tab)
 
     def _build_top_status_bar(self) -> QWidget:
         bar = QWidget()
@@ -231,6 +281,7 @@ class MainWindowBuilders:
         self._set_connection_led(COLOR_RED)
 
         self.status_label = QLabel(t('conn.Disconnected'))
+        self._line = StatusLine(self.status_label)
         self.tx_activity_label = QLabel(t('common.TX'))
         self.rx_activity_label = QLabel(t('common.RX'))
         self._set_io_activity(self.tx_activity_label, active=False)
@@ -242,10 +293,18 @@ class MainWindowBuilders:
         self.rx_count_label = QLabel(_IO_COUNT_ZERO)
         self.rx_count_label.setToolTip(t('conn.Rx_bytes'))
         self.reset_all_btn = QPushButton(t('conn.Reset_all'))
+        self.reset_all_btn.setToolTip(stop_tooltip())
         self.reset_all_btn.clicked.connect(self._on_reset_all_clicked)
-        self._build_warning_indicator()
+        # Named beside the button that reaches them: the outputs a reset
+        # could not bring to the safe state. Hidden while there are none.
+        self.outputs_warning_label = QLabel()
+        self.outputs_warning_label.setStyleSheet(STYLE_WARNING_BOLD)
+        self.outputs_warning_label.setToolTip(t('tip.Outputs_not_reset'))
+        self.outputs_warning_label.hide()
+        self.warning_indicator = WarningSign(self)
 
         layout.addWidget(self.reset_all_btn)
+        layout.addWidget(self.outputs_warning_label)
         layout.addSpacing(self.CONTROL_SPACING)
         layout.addWidget(self.conn_led)
         layout.addWidget(self.status_label)
@@ -266,17 +325,60 @@ class MainWindowBuilders:
         label.setStyleSheet(io_activity_stylesheet(active))
 
     def _flash_io_activity(self, tx_changed: bool, rx_changed: bool) -> None:
+        # (the window is the context of both timers: they do not outlive it)
         if tx_changed:
             self._set_io_activity(self.tx_activity_label, active=True)
-            QTimer.singleShot(180, lambda: self._set_io_activity(self.tx_activity_label, active=False))
+            QTimer.singleShot(180, self, lambda: self._set_io_activity(self.tx_activity_label, active=False))
         if rx_changed:
             self._set_io_activity(self.rx_activity_label, active=True)
-            QTimer.singleShot(180, lambda: self._set_io_activity(self.rx_activity_label, active=False))
+            QTimer.singleShot(180, self, lambda: self._set_io_activity(self.rx_activity_label, active=False))
 
     # --- Named slots replacing lambdas for SRK signals ---
 
-    def _on_srk_label_changed(self, text: str) -> None:
+    def _on_srk_says(self, text: str) -> None:
+        """What a measurement of S/R/K says of itself — of a lamp that is not
+        the one on this tab, with its name: the figures of an EL84, its card
+        values beside them, stood under an ECC83 chosen meanwhile."""
+        lamp = self.srk.lamp_of_run
+        if lamp is not None:
+            measured_on = lamp.tube_type, self.srk.lamp_id_of_run
+            self._srk_said = measured_on, text
+            text = self._with_its_lamp(measured_on, text)
+        self._show_srk_line(text)
+
+    def _with_its_lamp(self, measured_on: Lamp, text: str) -> str:
+        """What was measured on a lamp, said under the one on the panel: another
+        one is named - by its type or, of the same type, by its ID."""
+        now = self._lamp_on_the_panel()
+        tube, lamp_id = measured_on = lamp_by_now(measured_on, now)
+        if not text or measured_on == now:
+            return text
+        return f"{tube if tube != now[0] else lamp_id}: {text}"
+
+    def _another_id_was_typed(self, _lamp_id: str) -> None:
+        """The next lamp of the type is on the panel, or the ID was put right:
+        what stands there was measured on the one before."""
+        lamp = find_lamp(self.lamps, self.lamp_combo.currentText())
+        if lamp is not None:
+            self._show_the_srk_line_of(lamp)
+            self._show_the_verdict_of(self.records.scan)
+
+    def _show_the_srk_line_of(self, lamp: LampConfig) -> None:
+        """The S/R/K line of a tube chosen: what was measured on it last comes
+        back with it, as its verdict does — ``Save`` writes it — else the
+        catalogue values of the connection the next run is set to."""
+        measured_on, said = self._srk_said
+        self._show_srk_line(
+            self._with_its_lamp(measured_on, said) if measured_on[0] == lamp.tube_type
+            else SrkController.format_srk(None, None, None, lamp=lamp, mode=self._current_ug2_mode()))
+
+    def _show_srk_line(self, text: str) -> None:
+        """Write the S/R/K line, whole in its tooltip: the row leaves it
+        what the verdict and the buttons do not take, and the end of the
+        line - the values of the card, the zone a limit narrowed - is
+        what gets cut."""
         self.srk_label.setText(text)
+        self.srk_label.setToolTip(f"{text}\n\n{t('tip.SRK_line')}")
 
     def _on_srk_measure_btn_enabled(self, enabled: bool) -> None:
         self.measure_srk_btn.setEnabled(enabled)
@@ -286,21 +388,23 @@ class MainWindowBuilders:
 
     # --- Named slots replacing lambdas for plot_mgr render calls ---
 
-    def _rerender_2d(self, *_args) -> None:
+    def _rerender_2d(self, *_args: object) -> None:
         self.plot_mgr.render_2d_only()
 
-    def _rerender_2d_pa(self, *_args) -> None:
+    def _rerender_2d_pa(self, *_args: object) -> None:
         self.plot_mgr.render_2d_and_pa()
 
-    def _rerender_line_width(self, *_args) -> None:
-        self.plot_mgr.render_line_width_plots()
+    def _rerender_line_plots(self, *_args: object) -> None:
+        self.plot_mgr.render_line_plots()
+
+    def _redraw_the_zone(self, *_args: object) -> None:
+        self.plot_mgr.show_the_zone()
 
     def _on_right_heatmap_changed(self) -> None:
         """Switch right heatmap between Rp and µ via QStackedWidget."""
         mode = self.right_heatmap_combo.currentData()
         idx = 0 if mode == "rp" else 1
         self.right_heatmap_stack.setCurrentIndex(idx)
-        self.plot_renderer.set_right_heatmap_mode(mode)
 
     def _on_heatmap_colormap_changed(self) -> None:
         """Apply selected colormap to all heatmap ImageItems and re-render."""
@@ -314,10 +418,11 @@ class MainWindowBuilders:
             if img is not None:
                 img.setLookupTable(lut)
                 img.update()
-        # Updates renderer.cmap AND re-luts the colorbars' gradients.
+        # ... and the colour scales beside the maps with them
         self.plot_renderer.update_heatmap_colorbars_cmap(cmap)
-        # Re-render 2D to apply new cmap to Ug2 color-mode pen colors
-        self.plot_mgr.render_2d_only()
+        # the screen voltages of the three line plots are drawn in
+        # the colours of this map
+        self.plot_mgr.render_line_plots()
 
     def _on_heatmap_lock_toggled(self, checked: bool) -> None:
         """Freeze/unfreeze the heatmap color scale (capture-on-lock)."""
@@ -331,11 +436,10 @@ class MainWindowBuilders:
         self.plot_mgr.toggle_legend()
 
     def _clear_all_plots(self) -> None:
-        from lm19.analysis import get_available_series
         from app.clear_dialog import ClearSeriesDialog
 
         pm = self.plot_mgr
-        series_info = get_available_series(pm.points, pm.series_labels)
+        series_info = pm.series_sources()
         if not series_info:
             pm.clear_all()
             return
@@ -348,75 +452,49 @@ class MainWindowBuilders:
             pm.clear_all()
         else:
             pm.clear_series(dlg.selected_series_ids)
+        self._forget_the_scan_cleared()
 
-    def _show_ra_sweep(self) -> None:
-        self.plot_mgr.show_ra_sweep(self, self._amp_params_for_line())
+    def _calculate_the_series_of_the_stage(self, sid: int) -> None:
+        """The maps and the limits go over to the series the stage is now
+        computed on: its load line would be read against the hyperbola of
+        another tube."""
+        index = self.lamp_calc_combo.findData(sid)
+        if index >= 0:
+            self.lamp_calc_combo.setCurrentIndex(index)
 
-    def _amp_params_for_line(self):
-        """AmpParams for the live layer/dialogs: panel snapshot + the
-        main-UI Ug2 filter (same recipe as Analyze, no dialogs)."""
-        params = self.amp_control_panel.params_snapshot()
-        ug2_filter = self._get_amp_ug2_filter()
-        if ug2_filter is not None:
-            params.ug2_filter = ug2_filter
-        return params
-
-    def _wire_working_line(self) -> None:
-        """Live layer of the working line."""
-        from app.working_line import WorkingLineController
-        self.working_line = WorkingLineController(
-            self.plot, self.amp_engine, self._amp_params_for_line,
-            info_label=self.load_line_info,
-            renderer=self.plot_renderer,
-        )
-        self.plot_mgr.working_line_reattach = self.working_line.reattach
-        self.amp_control_panel.connect_params_changed(
-            self.working_line.schedule)
-        self.ug2_calc_combo.currentIndexChanged.connect(
-            self.working_line.schedule)
-        self.load_line_cb.toggled.connect(self.working_line.set_visible)
+    def _wire_the_size_of_the_scan(self) -> None:
+        """Whatever makes a scan larger or longer is seen at once."""
+        for field in (self.ua_start, self.ua_stop, self.ua_step, self.ug1_start, self.ug1_stop, self.ug1_step,
+                      self.ug2_start, self.ug2_stop, self.ug2_step, self.ia_samples_spin):
+            field.valueChanged.connect(lambda _value: self._show_the_size_of_the_scan())
+        for switch in (self.ug2_track_radio, self.refine_cb):
+            switch.toggled.connect(lambda _on: self._show_the_size_of_the_scan())
+        self._show_the_size_of_the_scan()
 
     def _show_srk_results(self) -> None:
-        self.srk.show_results_dialog(self, is_triode=self._is_triode)
+        measured_on = self.records.srk_measured_on
+        self.srk.show_results_dialog(self, whose="" if measured_on is None else PARTS_SEPARATOR.join(
+            lamp_by_now(measured_on[:2], self._lamp_on_the_panel())))
 
     def _set_write_controls_locked(self, locked: bool) -> None:
-        if hasattr(self, "run_btn"):
-            self.run_btn.setEnabled(not locked)
-        if hasattr(self, "stop_btn"):
-            self.stop_btn.setEnabled(not locked)
-        if hasattr(self, "preheat_start_btn"):
-            self.preheat_start_btn.setEnabled(not locked)
-        if hasattr(self, "preheat_stop_btn"):
-            self.preheat_stop_btn.setEnabled(not locked)
-        if hasattr(self, "measure_srk_btn"):
-            self.measure_srk_btn.setEnabled(not locked)
-        if hasattr(self, "save_manual_btn"):
-            self.save_manual_btn.setEnabled(not locked)
-        if hasattr(self, "manual_tab"):
-            write_buttons = [
-                "ua_btn", "ug1_btn", "ug2_btn", "uh_btn", "ih_btn",
-                "apply_all_btn", "reset_hv_btn", "reset_all_btn", "save_btn",
-            ]
-            for name in write_buttons:
-                btn = getattr(self.manual_tab, name, None)
-                if btn is not None:
-                    btn.setEnabled(not locked)
-        if hasattr(self, "health_tab"):
-            for name in ("quick_btn", "stop_btn", "save_type_ref_btn", "set_active_btn"):
-                btn = getattr(self.health_tab, name, None)
-                if btn is not None:
-                    btn.setEnabled(not locked)
+        """The buttons that command the tester: shut by an emergency stop,
+        and as they were again with a port opened or closed. A stop commands
+        nothing it could be shut for: its buttons are always at hand."""
+        for button in (self.run_btn, self.preheat_start_btn, self.measure_srk_btn):
+            button.setEnabled(not locked)
+        self.manual_tab.set_write_controls_locked(locked)
+        self.health_tab.set_write_controls_locked(locked)
 
     def _init_plot_manager(self) -> None:
         """Create PlotManager with references to the plot-related widgets."""
-        self._pig2_max_val = None  # set by _apply_lamp
-        self._nominal_s = None
-
         widgets = {
             "ug2_mode_series": self.ug2_mode_series,
             "ug2_track_radio": self.ug2_track_radio,
             "plot_line_width": self.plot_line_width,
             "overlay_pen_style": self.overlay_pen_style,
+            "series_markers_cb": self.series_markers_cb,
+            "series_marker_size": self.series_marker_size,
+            "plot_style_dialog": self.plot_style_dialog,
             "zone_ua_min": self.zone_ua_min,
             "zone_ua_max": self.zone_ua_max,
             "zone_ug1_min": self.zone_ug1_min,
@@ -431,10 +509,10 @@ class MainWindowBuilders:
             "ia_max_limit_input": self.ia_max_limit_input,
             "load_line_info": self.load_line_info,
             "legend_toggle_btn": self.legend_toggle_btn,
+            "plot_tabs": self.plot_tabs,
             "app_config": self.app_config,
             "pig2_max_val": None,
             "nominal_s": None,
-            "srk_data": None,
             "curves_y_combo": self.curves_y_combo,
             "curves_x_combo": self.curves_x_combo,
             "lamp_display_combo": self.lamp_display_combo,
@@ -449,42 +527,17 @@ class MainWindowBuilders:
             "transfer_ua_combo": self.transfer_ua_combo,
         }
 
-        # Create AmplifierTab and replace the placeholder
-        self.amplifier_tab = AmplifierTab()
-        idx = self.plot_tabs.indexOf(self._amplifier_tab_placeholder)
-        if idx >= 0:
-            self.plot_tabs.removeTab(idx)
-            self.plot_tabs.insertTab(idx, self.amplifier_tab, t('tab.Amplifier'))
-            self.plot_tabs.setTabToolTip(idx, t('tip.Tab_Amplifier'))
-        del self._amplifier_tab_placeholder
-
-        widgets["amplifier_tab"] = self.amplifier_tab
-        widgets["amp_control_panel"] = self.amp_control_panel
-
         # AmplifierEngine: pure computation, no Qt
-        from lm19.amp_engine import AmplifierEngine
         self.amp_engine = AmplifierEngine()
-        widgets["amp_engine"] = self.amp_engine
-
-        # Wire AmpControlPanel → engine → tab
-        self.amp_control_panel.settings_changed.connect(self._on_amp_update)
-        self.amp_control_panel.auto_q_requested.connect(self._on_amp_auto_q)
-        self.amp_control_panel.ra_optimize_requested.connect(self._on_amp_optimize_ra)
-        self.amp_control_panel.optimize_requested.connect(self._on_amp_optimize_full)
-        self.amp_control_panel.opt_pareto_btn.toggled.connect(self._on_amp_optimizer_toggled)
-        self.amp_control_panel.opt_cancel_btn.clicked.connect(self._on_opt_cancel_clicked)
-        self.amp_control_panel.optimizer_apply_best.connect(self._on_amp_apply_best)
-        self.amp_control_panel.optimizer_show_top_n.connect(self._on_amp_show_top_n)
-        self.amp_control_panel.export_pdf_requested.connect(self._export_amp_pdf)
-        self.amp_control_panel.verify_requested.connect(self._on_amp_verify_ltspice)
-        self.amp_control_panel.verify_cancel_requested.connect(self._on_amp_verify_cancel)
-        self.amplifier_tab.ra_clicked.connect(self._on_amp_ra_clicked)
-        self.amplifier_tab.pareto_clicked.connect(self._on_amp_pareto_clicked)
-        self.amplifier_tab.set_line_width_spin(self.plot_line_width)
-
-        # Bidirectional sync: plot_options ↔ AmpControlPanel
+        widgets.update(amplifier_tab=self.amplifier_tab, amp_control_panel=self.amp_control_panel,
+                       amp_engine=self.amp_engine)
 
         self.plot_mgr = PlotManager(self.plot_renderer, widgets)
+        self.plot_tabs.currentChanged.connect(self.plot_mgr.on_plot_tab_changed)
+        # the window opened with the defaults of the config: the plots
+        # start with them too, before anything is drawn
+        self._on_heatmap_colormap_changed()
+        self.plot_mgr.apply_look()
 
         self.curves_y_combo.currentIndexChanged.connect(
             lambda: self.plot_mgr.render_curves_only())
@@ -493,7 +546,7 @@ class MainWindowBuilders:
         self.lamp_display_combo.selectionChanged.connect(
             self.plot_mgr.on_display_filter_changed)
         self.lamp_calc_combo.currentIndexChanged.connect(
-            lambda: self.plot_mgr.render_slice_plots())
+            self.plot_mgr.on_calc_series_changed)
         self.ug2_display_combo.selectionChanged.connect(
             self.plot_mgr.on_ug2_display_changed)
         self.ug2_calc_combo.currentIndexChanged.connect(
@@ -503,23 +556,64 @@ class MainWindowBuilders:
         self.transfer_view_combo.currentIndexChanged.connect(
             lambda _idx: self.plot_mgr.on_transfer_view_changed())
 
+    def _init_amplifier(self) -> None:
+        """The amplifier tab with all it does: what goes from the window to it
+        and back is wired here."""
+        self._filled_by_the_card = FilledFields(self.measure_tab)
+        self.amplifier = AmplifierController(AmplifierParts(
+            window=self,
+            panel=self.amp_control_panel,
+            tab=self.amplifier_tab,
+            engine=self.amp_engine,
+            plots=self.plot_mgr,
+            plot=self.plot,
+            line_info=self.load_line_info,
+            screen_levels=self.ug2_calc_combo,
+            config=self.app_config,
+            status=self._line,
+            filled=self._filled_by_the_card,
+            lamps=lambda: self.lamps,
+            chosen_tube=self.lamp_combo.currentText,
+            scan_in_progress=lambda: self.scan_in_progress,
+            warn=self.warning_indicator.tell,
+            records=self.records,
+        ))
+        self.working_line = self.amplifier.working_line
+        self.amplifier_tab.set_cards(
+            lambda model: cards_of_a_model(model, self.lamps),
+            lambda: self.amplifier.card.held_to)
+        self.amplifier_tab.names_of_series = self.plot_mgr.series_list
+        self.amp_control_panel.source_chosen.connect(
+            self._calculate_the_series_of_the_stage)
+        self.plot_mgr.working_line_reattach = self.working_line.reattach
+        self.plot_mgr.renderer.curves_hidden_or_shown = self.working_line.go_with_the_curves
+        self.plot_mgr.a_scan_goes_on = lambda: self.scan_in_progress
+        self.plot_mgr.lamp_of_data = self._lamp_of_data_on_plots
+        self.plot_mgr.srk_of_series = self.records.srk_measured_on_the_tube_of
+        self.srk.results_changed.connect(self.plot_mgr.on_srk_changed)
+        self.load_line_cb.toggled.connect(self.working_line.set_visible)
+        self.amp_control_panel.ub_spin.valueChanged.connect(self.plot_mgr.on_supply_changed)
+        self.ra_sweep_btn.clicked.connect(self.amplifier.show_load_sweep)
+
     def _build_menu(self) -> None:
         menu = self.menuBar().addMenu(t('menu.File'))
+        # (a menu keeps the hints of its items to itself unless it is told)
+        menu.setToolTipsVisible(True)
         reload_config_action = menu.addAction(t('menu.Reload_lamp_config'))
         reload_config_action.triggered.connect(self._load_lamps)
         menu.addSeparator()
         pdf_action = menu.addAction(t('msg.Export_PDF'))
         pdf_action.setToolTip(t('tip.Export_PDF'))
-        pdf_action.triggered.connect(self._export_pdf)
+        pdf_action.triggered.connect(self.exports.pdf)
         spice_action = menu.addAction(t('msg.Spice_export'))
         spice_action.setToolTip(t('tip.Export_SPICE'))
-        spice_action.triggered.connect(self._export_spice)
+        spice_action.triggered.connect(self.exports.spice)
         csv_action = menu.addAction(t('csv.Export_CSV'))
         csv_action.setToolTip(t('tip.Export_CSV'))
-        csv_action.triggered.connect(self._export_csv)
-        utd_action = menu.addAction(t('utd.Export_utd'))
+        csv_action.triggered.connect(self.exports.csv)
+        utd_action = menu.addAction(t('menu.Export_uTracer'))
         utd_action.setToolTip(t('tip.Export_UTD'))
-        utd_action.triggered.connect(self._export_utd)
+        utd_action.triggered.connect(self.exports.utd)
         menu.addSeparator()
         import_menu = menu.addMenu(t('menu.Import'))
         import_utd = import_menu.addAction(t('menu.Import_uTracer'))
@@ -535,11 +629,14 @@ class MainWindowBuilders:
         op_calc_action.setToolTip(t('tip.Op_calculator'))
         op_calc_action.triggered.connect(self._show_op_calculator)
 
+        self.settings_file = ScanSettingsFile(
+            self, self._controls_of_the_settings(), chosen_level=self.plot_mgr.chosen_ug2_level,
+            screen_mode_is_set=lambda: self._on_ug2_scan_mode_changed(self.ug2_scan_mode_group.checkedId()))
         settings_menu = self.menuBar().addMenu(t('menu.Settings'))
         load_action = settings_menu.addAction(t('menu.Load_scan_settings'))
-        load_action.triggered.connect(self._load_scan_settings)
+        load_action.triggered.connect(self.settings_file.load)
         save_action = settings_menu.addAction(t('menu.Save_scan_settings'))
-        save_action.triggered.connect(self._save_scan_settings)
+        save_action.triggered.connect(self.settings_file.save)
 
     def _build_measure_tab(self) -> QWidget:
         root = QWidget()
@@ -556,7 +653,7 @@ class MainWindowBuilders:
 
         left.addWidget(self._build_connection_group())
         self.live_panel = LivePanel(
-            title=t('live.Live_parameters'), sep=": ", layout_mode="compact"
+            title=t('live.Live_parameters'), sep=": ", layout_mode=LIVE_COMPACT
         )
         left.addWidget(self.live_panel)
         left.addWidget(self._build_lamp_group())
@@ -572,7 +669,7 @@ class MainWindowBuilders:
         self.left_tabs.addTab(measure_left, t('tab.Measure'))
 
         # Tab 2: Amplifier control panel (scrollable)
-        self.amp_control_panel = AmpControlPanel()
+        self.amp_control_panel = AmpControlPanel(app_config=self.app_config)
         amp_scroll = QScrollArea()
         amp_scroll.setWidget(self.amp_control_panel)
         amp_scroll.setWidgetResizable(True)
@@ -615,26 +712,23 @@ class MainWindowBuilders:
         plot_options.setMinimumWidth(self.RIGHT_PANEL_MIN_W)
         right.addWidget(plot_options)
 
-        # Amplifier tab placeholder — fully initialized after _init_plot_manager
-        self._amplifier_tab_placeholder = QWidget()
-        self.plot_tabs.addTab(self._amplifier_tab_placeholder, t('tab.Amplifier'))
+        self.amplifier_tab = AmplifierTab()
+        self.amplifier_tab.set_line_width_spin(self.plot_line_width)
+        self.plot_tabs.addTab(self.amplifier_tab, t('tab.Amplifier'))
         self.plot_tabs.setTabToolTip(
-            self.plot_tabs.indexOf(self._amplifier_tab_placeholder),
+            self.plot_tabs.indexOf(self.amplifier_tab),
             t('tip.Tab_Amplifier'),
         )
         self.load_line_info = QLabel("")
-        self.load_line_info.setStyleSheet(
-            f"color: {COLOR_ACCENT_BLUE}; {STYLE_BOLD_LABEL_SM}"
-        )
+        self.load_line_info.setStyleSheet(STYLE_LOAD_LINE_INFO)
         self.load_line_info.setWordWrap(True)
         self.load_line_info.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.load_line_info.setVisible(False)
         right.addWidget(self.load_line_info)
         right.addWidget(self.plot_tabs)
 
-        # Splitter, not a fixed pair: the control column used to take
-        # whatever its widest child asked for, with no way to give the
-        # plots more room on a narrow screen.
+        # Splitter, not a fixed pair: a control column as wide as its
+        # widest child asks leaves the plots no room on a narrow screen.
         self.measure_splitter = QSplitter(Qt.Orientation.Horizontal)
         self.measure_splitter.addWidget(self.left_tabs)
         self.measure_splitter.addWidget(right_panel)
@@ -662,28 +756,63 @@ class MainWindowBuilders:
         width = max(self.LEFT_PANEL_MIN_W, min(natural, room))
         self.measure_splitter.setSizes([width, total - width])
 
-    def _health_load_to_manual(self, conditions: Dict) -> None:
-        """Load conditions from a health measurement into the Manual tab."""
-        if hasattr(self, "manual_tab"):
-            self.manual_tab.load_from_conditions(conditions)
-            self.tabs.setCurrentWidget(self.manual_tab)
+    def _health_load_to_manual(self, conditions: Dict, tube_type: str) -> None:
+        """Load conditions from a health measurement into the Manual tab. That
+        tab speaks of the tube chosen for a scan - its limits, the name of its
+        points: a record of another one says so."""
+        self.manual_tab.load_from_conditions(conditions)
+        self.tabs.setCurrentWidget(self.manual_tab)
+        chosen = self.lamp_combo.currentText()
+        if tube_type and tube_type != chosen:
+            log.warning("Manual: the values of %s are loaded, %s is chosen", tube_type, chosen)
+            QMessageBox.warning(self, t("tab.Manual"), t(
+                "manual.Loaded_of_another_tube", tube=tube_type, chosen=chosen, tab=t("tab.Measure")))
 
     def _build_plot_tabs(self) -> None:
         """Populate self.plot_tabs with all plot/analysis tabs."""
-        self.plot = pg.PlotWidget(title=t('plot.Ia_vs_Ua'))
-        self.plot_tabs.addTab(self.plot, t('tab.2D'))
-        self.plot_tabs.setTabToolTip(
-            self.plot_tabs.indexOf(self.plot),
-            t('tip.Tab_2D'),
-        )
+        # the labels at the ends of the curves are bare numbers: the
+        # title says of what
+        self.plot = pg.PlotWidget(title=two_d_plot_title())
+        transfer = self._build_transfer_tab()
+        self.contour_plot, self.contour_image = self._build_a_map('plot.Contour_title')
+        maps = self._build_gm_rp_tab()
+        self.pa_map_plot, self.pa_map_image = self._build_a_map('plot.Pa_map_title')
+        for page, name_key, tip_key in (
+            (self.plot, 'tab.2D', 'tip.Tab_2D'),
+            (transfer, 'tab.Transfer', 'tip.Tab_Transfer'),
+            (self.contour_plot, 'tab.Contour', 'tip.Tab_Contour'),
+            (maps, 'tab.Gm_Rp', 'tip.Tab_Gm_Rp'),
+            (self.pa_map_plot, 'tab.Pa_map', 'tip.Tab_Pa_map'),
+            (self._build_curves_tab(), 'tab.Curves', 'tip.Tab_Curves'),
+        ):
+            self.plot_tabs.setTabToolTip(self.plot_tabs.addTab(page, t(name_key)), t(tip_key))
 
-        # Transfer tab: control row (view preset + Ua slice filter) + plot
-        transfer_tab_widget = QWidget()
-        transfer_tab_layout = QVBoxLayout(transfer_tab_widget)
-        transfer_tab_layout.setContentsMargins(0, 0, 0, 0)
+    @staticmethod
+    def _build_a_map(title_key: str) -> Tuple[pg.PlotWidget, pg.ImageItem]:
+        """A plot with a coloured map on it."""
+        plot, image = pg.PlotWidget(title=t(title_key)), pg.ImageItem()
+        # (until the look of the plots is put on it)
+        image.setLookupTable(pg.colormap.get(COLOR_MAPS[0]).getLookupTable())
+        plot.addItem(image)
+        return plot, image
 
-        transfer_ctrl = QHBoxLayout()
-        transfer_ctrl.setContentsMargins(4, 2, 4, 2)
+    @staticmethod
+    def _row_over_a_plot(plot: pg.PlotWidget) -> Tuple[QWidget, QHBoxLayout]:
+        """The page of a plot with a row of controls over it, and the row."""
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        row = QHBoxLayout()
+        row.setContentsMargins(4, 2, 4, 2)
+        layout.addLayout(row)
+        layout.addWidget(plot, 1)
+        return page, row
+
+    def _build_transfer_tab(self) -> QWidget:
+        """The transfer curves, under what is drawn of them and at which
+        anode voltages."""
+        self.transfer_plot = pg.PlotWidget(title=t('plot.Ia_vs_Ug1'))
+        page, row = self._row_over_a_plot(self.transfer_plot)
         self.transfer_view_combo = QComboBox()
         for mode, key in (
             (TRANSFER_VIEW_ALL, 'plot.Transfer_view_all'),
@@ -695,43 +824,25 @@ class MainWindowBuilders:
         self.transfer_view_combo.setCurrentIndex(
             self.transfer_view_combo.findData(TRANSFER_VIEW_DATASHEET))
         self.transfer_view_combo.setToolTip(t('tip.Transfer_view'))
-        self.transfer_ua_combo = CheckableComboBox(
-            placeholder=t('common.Ua'))
+        self.transfer_ua_combo = CheckableComboBox(placeholder="")
+        self.transfer_ua_combo.setToolTip(t('tip.Transfer_ua_combo'))
         self.transfer_ua_combo.setMinimumWidth(self.UG2_DISPLAY_MIN_W)
         self.transfer_ua_combo.setMaximumWidth(self.UG2_DISPLAY_MAX_W)
-        transfer_ctrl.addWidget(QLabel(
+        row.addWidget(QLabel(
             t('common.Label_colon', label=t('plot.Transfer_view'))))
-        transfer_ctrl.addWidget(self.transfer_view_combo)
-        transfer_ctrl.addWidget(QLabel(
+        row.addWidget(self.transfer_view_combo)
+        row.addWidget(QLabel(
             t('common.Label_colon', label=t('common.Ua'))))
-        transfer_ctrl.addWidget(self.transfer_ua_combo)
-        transfer_ctrl.addStretch(1)
-        transfer_tab_layout.addLayout(transfer_ctrl)
+        row.addWidget(self.transfer_ua_combo)
+        row.addStretch(1)
+        return page
 
-        self.transfer_plot = pg.PlotWidget(title=t('plot.Ia_vs_Ug1'))
-        transfer_tab_layout.addWidget(self.transfer_plot, 1)
-        self.plot_tabs.addTab(transfer_tab_widget, t('tab.Transfer'))
-        self.plot_tabs.setTabToolTip(
-            self.plot_tabs.indexOf(transfer_tab_widget),
-            t('tip.Tab_Transfer'),
-        )
-
-        self.contour_plot = pg.PlotWidget(title=t('plot.Contour_title'))
-        self.contour_image = pg.ImageItem()
-        colormap = pg.colormap.get('viridis')
-        self.contour_image.setLookupTable(colormap.getLookupTable())
-        self.contour_plot.addItem(self.contour_image)
-        self.plot_tabs.addTab(self.contour_plot, t('tab.Contour'))
-        self.plot_tabs.setTabToolTip(
-            self.plot_tabs.indexOf(self.contour_plot),
-            t('tip.Tab_Contour'),
-        )
-
-        # Gm/Rp/µ tab: Gm always left, right = stacked Rp / µ with combo
-        gm_rp_widget = QWidget()
-        gm_rp_outer = QVBoxLayout(gm_rp_widget)
-        gm_rp_outer.setContentsMargins(0, 0, 0, 0)
-        gm_rp_outer.setSpacing(2)
+    def _build_gm_rp_tab(self) -> QWidget:
+        """Gm on the left, always; on the right Rp or µ, by a list over them."""
+        page = QWidget()
+        outer = QVBoxLayout(page)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(2)
 
         # Combo selector for right heatmap (pushed to right half)
         combo_row = QHBoxLayout()
@@ -745,106 +856,56 @@ class MainWindowBuilders:
         self.right_heatmap_combo.currentIndexChanged.connect(
             self._on_right_heatmap_changed)
         combo_row.addWidget(self.right_heatmap_combo)
-        gm_rp_outer.addLayout(combo_row)
+        outer.addLayout(combo_row)
 
-        # Two plots side by side: Gm (left) + stacked Rp/µ (right)
-        gm_rp_plots = QHBoxLayout()
-        gm_rp_plots.setContentsMargins(0, 0, 0, 0)
-
-        self.gm_plot = pg.PlotWidget(title=t('plot.Gm_title'))
-        self.gm_image = pg.ImageItem()
-        self.gm_image.setLookupTable(colormap.getLookupTable())
-        self.gm_plot.addItem(self.gm_image)
-
-        self.rp_plot = pg.PlotWidget(title=t('plot.Rp_title'))
-        self.rp_image = pg.ImageItem()
-        self.rp_image.setLookupTable(colormap.getLookupTable())
-        self.rp_plot.addItem(self.rp_image)
-
-        self.mu_plot = pg.PlotWidget(title=t('plot.Mu_title'))
-        self.mu_image = pg.ImageItem()
-        self.mu_image.setLookupTable(colormap.getLookupTable())
-        self.mu_plot.addItem(self.mu_image)
-
+        self.gm_plot, self.gm_image = self._build_a_map('plot.Gm_title')
+        self.rp_plot, self.rp_image = self._build_a_map('plot.Rp_title')
+        self.mu_plot, self.mu_image = self._build_a_map('plot.Mu_title')
         self.right_heatmap_stack = QStackedWidget()
         self.right_heatmap_stack.addWidget(self.rp_plot)   # index 0
         self.right_heatmap_stack.addWidget(self.mu_plot)   # index 1
         # Prevent stack from shrinking on page switch
         self.right_heatmap_stack.setSizePolicy(
             self.gm_plot.sizePolicy())
+        plots = QHBoxLayout()
+        plots.setContentsMargins(0, 0, 0, 0)
+        plots.addWidget(self.gm_plot, 1)
+        plots.addWidget(self.right_heatmap_stack, 1)
+        outer.addLayout(plots, 1)
+        return page
 
-        gm_rp_plots.addWidget(self.gm_plot, 1)
-        gm_rp_plots.addWidget(self.right_heatmap_stack, 1)
-        gm_rp_outer.addLayout(gm_rp_plots, 1)
-
-        self.plot_tabs.addTab(gm_rp_widget, t('tab.Gm_Rp'))
-        self.plot_tabs.setTabToolTip(
-            self.plot_tabs.indexOf(gm_rp_widget),
-            t('tip.Tab_Gm_Rp'),
-        )
-
-        # Pa map tab
-        self.pa_map_plot = pg.PlotWidget(title=t('plot.Pa_map_title'))
-        self.pa_map_image = pg.ImageItem()
-        self.pa_map_image.setLookupTable(colormap.getLookupTable())
-        self.pa_map_plot.addItem(self.pa_map_image)
-        self.plot_tabs.addTab(self.pa_map_plot, t('tab.Pa_map'))
-        self.plot_tabs.setTabToolTip(
-            self.plot_tabs.indexOf(self.pa_map_plot),
-            t('tip.Tab_Pa_map'),
-        )
-
-        # Curves tab (Gm/Rp/mu/Ia/Ig2 as line curves)
-        curves_tab_widget = QWidget()
-        curves_tab_layout = QVBoxLayout(curves_tab_widget)
-        curves_tab_layout.setContentsMargins(0, 0, 0, 0)
-
-        curves_ctrl = QHBoxLayout()
-        curves_ctrl.setContentsMargins(4, 2, 4, 2)
-        self.curves_y_combo = QComboBox()
-        self.curves_y_combo.addItems(["Gm", "Rp", "mu", "Ia", "Ig2", "Pa", "Pig2", "Ia/Ig2"])
-        _y_tips = {
-            "Gm": t('tip.Curves_Y_Gm'), "Rp": t('tip.Curves_Y_Rp'),
-            "mu": t('tip.Curves_Y_mu'), "Ia": t('tip.Curves_Y_Ia'),
-            "Ig2": t('tip.Curves_Y_Ig2'), "Pa": t('tip.Curves_Y_Pa'),
-            "Pig2": t('tip.Curves_Y_Pig2'), "Ia/Ig2": t('tip.Curves_Y_Ia_Ig2'),
-        }
-        for i in range(self.curves_y_combo.count()):
-            key = self.curves_y_combo.itemText(i)
-            self.curves_y_combo.setItemData(i, _y_tips.get(key, ""), Qt.ItemDataRole.ToolTipRole)
-        self.curves_y_combo.setToolTip(t('tip.Curves_Y_Gm'))
-        self.curves_y_combo.currentIndexChanged.connect(
-            lambda idx: self.curves_y_combo.setToolTip(
-                self.curves_y_combo.itemData(idx, Qt.ItemDataRole.ToolTipRole) or ""))
-        self.curves_y_combo.setMaximumWidth(self.MEDIUM_SPIN_W)
-        self.curves_x_combo = QComboBox()
-        self.curves_x_combo.addItems(["Ua", "Ug1", "Ug2"])
-        _x_tips = {
-            "Ua": t('tip.Curves_X_Ua'), "Ug1": t('tip.Curves_X_Ug1'),
-            "Ug2": t('tip.Curves_X_Ug2'),
-        }
-        for i in range(self.curves_x_combo.count()):
-            key = self.curves_x_combo.itemText(i)
-            self.curves_x_combo.setItemData(i, _x_tips.get(key, ""), Qt.ItemDataRole.ToolTipRole)
-        self.curves_x_combo.setToolTip(t('tip.Curves_X_Ua'))
-        self.curves_x_combo.currentIndexChanged.connect(
-            lambda idx: self.curves_x_combo.setToolTip(
-                self.curves_x_combo.itemData(idx, Qt.ItemDataRole.ToolTipRole) or ""))
-        self.curves_x_combo.setMaximumWidth(self.MEDIUM_SPIN_W)
-        curves_ctrl.addWidget(QLabel(t('common.Label_colon', label=t('common.Y'))))
-        curves_ctrl.addWidget(self.curves_y_combo)
-        curves_ctrl.addWidget(QLabel(t('common.Label_colon', label=t('common.X'))))
-        curves_ctrl.addWidget(self.curves_x_combo)
-        curves_ctrl.addStretch(1)
-        curves_tab_layout.addLayout(curves_ctrl)
-
+    def _build_curves_tab(self) -> QWidget:
+        """A quantity against another as lines, by the lists over the plot."""
         self.curves_plot = pg.PlotWidget(title=t('plot.Curves_title'))
-        curves_tab_layout.addWidget(self.curves_plot, 1)
-        self.plot_tabs.addTab(curves_tab_widget, t('tab.Curves'))
-        self.plot_tabs.setTabToolTip(
-            self.plot_tabs.indexOf(curves_tab_widget),
-            t('tip.Tab_Curves'),
-        )
+        page, row = self._row_over_a_plot(self.curves_plot)
+        self.curves_y_combo = self._list_of_quantities({
+            CURVE_GM: 'tip.Curves_Y_Gm', CURVE_RP: 'tip.Curves_Y_Rp',
+            CURVE_MU: 'tip.Curves_Y_mu', CURVE_IA: 'tip.Curves_Y_Ia',
+            CURVE_IG2: 'tip.Curves_Y_Ig2', CURVE_PA: 'tip.Curves_Y_Pa',
+            CURVE_PG2: 'tip.Curves_Y_Pig2', CURVE_IA_PER_IG2: 'tip.Curves_Y_Ia_Ig2',
+        }, CURVE_QUANTITIES)
+        self.curves_x_combo = self._list_of_quantities({
+            CURVE_UA: 'tip.Curves_X_Ua', CURVE_UG1: 'tip.Curves_X_Ug1',
+            CURVE_UG2: 'tip.Curves_X_Ug2',
+        }, CURVE_ARGUMENTS)
+        row.addWidget(QLabel(t('common.Label_colon', label=t('common.Y'))))
+        row.addWidget(self.curves_y_combo)
+        row.addWidget(QLabel(t('common.Label_colon', label=t('common.X'))))
+        row.addWidget(self.curves_x_combo)
+        row.addStretch(1)
+        return page
+
+    def _list_of_quantities(self, tips: Mapping[str, str], quantities: Sequence[str]) -> QComboBox:
+        """A list whose tooltip is the one of the quantity chosen in it."""
+        combo = QComboBox()
+        for quantity in quantities:
+            combo.addItem(quantity)
+            combo.setItemData(combo.count() - 1, t(tips[quantity]), Qt.ItemDataRole.ToolTipRole)
+        combo.setToolTip(combo.itemData(0, Qt.ItemDataRole.ToolTipRole))
+        combo.currentIndexChanged.connect(
+            lambda index: combo.setToolTip(combo.itemData(index, Qt.ItemDataRole.ToolTipRole) or ""))
+        combo.setMaximumWidth(self.MEDIUM_SPIN_W)
+        return combo
 
     def _build_manual_tab(self) -> QWidget:
         self.manual_tab = ManualTab(
@@ -854,104 +915,59 @@ class MainWindowBuilders:
             get_write_locked=lambda: self._emergency_lock,
             get_hw_busy=self._hw_busy_reason,
             on_add_to_main_plot=self._on_manual_add_to_main_plot,
-            on_save=self._on_manual_save,
+            on_save=lambda points: self.by_hand.save(points),
             get_current_lamp=lambda: find_lamp(self.lamps, self.lamp_combo.currentText()),
+            on_reset_outcome=self._note_reset_outcome,
+            on_written=self._on_written,
+            on_write_failed=self._on_write_failed,
+            on_switched_off=self._say_it_is_off_for_the_anode,
+            on_stop_the_run=self._stop_the_run_of_another_tab,
+            a_test_follows=lambda: self.health_tab.waits_for_its_preheat,
+            get_lamp_id=lambda: self.lamp_panel.typed_id(),
         )
+        self.by_hand = SavedByHand(
+            self, self.manual_tab, self.srk, self.records, lamps=lambda: self.lamps,
+            lamp_on_the_panel=self._lamp_on_the_panel, labels_of=self.run_labels.of_tube,
+            save=self._save_and_display_measurement, may_be_filed=self._may_be_filed)
+        self.save_manual_btn.clicked.connect(self.by_hand.save_what_is_chosen)
         return self.manual_tab
 
     def _on_manual_add_to_main_plot(self, manual_points: List[Dict]) -> None:
         """Callback when Manual tab adds points to main plot."""
         pm = self.plot_mgr
         next_series_id = max((p.get("series_id", 0) for p in pm.points), default=0) + 1
+        of_tube = self._tube_of_the_manual_points()
         for p in manual_points:
-            pt = dict(p)
+            pt = {**p, **of_tube}
             pt["series_id"] = next_series_id
             pm.points.append(pt)
-        pm.series_labels[next_series_id] = f"Manual ({len(manual_points)} pts)"
-        pm.refresh_lamp_combos()
-        pm.refresh_ug2_combos(pm.points)
+        pm.series_labels[next_series_id] = t('manual.Series_name', count=len(manual_points))
+        pm.refresh_lamp_combos(keep_choice=True)
+        pm.refresh_ug2_combos(pm.points, keep_choice=True)
         pm.invalidate_cache()
         pm.render_all()
+        self._widen_axes_to(manual_points)
         self.tabs.setCurrentIndex(0)
 
-    def _on_save_manual_btn(self) -> None:
-        """Save button on S/R/K zone panel — delegates to manual save."""
-        include = self.manual_tab.include_points_cb.isChecked()
-        points = list(self.manual_tab.manual_points) if include else []
-        self._on_manual_save(points, include)
+    def _may_be_filed(self) -> bool:
+        """Whether a measurement may be filed under the ID of the panel: asked
+        while nobody has given the lamp one."""
+        return self.lamp_panel.may_be_filed(
+            t('msg.Save'), t('msg.No_lamp_id_of_a_record', id=self.lamp_panel.lamp_id()))
 
-    def _on_manual_save(self, points: List[Dict], include_points: bool) -> None:
-        """Save manual measurement using already-measured SRK results."""
-        # Extract SRK averages from existing results
-        results = self.srk.srk_results
-        valid = [r for r in results if r.get("s") is not None]
-        if valid:
-            s_avg = sum(r["s"] for r in valid) / len(valid)
-            r_avg = sum(r["r"] for r in valid) / len(valid)
-            k_avg = sum(r["k"] for r in valid) / len(valid)
-        else:
-            s_avg = r_avg = k_avg = None
+    def _lamp_on_the_panel(self) -> Lamp:
+        return self.lamp_combo.currentText(), self.lamp_panel.lamp_id()
 
-        # Build scan section from manual points
-        if points:
-            ua_vals = [p["ua"] for p in points]
-            ug1_vals = [p["ug1"] for p in points]
-            ug2_vals = [p["ug2"] for p in points]
-            scan_section = {
-                "ua": {"start": min(ua_vals), "stop": max(ua_vals), "step": 0},
-                "ug1": {"start": min(ug1_vals), "stop": max(ug1_vals), "step": 0},
-                "ug2": {"start": min(ug2_vals), "stop": max(ug2_vals), "step": 0},
-                "uh": points[-1].get("uh", 0),
-                "ih": points[-1].get("ih", 0),
-            }
-        else:
-            scan_section = {
-                "ua": {"start": 0, "stop": 0, "step": 0},
-                "ug1": {"start": 0, "stop": 0, "step": 0},
-                "ug2": {"start": 0, "stop": 0, "step": 0},
-                "uh": 0,
-                "ih": 0,
-            }
-
-        tube_type = self.lamp_combo.currentText()
-        lamp_id = self.lamp_panel.lamp_id()
-        name = self.measurement_name_edit.text().strip()
-        if not name:
-            name = "manual"
-
-        srk_points = self.srk.srk_points
-
-        # Add topology and ug2_mode to scan section
-        scan_section["ug2_track_ua"] = self.ug2_track_radio.isChecked()
-        scan_section["ug2_mode"] = self._current_ug2_mode()
-
-        measurement = {
-            "timestamp": dt.datetime.now().isoformat(timespec="seconds"),
-            "tube_type": tube_type,
-            "lamp_id": lamp_id,
-            "name": name,
-            "topology": getattr(self, '_topology', TOPOLOGY_PENTODE),
-            "source": "manual",
-            "scan": scan_section,
-            "zone": {
-                "ua_min": self.zone_ua_min.value(),
-                "ua_max": self.zone_ua_max.value(),
-                "ug1_min": self.zone_ug1_min.value(),
-                "ug1_max": self.zone_ug1_max.value(),
-            },
-            "srk": {"s": s_avg, "r": r_avg, "k": k_avg},
-            "srk_method": "measured" if valid else "none",
-            "srk_results": [{"s": r["s"], "r": r["r"], "k": r["k"]} for r in results],
-            "srk_points": srk_points,
-            "points": points,
-        }
-
-        self._save_and_display_measurement(measurement, points)
-        n_pts = len(points)
-        QMessageBox.information(
-            self, t('msg.Save'),
-            t('msg.Saved_points', count=n_pts)
-        )
+    def _tube_of_the_manual_points(self) -> Dict[str, str]:
+        """The tube and the lamp the points of the Manual tab were taken on,
+        as a series shown from Compare carries them: left to the selector
+        they went into a report of the tube chosen next. Points taken on
+        several lamps are of no one of them."""
+        lamps = self.manual_tab.lamps_of_points()
+        if len(lamps) != 1:
+            return {}
+        (tube, lamp_id), = lamps
+        return {"lamp_type": tube, "lamp_id": lamp_id}
 
     def _build_connection_group(self) -> QGroupBox:
         box = QGroupBox(t('conn.Connection'))
@@ -972,15 +988,33 @@ class MainWindowBuilders:
         self.connect_btn = QPushButton(t('conn.Connect'))
         self.connect_btn.setToolTip(t('tip.Connect'))
         self.connect_btn.clicked.connect(self._toggle_connection)
+        self.simulator_btn = QPushButton(t('conn.Simulator'))
+        self.simulator_btn.setToolTip(t('tip.Simulator'))
+        self.simulator_btn.clicked.connect(self._open_simulator_panel)
         self.port_combo.setMaximumWidth(self.port_combo.fontMetrics().horizontalAdvance('M') * 10 + 30)
         row1.addWidget(self.port_combo)
         row1.addWidget(self.refresh_ports_btn)
         row1.addWidget(self.test_port_btn)
         row1.addWidget(self.connect_btn)
         row1.addWidget(self.trace_checkbox)
+        row1.addWidget(self.simulator_btn)
         layout.addLayout(row1)
         return box
 
+    def _open_simulator_panel(self) -> None:
+        """Show the simulated instrument's panel, keeping the one dialog.
+
+        Not modal and kept on the window: a tube is changed, a fault armed
+        or the wire watched while a scan is running, which is the whole
+        reason the panel exists. The import is local so a session that never
+        opens it does not pay for the module.
+        """
+        from app.simulator_panel import SimulatorPanel
+
+        if self._simulator_panel is None:
+            self._simulator_panel = SimulatorPanel(self)
+        self._simulator_panel.show()
+        self._simulator_panel.raise_()
 
     def _build_lamp_group(self) -> LampPanel:
         self.lamp_panel = LampPanel(
@@ -988,6 +1022,7 @@ class MainWindowBuilders:
             show_name=True,
         )
         self.lamp_panel.tube_changed.connect(self._apply_lamp)
+        self.lamp_panel.lamp_id_changed.connect(self._another_id_was_typed)
         self.lamp_panel.anode_changed.connect(self._on_anode_changed)
 
         self.lamp_combo = self.lamp_panel.tube_combo
@@ -1010,15 +1045,15 @@ class MainWindowBuilders:
         return box
 
     def _build_ua_ug1_ranges(self, layout: QFormLayout) -> None:
-        self.ua_start = QDoubleSpinBox()
-        self.ua_stop = QDoubleSpinBox()
-        self.ua_step = QDoubleSpinBox()
-        self.ug1_start = QDoubleSpinBox()
-        self.ug1_stop = QDoubleSpinBox()
-        self.ug1_step = QDoubleSpinBox()
-        self.ug2_start = QDoubleSpinBox()
-        self.ug2_stop = QDoubleSpinBox()
-        self.ug2_step = QDoubleSpinBox()
+        self.ua_start = NumberField()
+        self.ua_stop = NumberField()
+        self.ua_step = NumberField()
+        self.ug1_start = NumberField()
+        self.ug1_stop = NumberField()
+        self.ug1_step = NumberField()
+        self.ug2_start = NumberField()
+        self.ug2_stop = NumberField()
+        self.ug2_step = NumberField()
 
         for w in (self.ua_start, self.ua_stop, self.ua_step, self.ug2_start, self.ug2_stop, self.ug2_step):
             w.setDecimals(1)
@@ -1030,14 +1065,15 @@ class MainWindowBuilders:
         self.ug1_step.setRange(0, 20)
 
         self.ua_step.setValue(10)
-        self.ug1_step.setValue(1)
         self.ug2_step.setValue(10)
         self.ua_start.setToolTip(t("tip.Scan_ua_start"))
         self.ua_stop.setToolTip(t("tip.Scan_ua_stop"))
         self.ua_step.setToolTip(t("tip.Scan_ua_step"))
         self.ug1_start.setToolTip(t("tip.Scan_ug1_start"))
         self.ug1_stop.setToolTip(t("tip.Scan_ug1_stop"))
-        self.ug1_step.setToolTip(t("tip.Scan_ug1_step"))
+        self.ug1_step.setToolTip(t(
+            "tip.Scan_ug1_step", usual=f"{SCAN_UG1_STEP_V:g}", ia=f"{SMALL_IA_AT_REST_MA:g}",
+            small=f"{SCAN_UG1_STEP_SMALL_IA_V:g}"))
         self.ug2_start.setToolTip(t("tip.Scan_ug2_start"))
         self.ug2_stop.setToolTip(t("tip.Scan_ug2_stop"))
         self.ug2_step.setToolTip(t("tip.Scan_ug2_step"))
@@ -1135,7 +1171,8 @@ class MainWindowBuilders:
         # Scan mode row: Sweep/Track radio, offset, Pg2 over (keep Pa_over visible)
         for w in (self._ug2_mode_label, self.ug2_sweep_radio,
                   self.ug2_track_radio, self.ug2_offset,
-                  self._ug2_offset_v_label):
+                  self._ug2_offset_v_label,
+                  self._pg2_over_label, self.pig2_over_pct):
             w.setVisible(visible)
         # Zone: Ug2 label and spinbox
         self._zone_ug2_label.setVisible(visible)
@@ -1144,6 +1181,7 @@ class MainWindowBuilders:
         for w in (self._plot_ug2_mode_label, self.ug2_mode_series,
                   self.ug2_mode_color):
             w.setVisible(visible)
+
     def _on_ug2_scan_mode_changed(self, mode_id: int) -> None:
         is_sweep = mode_id == 0
         self.ug2_start.setEnabled(is_sweep)
@@ -1155,34 +1193,102 @@ class MainWindowBuilders:
     def _build_plot_options_group(self) -> QGroupBox:
         box = QGroupBox(t('plot.Plot_options'))
         vlayout = QVBoxLayout(box)
+        self._build_plot_style_dialog()
         vlayout.addLayout(self._build_plot_row_selectors())
         vlayout.addLayout(self._build_plot_row_axes())
         vlayout.addLayout(self._build_plot_row_limits())
         vlayout.addLayout(self._build_plot_row_loadline())
         return box
 
+    def _build_plot_style_dialog(self) -> None:
+        """The "View" window, whose controls stand among those of the main
+        window by their names: the plots are drawn anew as they change."""
+        dialog = self.plot_style_dialog = PlotStyleDialog(
+            self, view_defaults(self.app_config))
+        self.plot_line_width = dialog.line_width
+        self.overlay_pen_style = dialog.overlay_pen_style
+        self.series_markers_cb = dialog.markers_cb
+        self.series_marker_size = dialog.marker_size
+        self.heatmap_cmap_combo = dialog.cmap_combo
+        self.heatmap_lock_cb = dialog.lock_cb
+        self.legend_toggle_btn = dialog.legend_btn
+        # the width and the line of the first tube are read by the
+        # three plots of lines
+        dialog.line_width.valueChanged.connect(self._rerender_line_plots)
+        dialog.overlay_pen_style.currentIndexChanged.connect(
+            self._rerender_line_plots)
+        dialog.markers_cb.toggled.connect(self._rerender_line_plots)
+        dialog.marker_size.valueChanged.connect(self._rerender_line_plots)
+        dialog.cmap_combo.currentIndexChanged.connect(
+            self._on_heatmap_colormap_changed)
+        dialog.lock_cb.toggled.connect(self._on_heatmap_lock_toggled)
+        dialog.legend_btn.clicked.connect(self._toggle_legend)
+        dialog.changed.connect(self._on_plot_look_changed)
+        dialog.was_reset.connect(self._on_plot_look_reset)
+        dialog.defaults_wanted.connect(self._on_plot_defaults_wanted)
+
+    def _show_plot_style(self) -> None:
+        """Open the "View" window beside the plots; it stays open while
+        the plots are worked with."""
+        self.plot_style_dialog.show()
+        self.plot_style_dialog.raise_()
+        self.plot_style_dialog.activateWindow()
+
+    def _on_plot_look_changed(self) -> None:
+        self.plot_mgr.apply_look()
+
+    def _on_plot_defaults_wanted(self) -> None:
+        """Write the choices of the "View" window to their config file
+        as the defaults the program starts with — after the user
+        confirmed it, and telling them when it could not be done."""
+        dialog = self.plot_style_dialog
+        title = t('plot.View_save_defaults')
+        asked = QMessageBox.question(
+            dialog, title, t('plot.View_save_defaults_ask'),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes)
+        if asked != QMessageBox.StandardButton.Yes:
+            return
+        defaults = dialog.current_defaults()
+        values = defaults.to_config()
+        try:
+            save_view_settings(values)
+        except (OSError, ValueError) as exc:
+            log.exception("Failed to write the defaults of the View window")
+            QMessageBox.warning(
+                dialog, title,
+                t('plot.View_save_defaults_failed', error=failure_text(exc)))
+            return
+        # the running program has the defaults of its file now
+        for name, value in values.items():
+            setattr(self.app_config, name, value)
+        dialog.set_defaults(defaults)
+
+    def _on_plot_look_reset(self) -> None:
+        """A reset puts back every choice of the window, the hidden
+        legend among them."""
+        self.plot_mgr.show_legend()
+
     def _build_plot_row_selectors(self) -> QHBoxLayout:
         """Row 0: lamp & Ug2 display/calc selectors."""
         row = QHBoxLayout()
         self._source_label = QLabel(t('plot.Lamps'))
-        self.lamp_display_combo = CheckableComboBox(placeholder=t('plot.All'))
-        self.lamp_display_combo.setMinimumWidth(self.LAMP_COMBO_MIN_W)
-        self.lamp_display_combo.setMaximumWidth(self.LAMP_COMBO_MAX_W)
+        self.lamp_display_combo = CheckableComboBox(placeholder="")
+        self.lamp_display_combo.setToolTip(t('tip.Lamp_display_combo'))
+        prefer_width(self.lamp_display_combo, self.LAMP_COMBO_MIN_W, self.LAMP_COMBO_W, self.LAMP_COMBO_MAX_W)
         self._calc_lamp_label = QLabel(t('plot.Lamp_calc'))
         self.lamp_calc_combo = QComboBox()
         self.lamp_calc_combo.setToolTip(t("tip.Lamp_calc_combo"))
-        self.lamp_calc_combo.setMinimumWidth(self.LAMP_COMBO_MIN_W)
-        self.lamp_calc_combo.setMaximumWidth(self.LAMP_COMBO_MAX_W)
+        prefer_width(self.lamp_calc_combo, self.LAMP_COMBO_MIN_W, self.LAMP_COMBO_W, self.LAMP_COMBO_MAX_W)
 
         self._ug2_display_label = QLabel(t('common.Label_colon', label=t('common.Ug2')))
-        self.ug2_display_combo = CheckableComboBox(placeholder=t('common.Ug2'))
-        self.ug2_display_combo.setMinimumWidth(self.UG2_DISPLAY_MIN_W)
-        self.ug2_display_combo.setMaximumWidth(self.UG2_DISPLAY_MAX_W)
+        self.ug2_display_combo = CheckableComboBox(placeholder="")
+        self.ug2_display_combo.setToolTip(t('tip.Ug2_display_combo'))
+        prefer_width(self.ug2_display_combo, self.UG2_DISPLAY_MIN_W, self.UG2_DISPLAY_W, self.UG2_DISPLAY_MAX_W)
         self._ug2_calc_label = QLabel(t('plot.Ug2_calc'))
         self.ug2_calc_combo = QComboBox()
         self.ug2_calc_combo.setToolTip(t("tip.Ug2_calc_combo"))
-        self.ug2_calc_combo.setMinimumWidth(self.UG2_CALC_MIN_W)
-        self.ug2_calc_combo.setMaximumWidth(self.UG2_CALC_MAX_W)
+        prefer_width(self.ug2_calc_combo, self.UG2_CALC_MIN_W, self.UG2_CALC_W, self.UG2_CALC_MAX_W)
 
         row.addWidget(self._source_label)
         row.addWidget(self.lamp_display_combo)
@@ -1212,12 +1318,10 @@ class MainWindowBuilders:
         self.ug2_mode_color.setChecked(True)
         self.ug2_mode_group.addButton(self.ug2_mode_series)
         self.ug2_mode_group.addButton(self.ug2_mode_color)
-        self.ug2_mode_series.toggled.connect(self._rerender_2d)
-        self.ug2_mode_color.toggled.connect(self._rerender_2d)
+        # one switch of the pair is two signals; one of them redraws
+        # the three plots the mode colours
+        self.ug2_mode_series.toggled.connect(self._rerender_line_plots)
 
-        self.legend_toggle_btn = QPushButton(t('plot.Hide_legend'))
-        self.legend_toggle_btn.setToolTip(t('tip.Legend_toggle'))
-        self.legend_toggle_btn.clicked.connect(self._toggle_legend)
         self.ia_max_input = make_double_spinbox(
             min_val=1, max_val=2000, value=self.app_config.plot_ia_max,
             decimals=0,
@@ -1241,8 +1345,6 @@ class MainWindowBuilders:
         self.ua_auto_btn.setToolTip(t('tip.Auto_U'))
         self.ua_auto_btn.clicked.connect(self._auto_ua_axis)
         row.addWidget(self.ua_auto_btn)
-        row.addSpacing(self.CONTROL_SPACING)
-        row.addWidget(self.legend_toggle_btn)
         row.addStretch(1)
         return row
 
@@ -1255,7 +1357,7 @@ class MainWindowBuilders:
         self.pa_max_cb.toggled.connect(self._rerender_2d_pa)
         self.pa_max_input = make_double_spinbox(
             min_val=0.1, max_val=999.0, value=12.5,
-            step=0.5, decimals=1, suffix=" W",
+            step=0.5, decimals=2, suffix=" W",
             fixed_width=self.MEDIUM_SPIN_W,
             tooltip_key="tip.Pa_max_value",
             on_change=self._rerender_2d_pa,
@@ -1271,7 +1373,7 @@ class MainWindowBuilders:
         self.pg2_max_cb.toggled.connect(self._rerender_2d_pa)
         self.pg2_max_input = make_double_spinbox(
             min_val=0.1, max_val=99.0, value=2.0,
-            step=0.5, decimals=1, suffix=" W",
+            step=0.5, decimals=2, suffix=" W",
             fixed_width=self.MEDIUM_SPIN_W,
             tooltip_key="tip.Pg2_max_value",
             on_change=self._rerender_2d_pa,
@@ -1338,49 +1440,17 @@ class MainWindowBuilders:
         self.ra_sweep_btn.setToolTip(t('tip.Ra_sweep'))
         self.ra_sweep_btn.setEnabled(False)
         self.load_line_cb.toggled.connect(self.ra_sweep_btn.setEnabled)
-        self.ra_sweep_btn.clicked.connect(self._show_ra_sweep)
 
         row.addWidget(self.load_line_cb)
         row.addSpacing(self.TIGHT_SPACING)
         row.addWidget(self.ra_sweep_btn)
         row.addSpacing(self.SECTION_SPACING)
-
-        row.addWidget(QLabel(t('plot.Line')))
-        self.plot_line_width = make_double_spinbox(
-            min_val=0.5, max_val=5.0, value=PlotRenderer.DEFAULT_LINE_WIDTH,
-            step=0.5, fixed_width=self.NARROW_SPIN_W,
-            tooltip_key="tip.Line_width",
-            on_change=self._rerender_line_width,
-        )
-        row.addWidget(self.plot_line_width)
-        row.addSpacing(self.CONTROL_SPACING)
-        row.addWidget(QLabel(t('plot.Overlay_style')))
-        self.overlay_pen_style = QComboBox()
-        self.overlay_pen_style.addItems(["—", "- -", "···", "-·-"])
-        self.overlay_pen_style.setCurrentIndex(0)
-        self.overlay_pen_style.setFixedWidth(self.NARROW_SPIN_W)
-        self.overlay_pen_style.setToolTip(t('tip.Overlay_style'))
-        self.overlay_pen_style.currentIndexChanged.connect(self._rerender_2d)
-        row.addWidget(self.overlay_pen_style)
-        row.addSpacing(self.SECTION_SPACING)
-        row.addWidget(QLabel(t('plot.Heatmap_colormap')))
-        self.heatmap_cmap_combo = QComboBox()
-        self.heatmap_cmap_combo.addItems([
-            "viridis", "plasma", "inferno", "magma", "cividis",
-        ])
-        self.heatmap_cmap_combo.setCurrentIndex(0)
-        self.heatmap_cmap_combo.setFixedWidth(self.CMAP_COMBO_W)
-        self.heatmap_cmap_combo.setToolTip(t('tip.Heatmap_colormap'))
-        self.heatmap_cmap_combo.currentIndexChanged.connect(
-            self._on_heatmap_colormap_changed)
-        row.addWidget(self.heatmap_cmap_combo)
-        # Lock the heatmap color scale: autoLevels re-stretches the
-        # palette per render, making two scans incomparable by color.
-        self.heatmap_lock_cb = QCheckBox(t('plot.Heatmap_lock'))
-        self.heatmap_lock_cb.setChecked(False)
-        self.heatmap_lock_cb.setToolTip(t('tip.Heatmap_lock'))
-        self.heatmap_lock_cb.toggled.connect(self._on_heatmap_lock_toggled)
-        row.addWidget(self.heatmap_lock_cb)
+        # how the plots are drawn — lines, markers, curve labels,
+        # colours, grid, legend — is tuned in a window of its own, live
+        self.plot_style_btn = QPushButton(t('plot.View_btn'))
+        self.plot_style_btn.setToolTip(t('tip.View_btn'))
+        self.plot_style_btn.clicked.connect(self._show_plot_style)
+        row.addWidget(self.plot_style_btn)
         row.addStretch(1)
         return row
 
@@ -1389,13 +1459,12 @@ class MainWindowBuilders:
         layout = QFormLayout(box)
         apply_tight(layout)
         self.preheat_target = QLabel(t('heat.Recommended'))
-        self.preheat_live = QLabel(t('heat.Live_Uh_Ih'))
         self.preheat_seconds = make_int_spinbox(
             min_val=0, max_val=3600, value=120,
             tooltip_key="tip.Warmup_seconds",
         )
         # keyboard_tracking=False: on_change commands the heater — typing
-        # "12.6" must not send the intermediate 1 and 12 to the tube (ML-122)
+        # "12.6" must not send the intermediate 1 and 12 to the tube
         self.uh_input = make_double_spinbox(
             min_val=0, max_val=20, value=0,
             step=0.1, decimals=1,
@@ -1403,9 +1472,11 @@ class MainWindowBuilders:
             on_change=self._on_uh_changed,
             keyboard_tracking=False,
         )
+        # (in hundredths, as the tester takes it: with tenths alone a tube of
+        # 0.15 A was heated by 0.2, a third above its card)
         self.ih_input = make_double_spinbox(
             min_val=0, max_val=5, value=0,
-            step=0.1, decimals=1,
+            step=0.01, decimals=2,
             tooltip_key="tip.Heater_ih_target",
             on_change=self._on_ih_changed,
             keyboard_tracking=False,
@@ -1413,9 +1484,8 @@ class MainWindowBuilders:
         self.preheat_enabled = QCheckBox(t('heat.Enable_preheat'))
         self.preheat_enabled.setToolTip(t('tip.Enable_preheat'))
         self.preheat_enabled.setChecked(True)
-        self.preheat_progress = QProgressBar()
-        self.preheat_progress.setRange(0, 100)
-        self.preheat_status = QLabel(t('heat.Not_started'))
+        self.heater_row = HeaterRow()
+        self.warm_up = WarmUp(longest_s=self.preheat_seconds.maximum())
         self.preheat_start_btn = QPushButton(t('heat.Start_preheat'))
         self.preheat_start_btn.setToolTip(t('tip.Start_preheat'))
         self.preheat_start_btn.clicked.connect(self._start_preheat)
@@ -1436,13 +1506,12 @@ class MainWindowBuilders:
         target_row.addWidget(self.preheat_seconds)
         target_row.addStretch(1)
         layout.addRow(t('heat.Target'), target_row)
-        self.preheat_live.setText(f"{self.preheat_live.text()}  [{self.preheat_status.text()}]")
-        layout.addRow(self.preheat_live)
+        layout.addRow(self.heater_row.line)
         btns = QHBoxLayout()
         btns.addWidget(self.preheat_enabled)
         btns.addWidget(self.preheat_start_btn)
         btns.addWidget(self.preheat_stop_btn)
-        btns.addWidget(self.preheat_progress, 1)
+        btns.addWidget(self.heater_row.progress, 1)
         layout.addRow(btns)
         return box
 
@@ -1450,11 +1519,11 @@ class MainWindowBuilders:
         box = QGroupBox(t('zone.SRK_zone'))
         layout = QFormLayout(box)
         apply_tight(layout)
-        self.zone_ua_min = QDoubleSpinBox()
-        self.zone_ua_max = QDoubleSpinBox()
-        self.zone_ug1_min = QDoubleSpinBox()
-        self.zone_ug1_max = QDoubleSpinBox()
-        self.zone_ug2 = QDoubleSpinBox()
+        self.zone_ua_min = NumberField()
+        self.zone_ua_max = NumberField()
+        self.zone_ug1_min = NumberField()
+        self.zone_ug1_max = NumberField()
+        self.zone_ug2 = NumberField()
         for w in (self.zone_ua_min, self.zone_ua_max, self.zone_ug2):
             w.setDecimals(1)
             w.setRange(0, 300)
@@ -1467,10 +1536,13 @@ class MainWindowBuilders:
         self.zone_ug1_min.setToolTip(t("tip.Zone_ug1_min"))
         self.zone_ug1_max.setToolTip(t("tip.Zone_ug1_max"))
         self.zone_ug2.setToolTip(t("tip.Zone_ug2"))
+        for bound in (self.zone_ua_min, self.zone_ua_max):
+            bound.valueChanged.connect(self._redraw_the_zone)
 
-        self.srk_label = QLabel(t("srk.label_srk_none"))
-        self.quality_label = QLabel("")
-        self.quality_label.setStyleSheet(STYLE_BOLD_LABEL_SM)
+        self.srk_label = QLabel()
+        self._show_srk_line(t("srk.label_srk_none"))
+        self.quality_label = OneLineLabel("")
+        self.quality_label.setStyleSheet(STYLE_BOLD)
         ua_row = QHBoxLayout()
         ua_row.addWidget(QLabel(t('scan.Min')))
         ua_row.addWidget(self.zone_ua_min)
@@ -1506,19 +1578,22 @@ class MainWindowBuilders:
         ug2_row.addSpacing(8)
         # Option to sweep Ug1 with step for higher precision
         self.srk_sweep_cb = QCheckBox(t('zone.Sweep'))
-        self.srk_sweep_cb.setToolTip(t('tip.SRK_sweep'))
+        self.srk_sweep_cb.setToolTip(t('tip.SRK_sweep', step=f"{self.app_config.srk_ug1_step:g}",
+                                       samples=self.app_config.srk_samples))
         ug2_row.addWidget(self.srk_sweep_cb)
+        # (the verdict here: beside the line of S, R and K it cut the figures of
+        # the card off its end)
+        ug2_row.addSpacing(8)
+        ug2_row.addWidget(self.quality_label)
         ug2_row.addStretch(1)
         layout.addRow(ug2_row)
 
-        # SRK label + quality + buttons on one row
+        # SRK label + buttons on one row
         srk_row = QHBoxLayout()
         srk_row.addWidget(self.srk_label)
-        srk_row.addSpacing(8)
-        srk_row.addWidget(self.quality_label)
         srk_row.addStretch(1)
         self.measure_srk_btn = QPushButton(t('zone.Measure'))
-        self.measure_srk_btn.setFixedWidth(70)
+        fit_button_width(self.measure_srk_btn, at_least=70)
         self.measure_srk_btn.setToolTip(t("tip.Zone_measure"))
         self.measure_srk_btn.clicked.connect(self._measure_srk)
         srk_row.addWidget(self.measure_srk_btn)
@@ -1529,9 +1604,8 @@ class MainWindowBuilders:
         self.show_srk_points_btn.setEnabled(False)
         srk_row.addWidget(self.show_srk_points_btn)
         self.save_manual_btn = QPushButton(t('zone.Save'))
-        self.save_manual_btn.setFixedWidth(50)
+        fit_button_width(self.save_manual_btn, at_least=50)
         self.save_manual_btn.setToolTip(t('tip.SRK_save_manual'))
-        self.save_manual_btn.clicked.connect(self._on_save_manual_btn)
         srk_row.addWidget(self.save_manual_btn)
         layout.addRow(srk_row)
         return box
@@ -1547,12 +1621,12 @@ class MainWindowBuilders:
         self.stop_btn = QPushButton(t('action.Stop'))
         self.stop_btn.setToolTip(t('tip.Stop_scan'))
         self.stop_btn.clicked.connect(self._stop_scan)
-        self.stop_btn.setEnabled(True)
         self.scan_progress_bar = QProgressBar()
         self.scan_progress_bar.setRange(0, 100)
         self.scan_progress_bar.setValue(0)
         self.scan_progress_bar.setMinimumWidth(120)
         self.scan_progress_bar.setAlignment(Qt.AlignCenter)
+        self.scan_progress_bar.setToolTip(t('tip.Scan_progress'))
         self.ia_samples_spin = make_int_spinbox(
             min_val=1, max_val=10, value=self.app_config.scan_ia_samples,
             fixed_width=45,

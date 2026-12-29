@@ -23,18 +23,17 @@ Pins:
 
 from __future__ import annotations
 
-import os
-import sys
-from pathlib import Path
 from typing import Dict, List
 from unittest.mock import MagicMock
 
 import pytest
 
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-
+from app.plotting.line_plot import SeriesShown
+from i18n_setup import t
 from lm19.amplifier.constants import (
+    SWING_HOLD_TOLERANCE_V,
+    DIST_ERR_BIAS_AT_EDGE,
+    DIST_ERR_SPARSE_DATA,
     CIRCUIT_CF,
     CIRCUIT_PP,
     CIRCUIT_SE,
@@ -44,17 +43,13 @@ from lm19.amplifier.constants import (
 )
 from lm19.amp_engine import AmplifierEngine, AmpParams, WorkingLineView
 from lm19.constants import TOPOLOGY_TRIODE
+from lm19.curve_data import CURVE_IA
+from tests._plots import draw_families, line_renderer, live_line, texts_on
 
 pytestmark = [pytest.mark.smoke_analysis]
 
 BIAS = -10.0
 SWING = 4.0
-
-
-@pytest.fixture(scope="module")
-def qapp():
-    from PySide6.QtWidgets import QApplication
-    return QApplication.instance() or QApplication([])
 
 
 # ── Module local helpers ──
@@ -129,15 +124,30 @@ class TestEngineSwingGeometry:
         assert geo["pt_pos"]["ug1"] == pytest.approx(
             BIAS + view.hd["half_swing"])
 
-    def test_hd_failure_keeps_q_geometry(self):
-        """HD did not compute (bias outside the measured Ug1 range ->
-        DIST_ERR_BIAS_OUTSIDE) — Q geometry on the plots must still
-        live (interp_intersection extrapolates)."""
-        view = _engine().compute_working_line(_se_params(ug1_bias=-25.0))
-        assert view.hd is None and view.hd_error is not None
+    def test_hd_failure_keeps_the_marks(self):
+        """HD did not compute (a swing of half a step: too few levels) — with no
+        analysed swing to take them from the marks stand where the swing typed
+        on the panel asks."""
+        view = _engine().compute_working_line(_se_params(half_swing=1.0))
+        assert view.hd is None and view.hd_error == DIST_ERR_SPARSE_DATA
         geo = view.swing_geometry
-        assert geo.get("ua_0") is not None
-        assert geo.get("ug1_0") == pytest.approx(-25.0)
+        assert geo["ug1_0"] == pytest.approx(BIAS) and geo["ua_0"] > 0.0
+        assert geo["pt_pos"]["ug1"] == pytest.approx(BIAS + 1.0)
+        assert geo["pt_neg"]["ug1"] == pytest.approx(BIAS - 1.0)
+
+    def test_a_bias_with_no_room_for_a_swing_keeps_its_rest_point(self):
+        """On the lowest level: below it there is no curve to mark an end on."""
+        lowest = min(p["ug1"] for p in _engine()._all_points)
+        view = _engine().compute_working_line(_se_params(ug1_bias=lowest))
+        assert view.hd is None and view.hd_error == DIST_ERR_BIAS_AT_EDGE
+        geo = view.swing_geometry
+        assert geo["ug1_0"] == pytest.approx(lowest) and geo["ua_0"] > 0.0
+        assert "pt_pos" not in geo and "pt_neg" not in geo
+
+    def test_a_bias_no_curve_was_taken_at_rests_nowhere(self):
+        """Read on along the last two curves it rested at -20 mA."""
+        view = _engine().compute_working_line(_se_params(ug1_bias=-25.0))
+        assert view.hd is None and view.swing_geometry == {}
 
 
 class TestSeXfmrView:
@@ -190,33 +200,46 @@ class TestSeXfmrView:
 
 
 class TestCfView:
-    """Cathode follower at the view level — the last circuit without
-    working-line pins (resistive/xfmr/PP are covered). CF line:
-    Ia = (Ub − Ua)/(Rk + Rl); polyline endpoints and Q consistency are
-    contract-level (feedback specifics live in the CF load line)."""
+    """Cathode follower at the view level. The rest point sits on the
+    line of the cathode resistor, Ia = (Ub − Ua)/Rk; the signal swings
+    through it along Rk || Rl (the load hangs on a capacitor)."""
+
+    RK, RL = 1.0, 4.0
+    SIGNAL_LOAD = 0.8           # 1 || 4 kOhm
 
     def _view(self):
         eng = _engine()
-        # cf_rk=1, cf_rl=4 → line from (0, 50 mA) to (250, 0).
         return eng.compute_working_line(AmpParams(
-            circuit=CIRCUIT_CF, ub=250.0, cf_rk=1.0, cf_rl=4.0,
+            circuit=CIRCUIT_CF, ub=250.0, cf_rk=self.RK, cf_rl=self.RL,
             ug1_bias=BIAS, half_swing=SWING,
             hd_method=HD_METHOD_5POINT))
 
-    def test_polyline_is_cf_dc_line(self):
+    def test_polyline_is_the_line_of_the_signal(self):
+        """... through the point of the mean current under that signal: the
+        coupling capacitor holds no other."""
         view = self._view()
         assert len(view.polyline) == 2
         (ua0, ia0), (ua1, ia1) = sorted(view.polyline)
-        assert (ua0, ia0) == (0.0, pytest.approx(50.0))
-        assert (ua1, ia1) == (pytest.approx(250.0), 0.0)
+        assert ua0 == 0.0 and ia1 == 0.0
+        assert (ia0 - ia1) / (ua1 - ua0) == pytest.approx(
+            1.0 / self.SIGNAL_LOAD)
+        assert view.hd["ia_mean"] == pytest.approx(
+            ia0 - view.hd["ua_mean"] / self.SIGNAL_LOAD, rel=1e-3)
+        assert view.hd["ia_mean"] != pytest.approx(view.q_ia, rel=1e-4)
+        # the rest line of the cathode resistor is drawn as well
+        assert sorted(view.dc_polyline) == [
+            (0.0, pytest.approx(250.0 / self.RK)), (250.0, 0.0)]
 
-    def test_q_lies_on_the_cf_line(self):
+    def test_q_lies_on_the_line_of_the_cathode_resistor(self):
         geo = self._view().swing_geometry
         assert geo.get("ua_0") is not None
-        # Q must satisfy the line equation Ia = (Ub − Ua)/(Rk+Rl).
-        expected_ia = (250.0 - geo["ua_0"]) / 5.0
+        # Q must satisfy the rest equation Ia = (Ub − Ua)/Rk.
+        expected_ia = (250.0 - geo["ua_0"]) / self.RK
         assert geo["ia_0"] == pytest.approx(expected_ia, rel=0.05)
         assert 0.0 < geo["ua_0"] < 250.0
+        # the series line Rk + Rl would put it five times lower
+        assert geo["ia_0"] > 3.0 * (250.0 - geo["ua_0"]) / (
+            self.RK + self.RL)
 
     def test_swing_geometry_present(self):
         geo = self._view().swing_geometry
@@ -250,8 +273,8 @@ class TestPpSwingGeometry:
         provides ua_0. THD stays method-specific; ia_0 is the PER-TUBE
         working point (geometry), NOT the composite ~0 of the hd dict —
         the composite used to leak into the PDF Q-point line."""
-        r = _make_renderer()
-        wl = _controller(r)
+        r = line_renderer()
+        wl = live_line(r)
         eng = _engine()
         view = eng.compute_working_line(AmpParams(
             circuit=CIRCUIT_PP, ub=250.0, pp_raa=8.0, ug1_bias=BIAS,
@@ -273,30 +296,6 @@ class TestPpSwingGeometry:
 # ======================================================================
 
 
-def _make_renderer():
-    import pyqtgraph as pg
-
-    from app.plotting import PlotRenderer
-
-    r = PlotRenderer(
-        plot=pg.PlotWidget(),
-        contour_plot=pg.PlotWidget(),
-        contour_image=pg.ImageItem(),
-        transfer_plot=pg.PlotWidget(),
-        curves_plot=pg.PlotWidget(),
-    )
-    r.is_triode = True
-    r.track_sids = set()
-    return r
-
-
-def _controller(r):
-    from app.working_line import WorkingLineController
-    return WorkingLineController(
-        plot=r.plot, engine=MagicMock(),
-        get_params=lambda: None, renderer=r)
-
-
 def _geo() -> Dict:
     return {
         "ug1_0": BIAS, "ua_0": 200.0, "ia_0": 10.0,
@@ -311,8 +310,8 @@ def _geo() -> Dict:
 class TestFeedMergeAndRedraw:
 
     def test_analysis_merges_geometry_and_hd(self):
-        r = _make_renderer()
-        wl = _controller(r)
+        r = line_renderer()
+        wl = live_line(r)
         view = WorkingLineView(
             circuit=CIRCUIT_SE, swing_geometry=_geo(),
             hd={"thd": 2.5, "hd2": 2.0, "hd3": 1.0, "half_swing": SWING,
@@ -332,8 +331,8 @@ class TestFeedMergeAndRedraw:
         must stamp the ENGINE-resolved method (single source with the
         info line) — the 5-point dict has no "method" of its own, and a
         dict-supplied one must NOT win over the resolved value."""
-        r = _make_renderer()
-        wl = _controller(r)
+        r = line_renderer()
+        wl = live_line(r)
         wl._feed_legacy(WorkingLineView(
             circuit=CIRCUIT_SE, swing_geometry=_geo(),
             hd={"thd": 1.0, "method": "stale-dict-code"},
@@ -341,8 +340,8 @@ class TestFeedMergeAndRedraw:
         assert r._load_line_analysis["method"] == HD_METHOD_CHEBYSHEV
 
     def test_hd_none_analysis_falls_back_to_geometry(self):
-        r = _make_renderer()
-        wl = _controller(r)
+        r = line_renderer()
+        wl = live_line(r)
         wl._feed_legacy(WorkingLineView(circuit=CIRCUIT_SE,
                                         swing_geometry=_geo(), hd=None))
         analysis = r._load_line_analysis
@@ -353,8 +352,8 @@ class TestFeedMergeAndRedraw:
     def test_feed_redraws_qpoints_on_tick_and_clear(self):
         """Spy on redraw: markers must refresh on feed AND on switch-
         off (stale markers were the user-visible symptom)."""
-        r = _make_renderer()
-        wl = _controller(r)
+        r = line_renderer()
+        wl = live_line(r)
         calls = []
         r.draw_qpoint_all = lambda: calls.append(1)
         wl._feed_legacy(WorkingLineView(circuit=CIRCUIT_SE,
@@ -364,15 +363,56 @@ class TestFeedMergeAndRedraw:
         assert len(calls) == 2
         assert r._load_line_analysis is None
 
+    @pytest.mark.parametrize("on_transfer", [True, False])
+    def test_the_line_of_the_stage_follows_it_on_the_plots_of_families(self, on_transfer):
+        """Set to another load, the stage left its old line on both, and the
+        line of a single tube stood on for a pair."""
+        from lm19.tube_sim import quick_triode
+        r = line_renderer()
+        wl = live_line(r)
+        points = [dict(p, series_id=0) for p in quick_triode("12AU7")[1]]
+        plot = draw_families(r, points, SeriesShown(), transfer=on_transfer, along="Ug1")
+        bare = len(plot.getPlotItem().items)
+
+        def lines_of_the_stage():
+            return [list(item.xData) for item in plot.getPlotItem().listDataItems() if item.opts["symbol"] == "d"]
+
+        for grid in ([-8.0, -4.0], [-6.0, -3.0]):
+            wl._feed_legacy(WorkingLineView(circuit=CIRCUIT_SE, swing_geometry=_geo(), intersections=[
+                {"ua": 200.0, "ug1": grid[0], "ia": 2.0}, {"ua": 150.0, "ug1": grid[1], "ia": 6.0}]))
+            assert lines_of_the_stage() == [grid]
+        # (over an empty plot, that says why it is empty, there is none)
+        other = r.curves_plot if on_transfer else r.transfer_plot
+        assert texts_on(other) == [] and [i for i in other.getPlotItem().listDataItems() if i.opts["symbol"] == "d"] == []
+        composite = [{"ug1": BIAS + x, "ia_a": 9.0, "ia_b": 9.0, "ia_composite": x} for x in (-2.0, -1.0, 0.0, 1.0, 2.0)]
+        wl._feed_legacy(WorkingLineView(circuit=CIRCUIT_PP, pp_composite=composite, pp_bias=BIAS))
+        said = [text.toPlainText() for text in texts_on(plot)]
+        assert t("plot.Pp_composite_label") in said and t("plot.Load_line_label") not in said
+        assert lines_of_the_stage() == []
+        wl._feed_legacy(None)
+        assert len(plot.getPlotItem().items) == bare
+
+    def test_an_end_past_the_last_curve_is_none(self):
+        """It was read on along the last two crossings: at an anode voltage of
+        -39 V, over a panel that says there is no room for the swing."""
+        from lm19.amp_line import _swing_geometry
+        crossings = [{"ua": 40.0 + 40.0 * k, "ug1": -1.0 - 2.0 * k, "ia": 30.0 - 5.0 * k} for k in range(5)]
+        ends = {"pt_neg", "pt_pos", "pt_low_half", "pt_high_half"}
+        for held in (3.0, 3.0 + 0.9 * SWING_HOLD_TOLERANCE_V):
+            assert ends <= set(_swing_geometry(crossings, -4.0, held))
+        for beyond in (3.0 + 1.1 * SWING_HOLD_TOLERANCE_V, 6.0):
+            geometry = _swing_geometry(crossings, -4.0, beyond)
+            assert set(geometry) == {"ug1_0", "ua_0", "ia_0"} and geometry["ua_0"] == pytest.approx(100.0)
+
     def test_markers_appear_and_disappear_on_real_renderer(self):
         """Integration: feed draws the swing region on Transfer and Q
         on contour; feed(None) removes everything (nothing stale)."""
-        r = _make_renderer()
-        wl = _controller(r)
+        r = line_renderer()
+        wl = live_line(r)
         wl._feed_legacy(WorkingLineView(circuit=CIRCUIT_SE,
                                         swing_geometry=_geo()))
         assert "transfer" in r._qpoint_items
-        assert "contour" in r._qpoint_items
+        assert CURVE_IA in r._qpoint_items
         wl._feed_legacy(None)
         assert r._qpoint_items == {}
 
@@ -383,8 +423,8 @@ class TestInfoLineQ:
     with hd=None and for the resistive circuit (geometry fallback)."""
 
     def test_info_line_shows_q(self):
-        r = _make_renderer()
-        wl = _controller(r)
+        r = line_renderer()
+        wl = live_line(r)
         view = WorkingLineView(circuit=CIRCUIT_SE,
                                swing_geometry=_geo(), hd=None)
         text = wl._info_text(view)
@@ -409,7 +449,7 @@ class TestVisibilityToggle:
 
     def test_toggle_off_on_redraws_from_cache(self):
         from lm19.amp_engine import WorkingLineView
-        r = _make_renderer()
+        r = line_renderer()
         params = _se_params()
         view = WorkingLineView(
             circuit=CIRCUIT_SE,
@@ -419,6 +459,7 @@ class TestVisibilityToggle:
         )
         engine = MagicMock()
         engine.compute_working_line.return_value = view
+        engine.series_of_the_tube.return_value = (0,)
 
         from app.working_line import WorkingLineController
         wl = WorkingLineController(plot=r.plot, engine=engine,
@@ -462,8 +503,8 @@ class TestSwing2DMarkers:
         )
 
     def test_render_fills_swing_items(self):
-        r = _make_renderer()
-        wl = _controller(r)
+        r = line_renderer()
+        wl = live_line(r)
         wl._visible = True
         wl._render_view(self._view_with_geo())
         xs, ys = wl._swing_item.getData()
@@ -472,8 +513,8 @@ class TestSwing2DMarkers:
         assert list(hx) == [220.0, 180.0] and list(hy) == [7.5, 12.5]
 
     def test_no_geometry_empties_swing_items(self):
-        r = _make_renderer()
-        wl = _controller(r)
+        r = line_renderer()
+        wl = live_line(r)
         wl._visible = True
         wl._render_view(self._view_with_geo())
         view = self._view_with_geo()
@@ -483,8 +524,8 @@ class TestSwing2DMarkers:
         assert xs is None or len(xs) == 0
 
     def test_set_visible_false_clears_swing_items(self):
-        r = _make_renderer()
-        wl = _controller(r)
+        r = line_renderer()
+        wl = live_line(r)
         wl._visible = True
         wl._render_view(self._view_with_geo())
         wl.set_visible(False)

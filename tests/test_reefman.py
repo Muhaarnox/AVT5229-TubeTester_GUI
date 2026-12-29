@@ -1,9 +1,13 @@
 """Tests for Reefman (Derk/DerkE) model — eval, loader, fitter, registry."""
 
+import dataclasses
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 
-from lm19.tube_params import ReefmanParams, lookup_tube
+import lm19.reefman as reefman
+from lm19.tube_params import REEFMAN_BTETRODE_D, REEFMAN_BTETRODE_DE, ReefmanParams
 from lm19.reefman import (
     ReefmanModel,
     _koren_cathode,
@@ -15,6 +19,7 @@ from lm19.reefman import (
 from lm19.tube_model_base import MODEL_REGISTRY
 from lm19.constants import (
     TOPOLOGY_PENTODE,
+    TOPOLOGY_TRIODE,
 )
 from lm19.tube_model_base import (
     MODEL_TYPE_REEFMAN,
@@ -26,7 +31,7 @@ from lm19.tube_model_base import (
 # ---------------------------------------------------------------------------
 
 EL84_PARAMS = ReefmanParams(
-    type="BTetrodeD",
+    type=REEFMAN_BTETRODE_D,
     mu=23.36, ex=1.138, kg1=117.4, kg2=1275.0,
     kp=152.4, kvb=4015.8,
     als=7.66, be=0.148, A=0.000434,
@@ -34,7 +39,7 @@ EL84_PARAMS = ReefmanParams(
 )
 
 EL34_PARAMS = ReefmanParams(
-    type="BTetrodeD",
+    type=REEFMAN_BTETRODE_D,
     mu=12.50, ex=1.363, kg1=217.7, kg2=1950.2,
     kp=50.5, kvb=1282.7,
     als=6.09, be=0.105, A=0.000348,
@@ -42,12 +47,17 @@ EL34_PARAMS = ReefmanParams(
 )
 
 SIX_L6_PARAMS = ReefmanParams(
-    type="BTetrodeDE",
+    type=REEFMAN_BTETRODE_DE,
     mu=9.41, ex=1.306, kg1=446.6, kg2=6672.5,
     kp=45.2, kvb=3205.1,
     als=8.10, be=0.069, A=0.000491,
     Sc=0.031, ap=0.017, w=-5.0, nu=3.08, lam=14.66,
 )
+
+# How near mu comes to that of the tube on a scan the fit cannot describe
+# whole: on one screen level mu and Kvb act only together, and the secondary
+# emission is not fitted. It lands 2 to 6 % off.
+MU_OF_A_PARTIAL_SCAN = 0.07
 
 
 class TestKorenCathode:
@@ -112,23 +122,31 @@ class TestDerkIaIg2:
         assert ig2[0] < 0.001
 
     def test_derke_splitting(self):
-        """DerkE (exp) should differ from Derk (rational) in knee region."""
+        """What the screen takes over in the knee dies out as
+        1 / (1 + beta*Va) of a Derk tube and as exp(-(beta*Va)^1.5) of a
+        DerkE one. One tube with only the type changed has one cathode
+        current, so the ratio of its currents is that of the shares."""
         va = np.linspace(10, 100, 10)
         vg1 = np.full(10, -5.0)
         vg2 = np.full(10, 250.0)
+        tube = dataclasses.replace(SIX_L6_PARAMS, Sc=0.0)
+        ia_d, ig2_d = _derk_ia_ig2(
+            va, vg1, vg2, dataclasses.replace(tube, type=REEFMAN_BTETRODE_D))
+        ia_de, ig2_de = _derk_ia_ig2(va, vg1, vg2, tube)
 
-        # Make Derk version of 6L6 params
-        p_derk = ReefmanParams(
-            type="BTetrodeD",
-            mu=9.41, ex=1.306, kg1=446.6, kg2=6672.5,
-            kp=45.2, kvb=3205.1,
-            als=8.10, be=0.069, A=0.000491,
-        )
-        ia_d, _ = _derk_ia_ig2(va, vg1, vg2, p_derk)
-        ia_de, _ = _derk_ia_ig2(va, vg1, vg2, SIX_L6_PARAMS)
+        def anode_share(held_back):
+            return ((1 / tube.kg1 - 1 / tube.kg2) * (1 - held_back)
+                    + tube.A * va / tube.kg1)
 
-        # Should be different (different splitting functions)
-        assert not np.allclose(ia_d, ia_de, rtol=0.01)
+        def screen_share(held_back):
+            return (1 + tube.als * held_back) / tube.kg2
+
+        derk = 1 / (1 + tube.be * va)
+        derke = np.exp(-(tube.be * va) ** 1.5)
+        assert ia_de / ia_d == pytest.approx(
+            anode_share(derke) / anode_share(derk), rel=1e-9)
+        assert ig2_de / ig2_d == pytest.approx(
+            screen_share(derke) / screen_share(derk), rel=1e-9)
 
     def test_secondary_emission_effect(self):
         """Secondary emission should reduce Ia at low Va."""
@@ -136,33 +154,18 @@ class TestDerkIaIg2:
         vg1 = np.array([-3.0])
         vg2 = np.array([250.0])
 
-        p_no_sec = ReefmanParams(
-            type="BTetrodeD",
-            mu=23.36, ex=1.138, kg1=117.4, kg2=1275.0,
-            kp=152.4, kvb=4015.8,
-            als=7.66, be=0.148, A=0.000434,
-            Sc=0.0,  # no secondary emission
-        )
-        ia_no_sec, _ = _derk_ia_ig2(va, vg1, vg2, p_no_sec)
-        ia_with_sec, _ = _derk_ia_ig2(va, vg1, vg2, EL84_PARAMS)
+        p_no_sec = dataclasses.replace(EL84_PARAMS, Sc=0.0)
+        ia_no_sec, ig2_no_sec = _derk_ia_ig2(va, vg1, vg2, p_no_sec)
+        ia_with_sec, ig2_with_sec = _derk_ia_ig2(va, vg1, vg2, EL84_PARAMS)
 
-        # Secondary emission should reduce Ia at low Va
-        assert ia_with_sec[0] <= ia_no_sec[0]
+        # the anode loses current at low Va, and the screen gets it
+        assert ia_with_sec[0] < ia_no_sec[0]
+        assert ia_with_sec[0] + ig2_with_sec[0] == pytest.approx(
+            ia_no_sec[0] + ig2_no_sec[0], rel=1e-9)
 
 
 class TestReefmanModel:
     """Test ReefmanModel class (TubeModelProtocol)."""
-
-    def test_protocol_compliance(self):
-        """ReefmanModel should have required attributes."""
-        model = ReefmanModel(name="test", topology=TOPOLOGY_PENTODE,
-                             reefman=EL84_PARAMS)
-        assert hasattr(model, "model_type")
-        assert hasattr(model, "ia")
-        assert hasattr(model, "ig2")
-        assert hasattr(model, "params_dict")
-        assert hasattr(model, "generate_scan")
-        assert model.model_type == MODEL_TYPE_REEFMAN
 
     def test_ia_returns_mA(self):
         """ia() should return milliamperes."""
@@ -187,7 +190,7 @@ class TestReefmanModel:
         assert "mu" in d
         assert "type" in d
         assert "Sc" in d  # BTetrodeD should have sec emission params
-        assert d["type"] == "BTetrodeD"
+        assert d["type"] == REEFMAN_BTETRODE_D
 
     def test_generate_scan(self):
         """generate_scan() should produce points."""
@@ -210,14 +213,14 @@ class TestLoader:
         """Should load EL84 model from tube_params.json."""
         model = load_reefman_model("EL84")
         assert model is not None
-        assert model.reefman.type == "BTetrodeD"
+        assert model.reefman.type == REEFMAN_BTETRODE_D
         assert model.reefman.mu == pytest.approx(23.36)
 
     def test_load_6l6(self):
         """Should load 6L6 (BTetrodeDE) model."""
         model = load_reefman_model("6L6")
         assert model is not None
-        assert model.reefman.type == "BTetrodeDE"
+        assert model.reefman.type == REEFMAN_BTETRODE_DE
 
     def test_load_nonexistent(self):
         """Should return None for unknown tube."""
@@ -240,7 +243,7 @@ class TestRegistry:
 
     def test_registered(self):
         """reefman should be in MODEL_REGISTRY."""
-        assert "reefman" in MODEL_REGISTRY
+        assert MODEL_TYPE_REEFMAN in MODEL_REGISTRY
 
     def test_label(self):
         assert MODEL_REGISTRY["reefman"].label == "Reefman (Derk/DerkE)"
@@ -250,33 +253,68 @@ class TestFitter:
     """Test fit_reefman on synthetic data."""
 
     def test_round_trip(self):
-        """Fit should recover parameters from synthetic data."""
+        """A scan the model describes whole gives every parameter back. That
+        takes several screen levels, on one of which mu and Kvb act only
+        together, and no secondary emission, which is not fitted."""
         from lm19.tube_sim import ScanGrid
 
+        tube = dataclasses.replace(EL84_PARAMS, Sc=0.0)
         model = ReefmanModel(name="test", topology=TOPOLOGY_PENTODE,
-                             reefman=EL84_PARAMS)
+                             reefman=tube)
         grid = ScanGrid(
-            ua=(0, 300, 10), ug1=(-15, 0, 1.5),
-            ug2=(250, 250, 1))
+            ua=(0, 300, 15), ug1=(-12, 0, 2),
+            ug2=(200, 300, 50))
         points = model.generate_scan(grid)
 
-        result = fit_reefman(points, "pentode")
-        assert result.rms_error < 1.0  # < 1 mA on synthetic data
+        result = fit_reefman(points, TOPOLOGY_PENTODE)
         assert result.model_type == MODEL_TYPE_REEFMAN
-        # Fitted mu should be close to original
-        assert result.params["mu"] == pytest.approx(EL84_PARAMS.mu, rel=0.3)
+        assert result.params["type"] == tube.type
+        assert result.rms_error < 0.01  # mA, of a scan that reaches 158 mA
+        for name in ("mu", "ex", "kg1", "kg2", "kp", "kvb", "als", "be", "A"):
+            assert result.params[name] == pytest.approx(
+                getattr(tube, name), rel=1e-3), name
 
     def test_rejects_triode(self):
         """Should raise for triode topology."""
         with pytest.raises(RuntimeError, match="pentode data"):
-            fit_reefman([], "triode")
+            fit_reefman([], TOPOLOGY_TRIODE)
 
     def test_rejects_insufficient_data(self):
         """Should raise with too few points."""
         points = [{"ua": 250, "ug1": -7, "ug2": 250,
                     "ia": 48, "ig2": 5}] * 5
         with pytest.raises(RuntimeError, match="Not enough"):
-            fit_reefman(points, "pentode")
+            fit_reefman(points, TOPOLOGY_PENTODE)
+
+
+class TestTheStartsOfAPhase:
+    """A phase sets out from several places, and what one search comes to says
+    nothing of the others."""
+
+    @staticmethod
+    def _found(monkeypatch, ends):
+        """What is made of searches that end at these costs (``None`` — one
+        that fails), each where it began."""
+        costs = iter(ends)
+
+        def search(_residual, x0, **_kwargs):
+            cost = next(costs)
+            if cost is None:
+                raise ValueError("no such start")
+            return SimpleNamespace(x=np.array(x0), cost=cost, success=True, status=1)
+
+        monkeypatch.setattr(reefman, "least_squares", search)
+        found = reefman._from_the_best_start(
+            "a phase", lambda x: x, {str(i): [float(i)] for i in range(len(ends))}, (0,))
+        return None if found is None else list(found)
+
+    @pytest.mark.parametrize("ends, best", [
+        ([3.0, 1.0, 2.0], 1.0), ([1.0, 3.0, 2.0], 0.0), ([None, 3.0, 2.0], 2.0)])
+    def test_the_lowest_is_taken_wherever_it_stands(self, monkeypatch, ends, best):
+        assert self._found(monkeypatch, ends) == [best]
+
+    def test_with_every_one_of_them_failed_there_is_none(self, monkeypatch):
+        assert self._found(monkeypatch, [None, None]) is None
 
 
 class TestFitterDE:
@@ -291,7 +329,7 @@ class TestFitterDE:
             ua=(0, 400, 10), ug1=(-20, 0, 2),
             ug2=(250, 250, 1))
         points = model.generate_scan(grid)
-        return fit_reefman(points, "pentode")
+        return fit_reefman(points, TOPOLOGY_PENTODE)
 
     def test_fit_returns_result(self, de_fit):
         assert de_fit is not None
@@ -304,9 +342,8 @@ class TestFitterDE:
 
     def test_mu_recovery(self, de_fit):
         """Fitted µ should be close to 6L6GC reference (9.41)."""
-        mu = de_fit.params["mu"]
-        assert abs(mu - SIX_L6_PARAMS.mu) / SIX_L6_PARAMS.mu < 0.4, \
-            f"µ = {mu:.1f}, expected ~{SIX_L6_PARAMS.mu}"
+        assert de_fit.params["mu"] == pytest.approx(
+            SIX_L6_PARAMS.mu, rel=MU_OF_A_PARTIAL_SCAN)
 
 
 class TestFitterIg2Errors:
@@ -321,22 +358,11 @@ class TestFitterIg2Errors:
             ua=(0, 300, 10), ug1=(-15, 0, 1.5),
             ug2=(250, 250, 1))
         points = model.generate_scan(grid)
-        return fit_reefman(points, "pentode")
+        return fit_reefman(points, TOPOLOGY_PENTODE)
 
-    def test_ig2_errors_present(self, fit_with_ig2):
-        assert fit_with_ig2.rms_ig2 is not None
-        assert fit_with_ig2.max_ig2 is not None
-
-    def test_ig2_rms_positive(self, fit_with_ig2):
-        assert fit_with_ig2.rms_ig2 >= 0
-
-    def test_ig2_max_ge_rms(self, fit_with_ig2):
-        assert fit_with_ig2.max_ig2 >= fit_with_ig2.rms_ig2
-
-    def test_ig2_rms_low_on_synthetic(self, fit_with_ig2):
-        """On synthetic data, Ig2 error should be small."""
-        assert fit_with_ig2.rms_ig2 < 2.0, \
-            f"RMS Ig2 = {fit_with_ig2.rms_ig2:.2f} mA"
+    def test_the_miss_of_the_screen_current_is_said(self, fit_with_ig2):
+        assert 0 <= fit_with_ig2.rms_ig2 <= fit_with_ig2.max_ig2
+        assert fit_with_ig2.rms_ig2 < 2.0
 
 
 class TestFitterNoisyData:
@@ -355,7 +381,7 @@ class TestFitterNoisyData:
         for p in points:
             p["ia"] = max(p["ia"] * (1.0 + rng.normal(0, 0.03)), 0.0)
             p["ig2"] = max(p["ig2"] * (1.0 + rng.normal(0, 0.03)), 0.0)
-        return fit_reefman(points, "pentode")
+        return fit_reefman(points, TOPOLOGY_PENTODE)
 
     def test_rms_bounded(self, noisy_fit):
         """RMS should remain bounded despite ±3% noise."""
@@ -363,9 +389,8 @@ class TestFitterNoisyData:
             f"RMS = {noisy_fit.rms_error:.2f} mA"
 
     def test_mu_recovery(self, noisy_fit):
-        mu = noisy_fit.params["mu"]
-        assert abs(mu - EL84_PARAMS.mu) / EL84_PARAMS.mu < 0.4, \
-            f"µ = {mu:.1f}, expected ~{EL84_PARAMS.mu}"
+        assert noisy_fit.params["mu"] == pytest.approx(
+            EL84_PARAMS.mu, rel=MU_OF_A_PARTIAL_SCAN)
 
 
 # ===================================================================
@@ -435,8 +460,8 @@ class TestReefmanNumericalSafety:
 # Current conservation
 # ===================================================================
 
-class TestReefmanCurrentConservation:
-    """Ia and Ig2 should both be non-negative at normal operating points."""
+class TestReefmanCurrentsAreNotNegative:
+    """Ia and Ig2 are both non-negative at normal operating points."""
 
     @pytest.mark.parametrize("params,label", [
         (EL84_PARAMS, "EL84"),
@@ -462,26 +487,6 @@ class TestReefmanCurrentConservation:
         _, ig2 = _derk_ia_ig2(va, vg1, vg2, params)
         assert np.all(ig2 >= 0), f"{label}: negative Ig2 detected"
 
-    def test_ia_plus_ig2_le_cathode(self):
-        """Ia + Ig2 should not exceed cathode current (Ik).
-
-        With secondary emission, Ia + Ig2 can be less than Ik
-        (some current returns to screen grid).
-        """
-        va = np.array([250.0])
-        vg1 = np.array([-7.0])
-        vg2 = np.array([250.0])
-        ia, ig2 = _derk_ia_ig2(va, vg1, vg2, EL84_PARAMS)
-        ik = _koren_cathode(vg2, vg1,
-                            mu=EL84_PARAMS.mu, ex=EL84_PARAMS.ex,
-                            kp=EL84_PARAMS.kp, kvb=EL84_PARAMS.kvb)
-        total = ia[0] + ig2[0]
-        # Ia + Ig2 should be in the same order of magnitude as Ik
-        assert total > 0
-        assert total <= ik[0] * 1.05, \
-            f"Ia+Ig2={total:.6f} > Ik={ik[0]:.6f}"
-
-
 # ===================================================================
 # Fit: EL34 round-trip (BTetrodeD, different params)
 # ===================================================================
@@ -498,7 +503,7 @@ class TestFitterEL34:
             ua=(0, 400, 10), ug1=(-20, 0, 2),
             ug2=(300, 300, 1))
         points = model.generate_scan(grid)
-        return fit_reefman(points, "pentode")
+        return fit_reefman(points, TOPOLOGY_PENTODE)
 
     def test_fit_ok(self, el34_fit):
         assert el34_fit.model_type == MODEL_TYPE_REEFMAN
@@ -508,9 +513,8 @@ class TestFitterEL34:
             f"RMS = {el34_fit.rms_error:.2f} mA"
 
     def test_mu_recovery(self, el34_fit):
-        mu = el34_fit.params["mu"]
-        assert abs(mu - EL34_PARAMS.mu) / EL34_PARAMS.mu < 0.4, \
-            f"µ = {mu:.1f}, expected ~{EL34_PARAMS.mu}"
+        assert el34_fit.params["mu"] == pytest.approx(
+            EL34_PARAMS.mu, rel=MU_OF_A_PARTIAL_SCAN)
 
 
 # ===================================================================
@@ -530,7 +534,7 @@ class TestFitterNoIg2:
         points = model.generate_scan(grid)
         for p in points:
             p["ig2"] = 0.0
-        result = fit_reefman(points, "pentode")
+        result = fit_reefman(points, TOPOLOGY_PENTODE)
         assert result is not None
         assert result.rms_error < 3.0
         assert result.rms_ig2 is None  # no Ig2 data
@@ -552,7 +556,7 @@ class TestFitterMultiUg2:
             ua=(0, 300, 15), ug1=(-12, 0, 2),
             ug2=(200, 300, 50))  # 3 Ug2 levels
         points = model.generate_scan(grid)
-        return fit_reefman(points, "pentode")
+        return fit_reefman(points, TOPOLOGY_PENTODE)
 
     def test_fit_ok(self, multi_ug2_fit):
         assert multi_ug2_fit.model_type == MODEL_TYPE_REEFMAN

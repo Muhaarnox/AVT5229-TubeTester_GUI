@@ -1,936 +1,271 @@
-"""Smoke tests for the amplifier analysis pipeline.
-
-Run:  py -m pytest tests/test_amplifier_smoke.py -v
-
-End-to-end tests: tube_sim → amplifier → verify full pipeline.
-Covers all supported tube types, topologies, and edge cases.
+"""Smoke checks of the amplifier: a scan, its crossings with the line of the
+load, the figures of the stage -- on the tubes of the catalogue, each held to
+the same stage worked out by hand (tests/_fixtures.py).
 """
 
-from pathlib import Path
+from __future__ import annotations
+
+from typing import List, NamedTuple
 
 import pytest
-import numpy as np
-
-# ML-148: paths anchored to the repo, not CWD — a pytest run
-# from outside lm19_app must not FileNotFoundError.
-_PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 from lm19.amplifier import (
-    ResistiveLoadLine, TransformerLoadLine,
-    CathodeFollowerLoadLine, PushPullLoadLine,
-    find_intersections, interp_intersection,
-    compute_distortion, compute_imd,
+    CathodeFollowerLoadLine,
+    ResistiveLoadLine,
+    TransformerLoadLine,
+    compute_distortion,
+    compute_distortion_dft,
     compute_headroom,
-    sweep_amplitude, sweep_ra, sweep_bias,
-    optimize_bias,
-    compute_stage_params, compute_cf_stage_params,
-    composite_characteristic, pp_distortion, sweep_pp_amplitude,
-    select_analysis_points, get_available_series,
-    AMPLIFIER_PRESETS,
-    _numerical_gm_ra,
+    compute_imd,
+    compute_stage_params,
+    find_intersections,
+    get_available_series,
+    select_analysis_points,
+    sweep_amplitude,
+    sweep_ra,
 )
-from lm19.tube_sim import (
-    load_model, quick_triode, quick_pentode,
-    ScanGrid, TubeModel, TRIODE_PRESETS, PENTODE_PRESETS,
-)
+from lm19.amplifier.constants import HD_METHOD_5POINT
+from lm19.amplifier.distortion import load_per_anode, single_ended_figures
+from lm19.config import load_lamps
+from lm19.constants import TOPOLOGY_TRIODE
 from lm19.tube_params import list_tubes, lookup_tube
-from lm19.constants import (
-    TOPOLOGY_TRIODE,
+from lm19.tube_sim import (
+    PENTODE_PRESETS, ScanGrid, TubeModel, load_model, quick_pentode, quick_triode,
 )
+from tests._fixtures import LawTriode, make_triode_points, noisy, stage_of
+
+pytestmark = [pytest.mark.smoke, pytest.mark.smoke_analysis]
+
+
+# ═══════════════════════════════════════════════════════════════════
+#  The whole chain
+# ═══════════════════════════════════════════════════════════════════
+
+class TestTheChainOfAStage:
+
+    @pytest.mark.parametrize("tube, ub, ra, bias, ug2", [
+        ("12AX7", 250.0, 100.0, -2.0, 0.0), ("12AU7", 250.0, 10.0, -8.0, 0.0),
+        ("6SN7", 300.0, 15.0, -7.0, 0.0), ("EL84", 300.0, 5.0, -7.5, 250.0),
+        ("EL34", 400.0, 3.5, -18.0, 250.0)])
+    def test_from_the_scan_to_the_best_bias(self, tube: str, ub: float, ra: float,
+                                            bias: float, ug2: float) -> None:
+        model, points = (quick_pentode if ug2 else quick_triode)(tube)
+        line = ResistiveLoadLine(ub, ra)
+        crossings = find_intersections(points, line)
+        read = compute_distortion(crossings, ug1_bias=bias)
+        by_hand = stage_of(model, ub, ra, bias, read["half_swing"], ug2)
+        assert read["ia_0"] == pytest.approx(by_hand["ia_0"], rel=0.02)
+        assert read["pout_mw"] == pytest.approx(by_hand["pout_mw"], rel=0.03)
+        # five ordinates on the coarse levels of a smoke scan: the order of it
+        assert read["thd"] == pytest.approx(by_hand["thd"], rel=0.25)
+
+        gain = compute_stage_params(crossings, line, ug1_bias=bias, points=points)["gain"]
+        assert gain == pytest.approx(by_hand["gain"], rel=0.1)
+        headroom = compute_headroom(crossings, ug1_bias=bias)
+        assert headroom["max_swing"] <= read["half_swing"] + 1e-9
+        assert compute_imd(crossings, ug1_bias=bias)["imd2"] > 0
+        rows = sweep_amplitude(points, line, ug1_bias=bias, steps=10)
+        assert rows[-1]["thd"] == pytest.approx(read["thd"])
+
+    @pytest.mark.parametrize("tube, seed", [("12AU7", 42), ("EL84", 99)])
+    def test_a_scan_with_the_noise_of_a_meter(self, tube: str, seed: int) -> None:
+        """A percent on every reading moves the current at rest by less than
+        two and leaves the distortion what it is."""
+        pentode = tube == "EL84"
+        _model, clean = (quick_pentode if pentode else quick_triode)(tube)
+        line, bias = ((ResistiveLoadLine(300, 5.0), -7.5) if pentode
+                      else (ResistiveLoadLine(250, 10.0), -8.0))
+        quiet, rough = (compute_distortion(find_intersections(points, line), ug1_bias=bias)
+                        for points in (clean, noisy(clean, sigma_pct=1.0, seed=seed)))
+        assert rough["ia_0"] == pytest.approx(quiet["ia_0"], rel=0.02)
+        assert rough["thd"] == pytest.approx(quiet["thd"], abs=2.0)
+
+
+# ═══════════════════════════════════════════════════════════════════
+#  Every tube with a reference set
+# ═══════════════════════════════════════════════════════════════════
+
+class _Stage(NamedTuple):
+    """The tube behind a transformer, at rest where its sheet puts it."""
+    model: TubeModel
+    ua: float
+    bias: float
+    ug2: float
+
+    @property
+    def swing(self) -> float:
+        """Half of the bias: well inside the grid the tube is driven by."""
+        return max(0.4, -self.bias / 2.0)
+
+    @property
+    def load(self) -> float:
+        """Twice and a half its own resistance for a triode, the load that
+        uses its supply and current for a pentode."""
+        if self.model.topology != TOPOLOGY_TRIODE:
+            return self.ua / self.model.ia(self.ua, self.bias, self.ug2)
+        slope = (self.model.ia(self.ua + 1.0, self.bias) - self.model.ia(self.ua - 1.0, self.bias))
+        return 2.5 * 2.0 / slope
+
+    @property
+    def line(self) -> TransformerLoadLine:
+        return TransformerLoadLine(ub=self.ua, ra_dc=0.01, ra_ac=self.load)
+
+    def scan(self) -> List[dict]:
+        """The grid over twice the swing either way, the anode to where the
+        signal takes it."""
+        top = min(0.0, self.bias + 2.0 * self.swing)
+        step = self.swing / 5.0
+        return self.model.generate_scan(ScanGrid(
+            ua=(0.0, 2.5 * self.ua, self.ua / 25.0),
+            ug1=(top - 20.0 * step, top, step),
+            ug2=(self.ug2, self.ug2, 1.0)))
+
+
+def _stage_of_the_catalogue(name: str) -> _Stage:
+    """The working point of the card of a tube of this set; a set without a
+    card rests at six tenths of its cutoff, at 250 V."""
+    model, key = load_model(name), lookup_tube(name).name
+    for card in load_lamps():
+        reference = lookup_tube(card.tube_type)
+        if reference is not None and reference.name == key and card.ug1 < 0:
+            return _Stage(model, card.ua, card.ug1, card.ug2)
+    pentode = model.topology != TOPOLOGY_TRIODE
+    return _Stage(model, 250.0, -0.6 * 250.0 / lookup_tube(name).koren.mu,
+                  250.0 if pentode else 0.0)
+
 
-
-# ── module local constants ──
-# Physical sanity bounds: THD above this means the analyzer collapsed
-# numerically; HD above this is unphysical for any real tube.
-_THD_MAX_PCT = 70.0
-_HD_MAX_PCT = 100.0
-
-
-class TestFullPipelineTriode:
-    """End-to-end: tube_sim → all analysis for triodes."""
-
-    def test_12ax7_full_pipeline(self):
-        model, pts = quick_triode("12AX7")
-        ll = ResistiveLoadLine(ub=250, ra=100.0)
-        isects = find_intersections(pts, ll)
-        assert len(isects) >= 3
-
-        dist = compute_distortion(isects, ug1_bias=-2.0)
-        assert dist is not None
-        assert 0 <= dist["hd2"] < 50
-        assert 0 <= dist["thd"] < _THD_MAX_PCT
-        assert dist["pout_mw"] > 0
-
-        imd = compute_imd(isects, ug1_bias=-2.0)
-        hr = compute_headroom(isects, ug1_bias=-2.0, pa_max=1.0, load_line=ll)
-        assert hr is not None
-
-        amp_data = sweep_amplitude(pts, ll, ug1_bias=-2.0, steps=10)
-        assert len(amp_data) > 0
-
-        stage = compute_stage_params(isects, ll, ug1_bias=-2.0, points=pts)
-        assert stage is not None
-        assert stage["gain"] > 10  # 12AX7 has mu~100
-
-        opt = optimize_bias(pts, ll, target="min_thd")
-        assert opt is not None
-
-    def test_12au7_full_pipeline(self):
-        model, pts = quick_triode("12AU7")
-        ll = ResistiveLoadLine(ub=250, ra=10.0)
-        isects = find_intersections(pts, ll)
-
-        dist = compute_distortion(isects, ug1_bias=-10.0)
-        assert dist is not None
-        assert 0 <= dist["thd"] < _THD_MAX_PCT
-        assert 0 <= dist["hd2"] < _HD_MAX_PCT
-        assert dist["pout_mw"] > 0
-
-        ra_data = sweep_ra(pts, ub=250, ra_min=2.0, ra_max=30.0, steps=10)
-        assert len(ra_data) > 0
-
-        bias_data = sweep_bias(pts, ll, steps=10)
-        assert len(bias_data) > 0
-
-        opt = optimize_bias(pts, ll, target="balanced")
-        assert opt is not None
-        assert opt["rk_auto_bias"] > 0
-
-    def test_6sn7_full_pipeline(self):
-        model, pts = quick_triode("6SN7")
-        ll = ResistiveLoadLine(ub=300, ra=15.0)
-        isects = find_intersections(pts, ll)
-        assert len(isects) >= 3
-
-        dist = compute_distortion(isects, ug1_bias=-8.0)
-        assert dist is not None
-        assert 0 <= dist["thd"] < _THD_MAX_PCT
-        assert 0 <= dist["hd2"] < _HD_MAX_PCT
-        assert dist["pout_mw"] > 0
-
-
-class TestFullPipelinePentode:
-    """End-to-end: tube_sim → all analysis for pentodes."""
-
-    def test_el84_full_pipeline(self):
-        model, pts = quick_pentode("EL84")
-        ll = ResistiveLoadLine(ub=300, ra=5.0)
-        isects = find_intersections(pts, ll)
-        assert len(isects) >= 3
-
-        dist = compute_distortion(isects, ug1_bias=-7.0)
-        assert dist is not None
-        assert dist["pout_mw"] > 10
-        assert 0 <= dist["thd"] < _THD_MAX_PCT
-        assert 0 <= dist["hd3"] < _HD_MAX_PCT
-
-        hr = compute_headroom(isects, ug1_bias=-7.0, pa_max=12.0, load_line=ll)
-        assert hr is not None
-
-        amp_data = sweep_amplitude(pts, ll, ug1_bias=-7.0, steps=10)
-        assert len(amp_data) > 0
-
-        opt = optimize_bias(pts, ll, target="min_thd")
-        assert opt is not None
-
-    def test_el34_full_pipeline(self):
-        model, pts = quick_pentode("EL34")
-        ll = ResistiveLoadLine(ub=400, ra=3.5)
-        isects = find_intersections(pts, ll)
-        assert len(isects) >= 3
-
-        dist = compute_distortion(isects, ug1_bias=-20.0)
-        assert dist is not None
-        assert 0 <= dist["thd"] < _THD_MAX_PCT
-        assert 0 <= dist["hd3"] < _HD_MAX_PCT
-        assert dist["pout_mw"] > 0
-
-    def test_el84_with_ug2_filter(self):
-        model = load_model("EL84")
-        grid = PENTODE_PRESETS["EL84_multi_ug2"]
-        pts = model.generate_scan(grid)
-        ll = ResistiveLoadLine(ub=300, ra=5.0)
-
-        isects_250 = find_intersections(pts, ll, ug2_filter=250.0)
-        assert len(isects_250) >= 2
-
-        isects_200 = find_intersections(pts, ll, ug2_filter=200.0)
-        assert len(isects_200) >= 2
-
-
-class TestTriodeConnectedPentode:
-    """Pentode in triode connection (Ug2 = Ua)."""
-
-    def test_el34_triode_connected(self):
-        model = load_model("EL34")
-        grid = ScanGrid(
-            ua=(0, 400, 10), ug1=(-30, 0, 3),
-            ug2_track_ua=True, ug2_offset=0, uh=6.3, ih=1.5,
-        )
-        pts = model.generate_scan(grid)
-        for p in pts:
-            assert abs(p["ug2"] - p["ua"]) < 0.01
-
-        ll = ResistiveLoadLine(ub=350, ra=3.5)
-        isects = find_intersections(pts, ll)
-        assert len(isects) >= 3
-
-        dist = compute_distortion(isects)
-        assert dist is not None
-        assert dist["pout_mw"] > 0
-        assert 0 <= dist["thd"] < _THD_MAX_PCT
-        assert 0 <= dist["hd2"] < _HD_MAX_PCT
-
-
-class TestTransformerLoadLine:
-    """Smoke tests for transformer-coupled stages."""
-
-    def test_transformer_dc_ac(self):
-        tll = TransformerLoadLine(ub=300, ra_dc=0.1, ra_ac=5.0)
-        ia_dc = tll.ia_at_ua_dc(200)
-        assert ia_dc > 0
-
-        ia_ac = tll.ia_at_ua_ac(200, q_ua=290, q_ia=10.0)
-        assert ia_ac > 0
-
-    def test_intersections_with_transformer(self):
-        _, pts = quick_pentode("EL84")
-        tll = TransformerLoadLine(ub=300, ra_dc=0.1, ra_ac=5.0)
-        isects = find_intersections(pts, tll)
-        assert len(isects) >= 3
-
-
-class TestStageParamsSRKvsNumerical:
-    """Compare SRK-based and numerical stage parameter estimation."""
-
-    def test_both_methods_produce_results(self):
-        _, pts = quick_triode("12AU7")
-        ll = ResistiveLoadLine(ub=250, ra=10.0)
-        isects = find_intersections(pts, ll)
-
-        srk = {"s": 2.2, "r": 7.7, "k": 17.0}
-        result_srk = compute_stage_params(isects, ll, ug1_bias=-10.0, srk=srk)
-        result_num = compute_stage_params(isects, ll, ug1_bias=-10.0, points=pts)
-
-        assert result_srk is not None
-        assert result_num is not None
-        assert result_srk["method"] == "srk"
-        assert result_num["method"] == "numerical"
-
-        # Both should give positive gain and Zout
-        assert result_srk["gain"] > 0
-        assert result_num["gain"] > 0
-        assert result_srk["zout"] > 0
-        assert result_num["zout"] > 0
-
-
-class TestDataSourcePipeline:
-    """Smoke tests for data source selection in multi-series scenario."""
-
-    def test_mixed_current_and_overlay(self):
-        model, current = quick_triode("12AX7")
-        model2, overlay = quick_triode("12AU7")
-
-        all_pts = []
-        for p in current:
-            p2 = dict(p)
-            p2["series_id"] = 0
-            all_pts.append(p2)
-        for p in overlay:
-            p2 = dict(p)
-            p2["series_id"] = 1
-            all_pts.append(p2)
-
-        # Default: should use current scan (series_id=0)
-        selected = select_analysis_points(all_pts)
-        assert all(p["series_id"] == 0 for p in selected)
-        assert len(selected) == len(current)
-
-        # Specific series
-        selected_1 = select_analysis_points(all_pts, series_id=1)
-        assert len(selected_1) == len(overlay)
-
-        # Available series
-        labels = {1: "12AU7 overlay"}
-        sources = get_available_series(all_pts, labels)
-        assert len(sources) == 2  # current + 1 overlay
-
-
-class TestPresetsPipeline:
-    """Verify presets correspond to real tubes."""
-
-    def test_all_presets_produce_analysis(self):
-        checked = 0
-        for preset in AMPLIFIER_PRESETS:
-            model = load_model(preset.tube)
-            if model is None:
-                continue
-
-            if model.topology == TOPOLOGY_TRIODE:
-                grid = TRIODE_PRESETS.get(preset.tube)
-            else:
-                grid = PENTODE_PRESETS.get(preset.tube)
-
-            if grid is None:
-                continue
-
-            pts = model.generate_scan(grid)
-            ll = ResistiveLoadLine(preset.ub, preset.ra)
-            isects = find_intersections(pts, ll)
-
-            # checked counter: at least some presets MUST exercise the
-            # full path instead of all being silently skipped.
-            if len(isects) >= 3:
-                dist = compute_distortion(isects, ug1_bias=preset.ug1_bias)
-                assert dist is not None, f"Preset {preset.name} produced no distortion"
-                checked += 1
-        assert checked >= 3, f"only {checked} presets exercised the path"
-
-
-class TestNoiseRobustnessSmoke:
-    """Full pipeline with noisy data."""
-
-    def test_noisy_12au7_pipeline(self):
-        model, pts_clean = quick_triode("12AU7")
-        pts_noisy = model.add_noise(pts_clean, sigma_pct=1.0, seed=42)
-
-        ll = ResistiveLoadLine(ub=250, ra=10.0)
-
-        isects = find_intersections(pts_noisy, ll)
-        assert len(isects) >= 3
-
-        dist = compute_distortion(isects, ug1_bias=-10.0)
-        assert dist is not None
-
-        hr = compute_headroom(isects, ug1_bias=-10.0)
-        assert hr is not None
-
-        opt = optimize_bias(pts_noisy, ll, target="min_thd")
-        assert opt is not None
-
-    def test_noisy_el84_pipeline(self):
-        model, pts_clean = quick_pentode("EL84")
-        pts_noisy = model.add_noise(pts_clean, sigma_pct=1.0, seed=99)
-
-        ll = ResistiveLoadLine(ub=300, ra=5.0)
-        isects = find_intersections(pts_noisy, ll)
-        assert len(isects) >= 3
-
-        dist = compute_distortion(isects, ug1_bias=-7.0)
-        assert dist is not None
-
-
-class TestEdgeCases:
-    """Edge cases and boundary conditions."""
-
-    def test_very_high_ra(self):
-        _, pts = quick_triode("12AX7")
-        ll = ResistiveLoadLine(ub=250, ra=500.0)
-        isects = find_intersections(pts, ll)
-        # Very high Ra may produce few intersections but shouldn't crash
-        if len(isects) >= 3:
-            dist = compute_distortion(isects)
-
-    def test_very_low_ra(self):
-        _, pts = quick_triode("12AU7")
-        ll = ResistiveLoadLine(ub=250, ra=0.5)
-        isects = find_intersections(pts, ll)
-        if len(isects) >= 3:
-            dist = compute_distortion(isects)
-
-    def test_bias_at_extremes(self):
-        _, pts = quick_triode("12AU7")
-        ll = ResistiveLoadLine(ub=250, ra=10.0)
-        isects = find_intersections(pts, ll)
-
-        # Bias at very negative end
-        dist = compute_distortion(isects, ug1_bias=-19.0)
-        # May be None if not enough data — that's ok
-
-        # Bias near 0V
-        dist = compute_distortion(isects, ug1_bias=-1.0)
-
-    def test_empty_data_graceful(self):
-        ll = ResistiveLoadLine(ub=250, ra=10.0)
-        assert find_intersections([], ll) == []
+_KOREN_SETS = [name for name in list_tubes() if lookup_tube(name).koren]
+
+
+class TestEveryTubeOfTheCatalogue:
+    """Each set in the stage of its tube: behind a transformer, at the point
+    of the card, driven by half the bias."""
+
+    @pytest.mark.parametrize("name", _KOREN_SETS)
+    def test_the_curves_and_the_model_give_its_stage(self, name: str) -> None:
+        stage = _stage_of_the_catalogue(name)
+        by_hand = stage_of(stage.model, stage.ua, stage.load, stage.bias, stage.swing,
+                           stage.ug2, ra_dc=0.01)
+        # what a stage like this is: class A, a few percent, no more than
+        # half of what the supply gives goes out
+        assert by_hand["thd"] < 30.0
+        assert 0 < by_hand["pout_mw"] < 0.5 * by_hand["pdc_avg_mw"]
+
+        modelled = compute_distortion_dft(stage.model, stage.line, ug1_bias=stage.bias,
+                                          half_swing=stage.swing, ug2=stage.ug2)
+        assert {key: modelled[key] for key in ("ia_0", "ua_0", "thd", "pout_mw")} == (
+            pytest.approx({key: by_hand[key] for key in ("ia_0", "ua_0", "thd", "pout_mw")},
+                          rel=0.005))
+
+        read = single_ended_figures(HD_METHOD_5POINT, [], stage.line, stage.bias, stage.swing,
+                                    points=stage.scan())
+        assert read["half_swing"] == pytest.approx(stage.swing)
+        assert read["ia_0"] == pytest.approx(by_hand["ia_0"], rel=0.01)
+        assert read["pout_mw"] == pytest.approx(by_hand["pout_mw"], rel=0.02)
+        assert read["thd"] == pytest.approx(by_hand["thd"], abs=1.5)
+
+
+# ═══════════════════════════════════════════════════════════════════
+#  Other stages
+# ═══════════════════════════════════════════════════════════════════
+
+class TestOtherStages:
+
+    def test_a_triode_behind_a_transformer(self) -> None:
+        """It rests almost at its supply, the signal takes the anode far
+        above it, and the gain is that on the load of the signal."""
+        points = make_triode_points(n_ua=79)
+        line = TransformerLoadLine(ub=250, ra_dc=0.2, ra_ac=10.0)
+        crossings = find_intersections(points, line, ug1_bias=-7.0)
+        assert max(p["ua"] for p in crossings) > 280.0
+        by_hand = stage_of(LawTriode(), 250.0, 10.0, -7.0, 3.0, ra_dc=0.2)
+        read = compute_distortion(crossings, ug1_bias=-7.0, half_swing=3.0)
+        assert {key: read[key] for key in ("ia_0", "ua_0", "pout_mw")} == pytest.approx(
+            {key: by_hand[key] for key in ("ia_0", "ua_0", "pout_mw")}, rel=0.01)
+        assert read["thd"] == pytest.approx(by_hand["thd"], abs=0.05)
+        stage = compute_stage_params(crossings, line, ug1_bias=-7.0, points=points)
+        assert (stage["gain"], stage["zout"]) == (
+            pytest.approx(by_hand["gain"], rel=0.01), pytest.approx(by_hand["zout"], rel=0.01))
+
+    def test_a_pentode_with_its_screen_on_the_anode(self) -> None:
+        """An EL34 as a triode: the scan the device makes with the screen
+        following the anode, against the model asked the same way. The load
+        carries both currents, and the anode is spoken of by its own."""
+        class Both:
+            def ia(self, ua: float, ug1: float, _ug2: float = 0.0) -> float:
+                return pentode.ia(ua, ug1, ua) + pentode.ig2(ua, ug1, ua)
+
+        pentode = load_model("EL34")
+        points = pentode.generate_scan(ScanGrid(
+            ua=(0, 450, 10), ug1=(-35, 0, 1.5), ug2_track_ua=True, ug2_offset=0.0,
+            uh=6.3, ih=1.5))
+        assert all(p["ug2"] == p["ua"] for p in points)
+        line = ResistiveLoadLine(ub=430, ra=3.5)
+        read = compute_distortion(find_intersections(points, line), ug1_bias=-17.5,
+                                  half_swing=12.0)
+        by_hand = stage_of(Both(), 430.0, 3.5, -17.5, 12.0)
+        assert 1.1 < load_per_anode(points) < 1.3
+        assert read["ia_0"] * load_per_anode(points) == pytest.approx(by_hand["ia_0"], rel=0.01)
+        assert read["ia_0"] == pytest.approx(
+            pentode.ia(read["ua_0"], -17.5, read["ua_0"]), rel=0.03)
+        assert read["pout_mw"] == pytest.approx(by_hand["pout_mw"], rel=0.01)
+        assert read["thd"] == pytest.approx(by_hand["thd"], abs=0.5)
+
+    def test_a_cathode_follower_gives_the_signal_back(self) -> None:
+        model, points = quick_triode("12AU7")
+        line = CathodeFollowerLoadLine(ub=250, rk=10.0, rl=47.0)
+        crossings = find_intersections(points, line, ug1_bias=-8.0)
+        stage = compute_stage_params(crossings, line, ug1_bias=-8.0, points=points)
+        assert 0.8 < stage["gain"] < 1.0
+        assert stage["zout"] < 1.0
+
+
+class TestPointsOfSeveralSeries:
+
+    def test_the_scan_before_what_is_laid_over_it(self) -> None:
+        current = [dict(p, series_id=0) for p in quick_triode("12AX7")[1]]
+        overlay = [dict(p, series_id=1) for p in quick_triode("12AU7")[1]]
+        assert select_analysis_points(current + overlay) == current
+        assert select_analysis_points(current + overlay, series_id=1) == overlay
+        assert [s["series_id"] for s in get_available_series(
+            current + overlay, {1: "12AU7 overlay"})] == [0, 1]
+
+
+class TestTheEnds:
+
+    @pytest.mark.parametrize("tube, ra", [("12AX7", 500.0), ("12AU7", 0.5)])
+    def test_a_load_far_from_the_tube(self, tube: str, ra: float) -> None:
+        """Half a megohm and half a kilohm: a figure all the same, and the
+        rest point on the line."""
+        model, points = quick_triode(tube)
+        read = compute_distortion(find_intersections(points, ResistiveLoadLine(250, ra)))
+        assert 0 < read["thd"] < 70
+        assert read["ia_0"] == pytest.approx((250.0 - read["ua_0"]) / ra, rel=1e-3)
+
+    def test_a_bias_by_the_outermost_level(self) -> None:
+        """A bias one volt inside the outermost levels (2 V apart) leaves no
+        level between it and the end of the widest swing: no figure; two
+        levels farther in there is one."""
+        _, points = quick_triode("12AU7")
+        crossings = find_intersections(points, ResistiveLoadLine(ub=250, ra=10.0))
+        assert compute_distortion(crossings, ug1_bias=-19.0) is None
+        assert compute_distortion(crossings, ug1_bias=-1.0) is None
+        assert compute_distortion(crossings, ug1_bias=-3.0) is not None
+
+    def test_no_data_give_nothing(self) -> None:
+        line = ResistiveLoadLine(ub=250, ra=10.0)
+        assert find_intersections([], line) == []
         assert compute_distortion([]) is None
         assert compute_imd([]) is None
         assert compute_headroom([], ug1_bias=-5.0) is None
-        assert sweep_amplitude([], ll, ug1_bias=-5.0) == []
+        assert sweep_amplitude([], line, ug1_bias=-5.0) == []
         assert sweep_ra([], ub=250) == []
-        assert sweep_bias([], ll) == []
-        assert optimize_bias([], ll) is None
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-#  ALL tubes from tube_params.json — parametrized
-# ═══════════════════════════════════════════════════════════════════════════
-
-def _all_tube_names():
-    """Yield (name, topology) for every tube with Koren params in the DB."""
-    for name in list_tubes():
-        ref = lookup_tube(name)
-        if ref and ref.koren:
-            yield name, ref.topology
-
-_TUBE_IDS = [(n, t) for n, t in _all_tube_names()]
-
-
-class TestAllTubesParametrized:
-    """Run basic pipeline for every tube in tube_params.json."""
-
-    @pytest.mark.parametrize("tube_name,topology", _TUBE_IDS,
-                             ids=[t[0] for t in _TUBE_IDS])
-    def test_generate_and_intersect(self, tube_name, topology):
-        model = load_model(tube_name)
-        assert model is not None, f"Failed to load {tube_name}"
-
-        if topology == TOPOLOGY_TRIODE:
-            grid = ScanGrid(ua=(0, 300, 15), ug1=(-10, 0, 1), uh=6.3, ih=0.3)
-        else:
-            grid = ScanGrid(
-                ua=(0, 400, 15), ug1=(-20, 0, 2),
-                ug2=(250, 250, 1), uh=6.3, ih=0.9,
-            )
-
-        pts = model.generate_scan(grid)
-        assert len(pts) > 0
-        assert all(p["ia"] >= 0 for p in pts)
-
-        ll = ResistiveLoadLine(ub=250 if topology == TOPOLOGY_TRIODE else 350, ra=10.0)
-        isects = find_intersections(pts, ll)
-
-        if len(isects) >= 3:
-            dist = compute_distortion(isects)
-            assert dist is None or dist["thd"] >= 0, \
-                f"{tube_name}: negative THD"
-
-    @pytest.mark.parametrize("tube_name,topology", _TUBE_IDS,
-                             ids=[t[0] for t in _TUBE_IDS])
-    def test_full_sweep_no_crash(self, tube_name, topology):
-        """Every tube: generate → intersect → sweep_amplitude without crash."""
-        model = load_model(tube_name)
-        assert not (model is None), "silent skip de-vacuated"
-
-        if topology == TOPOLOGY_TRIODE:
-            grid = ScanGrid(ua=(0, 300, 15), ug1=(-10, 0, 1), uh=6.3, ih=0.3)
-            ll = ResistiveLoadLine(ub=250, ra=15.0)
-        else:
-            grid = ScanGrid(
-                ua=(0, 400, 15), ug1=(-20, 0, 2),
-                ug2=(250, 250, 1), uh=6.3, ih=0.9,
-            )
-            ll = ResistiveLoadLine(ub=350, ra=5.0)
-
-        pts = model.generate_scan(grid)
-        sweep_amplitude(pts, ll, ug1_bias=-5.0 if topology == TOPOLOGY_TRIODE else -10.0,
-                        steps=5)
-        sweep_ra(pts, ub=ll.ub, steps=5)
-
-
-# ═══════════════════════════════════════════════════════════════════════════
-#  TransformerLoadLine — full pipeline
-# ═══════════════════════════════════════════════════════════════════════════
-
-class TestTransformerFullPipeline:
-    """Transformer-coupled stage through the complete analysis chain."""
-
-    def test_pentode_transformer_distortion_headroom_sweep(self):
-        # quick_pentode("EL84") has Ug1 step 1.5V — too coarse for the AC
-        # load-line truncation typical of TransformerLoadLine
-        # (AC isects start at ~bias, leaving small max_swing on negative
-        # side, which the sparse-data guard correctly rejects).
-        # Use real 6P1P pentode (19 Ug1 levels, step ~0.5–1V) instead.
-        import json
-        with open(_PROJECT_ROOT / "tests/spice_test_data/converted/pentode_6P1P_real.json") as f:
-            pts = json.load(f)["points"]
-        tll = TransformerLoadLine(ub=250, ra_dc=0.1, ra_ac=5.0)
-        isects = find_intersections(pts, tll, ug2_filter=200)
-        assert len(isects) >= 3
-
-        bias = -10.0
-        dist = compute_distortion(isects, ug1_bias=bias)
-        assert dist is not None
-        assert dist["pout_mw"] > 0
-        assert 0 <= dist["thd"] < _THD_MAX_PCT
-        assert 0 <= dist["hd3"] < _HD_MAX_PCT
-
-        hr = compute_headroom(isects, ug1_bias=bias, pa_max=12.0, load_line=tll)
-        assert hr is not None
-        assert hr["max_swing"] > 0
-
-        amp_data = sweep_amplitude(pts, tll, ug1_bias=bias, ug2_filter=200, steps=8)
-        assert len(amp_data) > 0
-
-    def test_12au7_transformer_optimize(self):
-        _, pts = quick_triode("12AU7")
-        tll = TransformerLoadLine(ub=250, ra_dc=0.2, ra_ac=10.0)
-        opt = optimize_bias(pts, tll, target="min_thd")
-        assert opt is not None
-        assert opt["thd"] >= 0
-
-    def test_transformer_stage_params(self):
-        _, pts = quick_pentode("EL84")
-        tll = TransformerLoadLine(ub=300, ra_dc=0.1, ra_ac=5.0)
-        isects = find_intersections(pts, tll)
-        result = compute_stage_params(isects, tll, ug1_bias=-7.0, points=pts)
-        assert result is not None
-        assert result["gain"] > 0
-        assert result["zout"] > 0
-
-
-# ═══════════════════════════════════════════════════════════════════════════
-#  Headroom reason codes
-# ═══════════════════════════════════════════════════════════════════════════
-
-class TestHeadroomReasons:
-    """Verify that headroom returns correct clip_neg / clip_pos reasons."""
-
-    def test_triode_grid_current_at_0v(self):
-        """Scan up to Ug1=0 → clip_pos should be 'grid_current'."""
-        _, pts = quick_triode("12AU7")
-        ll = ResistiveLoadLine(ub=250, ra=10.0)
-        isects = find_intersections(pts, ll)
-        hr = compute_headroom(isects, ug1_bias=-10.0)
-        assert hr is not None
-        assert hr["clip_pos"] == "grid_current"
-
-    def test_triode_cutoff(self):
-        """Bias near cutoff → clip_neg should be 'cutoff'."""
-        _, pts = quick_triode("12AU7")
-        ll = ResistiveLoadLine(ub=250, ra=10.0)
-        isects = find_intersections(pts, ll)
-        hr = compute_headroom(isects, ug1_bias=-5.0)
-        assert hr is not None
-        assert hr["clip_neg"] in ("cutoff", "data_limit")
-
-    def test_pentode_headroom_reasons(self):
-        _, pts = quick_pentode("EL84")
-        ll = ResistiveLoadLine(ub=300, ra=5.0)
-        isects = find_intersections(pts, ll)
-        hr = compute_headroom(isects, ug1_bias=-7.0)
-        assert hr is not None
-        assert hr["clip_pos"] in ("grid_current", "data_limit")
-        assert hr["clip_neg"] in ("cutoff", "data_limit")
-
-    def test_data_limit_narrow_scan(self):
-        """Narrow Ug1 range → at least one side should be 'data_limit'."""
-        model = load_model("12AU7")
-        grid = ScanGrid(ua=(0, 300, 15), ug1=(-12, -8, 1), uh=12.6, ih=0.15)
-        pts = model.generate_scan(grid)
-        ll = ResistiveLoadLine(ub=250, ra=10.0)
-        isects = find_intersections(pts, ll)
-        assert len(isects) >= 3, "guard de-vacuated 2026-07-12: value must be present"
-        hr = compute_headroom(isects, ug1_bias=-10.0)
-        if hr:
-            assert "data_limit" in (hr["clip_neg"], hr["clip_pos"])
-
-
-# ═══════════════════════════════════════════════════════════════════════════
-#  Pa_max constraining headroom
-# ═══════════════════════════════════════════════════════════════════════════
-
-class TestPaMaxHeadroom:
-    """Pa_max should reduce headroom when thermal limit is hit."""
-
-    def test_pa_max_reduces_swing(self):
-        _, pts = quick_pentode("EL84")
-        ll = ResistiveLoadLine(ub=300, ra=5.0)
-        isects = find_intersections(pts, ll)
-
-        hr_unlimited = compute_headroom(isects, ug1_bias=-7.0)
-        hr_limited = compute_headroom(
-            isects, ug1_bias=-7.0, pa_max=0.5, load_line=ll,
-        )
-        assert hr_unlimited is not None
-        assert hr_limited is not None
-        assert hr_limited["max_swing"] <= hr_unlimited["max_swing"]
-
-    def test_pa_max_reason_code(self):
-        _, pts = quick_pentode("EL84")
-        ll = ResistiveLoadLine(ub=300, ra=5.0)
-        isects = find_intersections(pts, ll)
-        hr = compute_headroom(isects, ug1_bias=-7.0, pa_max=0.1, load_line=ll)
-        assert hr, "guard de-vacuated 2026-07-12: value must be present"
-        has_pa_reason = hr["clip_neg"] == "pa_max" or hr["clip_pos"] == "pa_max"
-        assert has_pa_reason or hr["max_swing"] == 0
-
-
-# ═══════════════════════════════════════════════════════════════════════════
-#  Pentode stage params: Zout ≈ Ra (since ra >> Ra)
-# ═══════════════════════════════════════════════════════════════════════════
-
-class TestPentodeStageParams:
-    """For pentodes ra >> Ra, so Zout = ra || Ra ≈ Ra."""
-
-    def test_el84_zout_close_to_ra(self):
-        _, pts = quick_pentode("EL84")
-        ll = ResistiveLoadLine(ub=300, ra=5.0)
-        isects = find_intersections(pts, ll)
-
-        result = compute_stage_params(isects, ll, ug1_bias=-7.0, points=pts)
-        assert result is not None
-        assert result["ra"] > result["zout"]
-        assert abs(result["zout"] - 5.0) < 2.0  # Zout ≈ Ra ± tolerance
-
-    def test_el34_high_ra_numerical(self):
-        """EL34 pentode: internal ra is very high, Zout dominated by load."""
-        _, pts = quick_pentode("EL34")
-        ll = ResistiveLoadLine(ub=400, ra=3.5)
-        isects = find_intersections(pts, ll)
-
-        result = compute_stage_params(isects, ll, ug1_bias=-20.0, points=pts)
-        assert result, "guard de-vacuated 2026-07-12: value must be present"
-        assert result["zout"] < result["ra"]
-        assert result["zout"] < 10.0
-
-    def test_pentode_srk_high_ra(self):
-        """With SRK data where ra >> Ra, Zout should be close to Ra."""
-        _, pts = quick_pentode("EL84")
-        ll = ResistiveLoadLine(ub=300, ra=5.0)
-        isects = find_intersections(pts, ll)
-        srk = {"s": 11.0, "r": 40.0, "k": 440.0}
-        result = compute_stage_params(isects, ll, ug1_bias=-7.0, srk=srk)
-        assert result is not None
-        expected_zout = (40.0 * 5.0) / (40.0 + 5.0)  # 4.44 kOhm
-        assert abs(result["zout"] - expected_zout) < 0.01
-        assert result["zout"] < 5.0
-
-
-# ═══════════════════════════════════════════════════════════════════════════
-#  IMD on pentode
-# ═══════════════════════════════════════════════════════════════════════════
-
-class TestIMDPentode:
-    """IMD computation for pentode tubes."""
-
-    def test_el84_imd(self):
-        _, pts = quick_pentode("EL84")
-        ll = ResistiveLoadLine(ub=300, ra=5.0)
-        isects = find_intersections(pts, ll)
-        assert len(isects) >= 4
-
-        result = compute_imd(isects, ug1_bias=-7.0)
-        assert result is not None
-        assert result["imd2"] >= 0
-        assert result["imd3"] >= 0
-
-    def test_el34_imd(self):
-        _, pts = quick_pentode("EL34")
-        ll = ResistiveLoadLine(ub=400, ra=3.5)
-        isects = find_intersections(pts, ll)
-        assert len(isects) >= 4, "guard de-vacuated 2026-07-12: value must be present"
-        result = compute_imd(isects, ug1_bias=-20.0)
-        assert result is not None
-        assert result["imd2"] >= 0
-
-    def test_imd_with_half_swing(self):
-        _, pts = quick_pentode("EL84")
-        ll = ResistiveLoadLine(ub=300, ra=5.0)
-        isects = find_intersections(pts, ll)
-        result = compute_imd(isects, ug1_bias=-7.0, half_swing=3.0)
-        assert result, "guard de-vacuated 2026-07-12: value must be present"
-        assert result["imd2"] >= 0
-
-
-# ═══════════════════════════════════════════════════════════════════════════
-#  optimize_bias with specific half_swing (thd_limit proxy)
-# ═══════════════════════════════════════════════════════════════════════════
-
-class TestOptimizeBiasExtended:
-    """optimize_bias with half_swing and different targets."""
-
-    def test_optimize_with_fixed_swing(self):
-        _, pts = quick_triode("12AU7")
-        ll = ResistiveLoadLine(ub=250, ra=10.0)
-        result = optimize_bias(pts, ll, half_swing=3.0, target="min_thd")
-        assert result is not None
-        assert result["thd"] >= 0
-
-    def test_optimize_pentode_max_pout(self):
-        _, pts = quick_pentode("EL84")
-        ll = ResistiveLoadLine(ub=300, ra=5.0)
-        result = optimize_bias(pts, ll, target="max_pout")
-        assert result is not None
-        assert result["pout_mw"] > 0
-
-    def test_optimize_pentode_balanced(self):
-        _, pts = quick_pentode("EL84")
-        ll = ResistiveLoadLine(ub=300, ra=5.0)
-        result = optimize_bias(pts, ll, target="balanced")
-        assert result is not None
-
-    def test_min_thd_gives_lower_thd_than_random(self):
-        """min_thd target should produce lower THD than a random bias."""
-        _, pts = quick_triode("12AU7")
-        ll = ResistiveLoadLine(ub=250, ra=10.0)
-        opt = optimize_bias(pts, ll, target="min_thd")
-        assert opt is not None
-
-        isects = find_intersections(pts, ll)
-        random_bias_dist = compute_distortion(isects, ug1_bias=-3.0)
-        if random_bias_dist and random_bias_dist["thd"] > 0:
-            assert opt["thd"] <= random_bias_dist["thd"] + 0.1
-
-
-# ═══════════════════════════════════════════════════════════════════════════
-#  sweep_amplitude with constrained max_swing
-# ═══════════════════════════════════════════════════════════════════════════
-
-class TestSweepAmplitudeExtended:
-    """sweep_amplitude respects headroom and produces consistent results."""
-
-    def test_pentode_sweep_produces_imd(self):
-        """Pentode sweep should include imd2/imd3 fields."""
-        _, pts = quick_pentode("EL84")
-        ll = ResistiveLoadLine(ub=300, ra=5.0)
-        results = sweep_amplitude(pts, ll, ug1_bias=-7.0, steps=8)
-        assert len(results) > 0
-        assert "imd2" in results[0]
-        assert "imd3" in results[0]
-
-    def test_sweep_thd_monotonic_tendency(self):
-        """THD should generally increase with amplitude (may have local dips)."""
-        _, pts = quick_triode("12AU7")
-        ll = ResistiveLoadLine(ub=250, ra=10.0)
-        results = sweep_amplitude(pts, ll, ug1_bias=-10.0, steps=15)
-        assert len(results) >= 3, "guard de-vacuated 2026-07-12: value must be present"
-        assert results[-1]["thd"] >= results[0]["thd"]
-
-
-# ═══════════════════════════════════════════════════════════════════════════
-#  plotting.py wrappers — smoke test (no crash)
-# ═══════════════════════════════════════════════════════════════════════════
-
-class TestPlottingWrappers:
-    """Verify plotting.py thin wrappers call through without crash."""
-
-    def test_find_load_line_intersections_wrapper(self):
-        from app.plotting import PlotRenderer
-        _, pts = quick_triode("12AX7")
-        isects = PlotRenderer._find_load_line_intersections(pts, ub=250, ra=100.0)
-        assert len(isects) >= 3
-
-    def test_interp_intersection_wrapper(self):
-        from app.plotting import PlotRenderer
-        isects = [
-            {"ug1": -4.0, "ua": 200, "ia": 2.0},
-            {"ug1": -2.0, "ua": 180, "ia": 4.0},
-        ]
-        result = PlotRenderer._interp_intersection(isects, -3.0)
-        assert result is not None
-
-    def test_compute_5point_distortion_wrapper(self):
-        from app.plotting import PlotRenderer
-        _, pts = quick_triode("12AU7")
-        isects = PlotRenderer._find_load_line_intersections(pts, ub=250, ra=10.0)
-        result = PlotRenderer._compute_5point_distortion(isects, ug1_bias=-10.0)
-        assert result is not None
-
-    def test_compute_imd_wrapper(self):
-        from app.plotting import PlotRenderer
-        _, pts = quick_triode("12AU7")
-        isects = PlotRenderer._find_load_line_intersections(pts, ub=250, ra=10.0)
-        result = PlotRenderer.compute_imd(isects, ug1_bias=-10.0)
-        assert len(isects) >= 4, "guard de-vacuated 2026-07-12: value must be present"
-        assert result is not None
-
-    def test_compute_ra_sweep_wrapper(self):
-        from app.plotting import PlotRenderer
-        _, pts = quick_triode("12AU7")
-        renderer = PlotRenderer.__new__(PlotRenderer)
-        results = renderer.compute_ra_sweep(
-            pts, ub=250, ra_min=2.0, ra_max=20.0, steps=5,
-        )
-        assert len(results) > 0
-
-    def test_compute_ra_sweep_applies_ug2_filter(self):
-        """The Ra sweep must honour ug2_filter so multi-Ug2 pentode data isn't
-        mixed across screen levels (HD/Pout differ from the unfiltered sweep)."""
-        from app.plotting import PlotRenderer
-        model = load_model("EL84")
-        pts = model.generate_scan(PENTODE_PRESETS["EL84_multi_ug2"])
-        renderer = PlotRenderer.__new__(PlotRenderer)
-        res_unf = renderer.compute_ra_sweep(
-            pts, ub=300, ra_min=2.0, ra_max=15.0, steps=8, ug1_bias=-7.0)
-        res_250 = renderer.compute_ra_sweep(
-            pts, ub=300, ra_min=2.0, ra_max=15.0, steps=8, ug1_bias=-7.0,
-            ug2_filter=250.0)
-        assert res_unf and res_250
-        # Filtering to one Ug2 slice changes the computed HD/Pout.
-        assert any(abs(a["hd2"] - b["hd2"]) > 1e-6
-                   or abs(a["pout_mw"] - b["pout_mw"]) > 1e-3
-                   for a, b in zip(res_unf, res_250))
-
-
-# ═══════════════════════════════════════════════════════════════════════════
-#  _numerical_gm_ra direct unit tests
-# ═══════════════════════════════════════════════════════════════════════════
-
-class TestNumericalGmRa:
-    """Direct tests for _numerical_gm_ra."""
-
-    def test_triode_returns_plausible_gm_ra(self):
-        _, pts = quick_triode("12AX7")
-        ll = ResistiveLoadLine(ub=250, ra=100.0)
-        isects = find_intersections(pts, ll)
-
-        result = _numerical_gm_ra(pts, isects, ug1_bias=-2.0)
-        assert result is not None
-        assert result["gm"] > 0.5   # 12AX7 gm ~ 1.6 mA/V
-        assert result["gm"] < 5.0
-        assert result["ra"] > 20    # 12AX7 ra ~ 62 kOhm (numerical approx)
-        assert result["mu"] > 30    # 12AX7 mu ~ 100 (numerical approx)
-
-    def test_pentode_high_ra(self):
-        """Pentode has very high internal ra."""
-        _, pts = quick_pentode("EL84")
-        ll = ResistiveLoadLine(ub=300, ra=5.0)
-        isects = find_intersections(pts, ll)
-
-        result = _numerical_gm_ra(pts, isects, ug1_bias=-7.0)
-        assert result, "guard de-vacuated 2026-07-12: value must be present"
-        assert result["gm"] > 3.0   # EL84 gm ~ 11 mA/V (numerical approx)
-        assert result["ra"] > 5.0    # pentode ra is high (numerical approx on discrete grid)
-
-    def test_none_on_empty_points(self):
-        isects = [{"ug1": -5, "ua": 200, "ia": 5}]
-        assert _numerical_gm_ra(None, isects, -5.0) is None
-        assert _numerical_gm_ra([], isects, -5.0) is None
-
-    def test_none_on_single_ug1(self):
-        """Only one Ug1 value → can't compute gm."""
-        pts = [
-            {"ua": 100, "ug1": -5.0, "ia": 3.0},
-            {"ua": 200, "ug1": -5.0, "ia": 5.0},
-        ]
-        isects = [{"ug1": -5.0, "ua": 150, "ia": 4.0}]
-        assert _numerical_gm_ra(pts, isects, -5.0) is None
-
-    def test_12au7_gm_matches_srk_order(self):
-        """Numerical gm should be in the same order of magnitude as SRK gm."""
-        _, pts = quick_triode("12AU7")
-        ll = ResistiveLoadLine(ub=250, ra=10.0)
-        isects = find_intersections(pts, ll)
-
-        result = _numerical_gm_ra(pts, isects, ug1_bias=-10.0)
-        assert result is not None
-        # 12AU7 reference: gm ~ 2.2 mA/V
-        assert 0.5 < result["gm"] < 10.0
-
-
-# ═══════════════════════════════════════════════════════════════════════════
-#  Cathode Follower — full pipeline smoke
-# ═══════════════════════════════════════════════════════════════════════════
-
-class TestCFFullPipeline:
-    """End-to-end cathode follower analysis."""
-
-    def test_12au7_cf_pipeline(self):
-        _, pts = quick_triode("12AU7")
-        ll = CathodeFollowerLoadLine(ub=250, rk=10.0, rl=10.0)
-        isects = find_intersections(pts, ll)
-        assert len(isects) >= 3
-
-        dist = compute_distortion(isects, ug1_bias=-10.0)
-        assert dist is not None
-
-        hr = compute_headroom(isects, ug1_bias=-10.0)
-        assert hr is not None
-
-        amp_data = sweep_amplitude(pts, ll, ug1_bias=-10.0, steps=8)
-        assert len(amp_data) > 0
-
-        stage = compute_cf_stage_params(isects, ll, ug1_bias=-10.0, points=pts)
-        assert stage is not None
-        assert stage["gain"] < 1.0
-        assert stage["zout"] < 2.0  # CF low Zout
-
-    def test_6sn7_cf_with_srk(self):
-        _, pts = quick_triode("6SN7")
-        ll = CathodeFollowerLoadLine(ub=300, rk=5.0, rl=5.0)
-        isects = find_intersections(pts, ll)
-        srk = {"s": 2.6, "r": 7.7, "k": 20.0}
-        stage = compute_stage_params(isects, ll, ug1_bias=-8.0, srk=srk)
-        assert stage is not None
-        assert stage["gain"] < 1.0
-        assert stage["gain"] > 0.5
-
-    def test_cf_optimize_bias(self):
-        _, pts = quick_triode("12AU7")
-        ll = CathodeFollowerLoadLine(ub=250, rk=10.0, rl=10.0)
-        result = optimize_bias(pts, ll, target="min_thd")
-        assert result is not None
-
-
-# ═══════════════════════════════════════════════════════════════════════════
-#  Push-Pull — full pipeline smoke
-# ═══════════════════════════════════════════════════════════════════════════
-
-class TestPPFullPipeline:
-    """End-to-end push-pull analysis."""
-
-    def test_12au7_pp_matched_pipeline(self):
-        _, pts = quick_triode("12AU7")
-        ll = PushPullLoadLine(ub=250, ra_aa=8.0)
-
-        comp = composite_characteristic(pts, ug1_bias=-10.0)
-        assert len(comp) >= 5
-
-        dist = pp_distortion(pts, ll, ug1_bias=-10.0)
-        assert dist is not None
-        assert dist["hd2"] < 5.0  # matched: HD2 should be low
-        assert dist["pout_mw"] > 0
-
-        amp_data = sweep_pp_amplitude(pts, ll, ug1_bias=-10.0, steps=10)
-        assert len(amp_data) > 0
-
-    def test_el84_pp_matched(self):
-        _, pts = quick_pentode("EL84")
-        ll = PushPullLoadLine(ub=300, ra_aa=8.0)
-
-        dist = pp_distortion(pts, ll, ug1_bias=-7.0)
-        assert dist is not None
-        assert dist["pout_mw"] > 0
-        assert 0 <= dist["thd"] < _THD_MAX_PCT
-        assert 0 <= dist["hd3"] < _HD_MAX_PCT
-
-    def test_el34_pp_matched(self):
-        _, pts = quick_pentode("EL34")
-        ll = PushPullLoadLine(ub=400, ra_aa=6.6)
-
-        dist = pp_distortion(pts, ll, ug1_bias=-20.0)
-        assert dist is not None
-        assert 0 <= dist["thd"] < _THD_MAX_PCT
-        assert 0 <= dist["hd3"] < _HD_MAX_PCT
-        assert dist["pout_mw"] > 0
-
-    def test_pp_mismatched_pair(self):
-        """Using two different tubes as PP pair — balance error should be high."""
-        _, pts_a = quick_triode("12AU7")
-        _, pts_b = quick_triode("12AX7")
-        ll = PushPullLoadLine(ub=250, ra_aa=8.0)
-
-        comp = composite_characteristic(pts_a, pts_b)
-        assert len(comp) >= 5, "guard de-vacuated 2026-07-12: value must be present"
-        dist = pp_distortion(pts_a, ll, ug1_bias=-5.0, points_b=pts_b)
-        if dist:
-            assert dist["balance_error"] > 0
-
-    def test_pp_produces_power(self):
-        """PP should produce meaningful power output."""
-        _, pts = quick_pentode("EL84")
-        ll_pp = PushPullLoadLine(ub=300, ra_aa=8.0)
-
-        dist_pp = pp_distortion(pts, ll_pp, ug1_bias=-7.0)
-        assert dist_pp is not None
-        assert dist_pp["pout_mw"] > 0
-        assert dist_pp["thd"] >= 0
-
-    def test_pp_noisy_data(self):
-        """PP pipeline with noisy data should not crash."""
-        model, pts_clean = quick_pentode("EL84")
-        pts_noisy = model.add_noise(pts_clean, sigma_pct=1.0, seed=42)
-        ll = PushPullLoadLine(ub=300, ra_aa=8.0)
-        dist = pp_distortion(pts_noisy, ll, ug1_bias=-7.0)
-        assert dist is not None
+def test_the_load_plot_keeps_to_the_screen_it_is_asked_at() -> None:
+    """The level of the analysis, as if it alone had been measured."""
+    points = load_model("EL84").generate_scan(PENTODE_PRESETS["EL84_multi_ug2"])
+    asked = dict(ub=300, ra_min=2.0, ra_max=15.0, steps=4, ug1_bias=-7.0)
+    rows = sweep_ra(points, ug2_filter=250.0, **asked)
+    assert rows and rows == sweep_ra([p for p in points if p["ug2"] == 250.0], **asked)
+    assert rows != sweep_ra(points, ug2_filter=200.0, **asked)

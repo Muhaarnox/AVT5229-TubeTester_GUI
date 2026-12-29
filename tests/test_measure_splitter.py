@@ -7,16 +7,10 @@ each carries an explicit minimum width, which Qt honours over the layout's
 own minimumSizeHint. No scroll areas — the controls themselves give way.
 """
 
-import os
-import sys
-from pathlib import Path
 
 import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QScrollArea, QSplitter
-
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.main_window import MainWindow
 
@@ -37,28 +31,12 @@ _CHROME_SLACK_PX = 60
 _MIN_SUPPORTED_WINDOW_W = 1280
 
 
-class _Port:
-    def __init__(self, device: str) -> None:
-        self.device = device
-
-
-@pytest.fixture(scope="module")
-def qapp():
-    return QApplication.instance() or QApplication([])
-
-
 @pytest.fixture
-def window(qapp):
-    from unittest.mock import patch
-
-    with patch("app.main_window.list_ports.comports",
-               return_value=[_Port("COM1")]):
-        w = MainWindow()
-    w.resize(1600, 900)
-    w.show()
+def window(window, qapp):
+    window.resize(1600, 900)
+    window.show()
     qapp.processEvents()
-    yield w
-    w.close()
+    return window
 
 
 def _measure_page(window):

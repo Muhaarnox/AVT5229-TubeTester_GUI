@@ -3,14 +3,11 @@
 Fits Koren / Dempwolf / Reefman tube models to measured data and exports
 SPICE subcircuit (.sub) files compatible with LTspice / PSpice.
 
-Submodules:
-  - ``_common``  — ``SpiceFitResult`` dataclass + ``_HAS_SCIPY`` flag
-  - ``koren``    — Koren math (`_koren_ia`, ``_koren_ia_pentode``,
-    ``_koren_ig2_pentode``), fitters (`_fit_koren_*`, ``_fit_pentode_*``),
-    subcircuit generators (`_generate_triode/pentode_subcircuit`),
-    fit-and-export pipelines (`fit_and_export_triode/pentode`)
-  - ``dempwolf`` — Dempwolf v2 subcircuit generators + pipeline
-  - ``reefman``  — Reefman (Derk/DerkE) subcircuit + pipeline
+Submodules, each the text of the files of one model (``text_of``):
+  - ``koren``    — ``lm19.koren``
+  - ``dempwolf`` — ``lm19.dempwolf``
+  - ``reefman``  — ``lm19.reefman``
+  - ``_common``  — what the three share, and ``SpiceFitResult``
 
 Subcircuit text is built with Python f-strings inside each submodule
 rather than from external template files: the generators have heavy
@@ -21,80 +18,124 @@ flags) which would force one template per branch combination.
 from __future__ import annotations
 
 import logging
-from typing import Dict, List, Optional
+from dataclasses import asdict, replace
+from typing import TYPE_CHECKING, Callable, Dict, List, Optional, Tuple
 
-from lm19.spice_export._common import SpiceFitResult, _HAS_SCIPY
-from lm19.spice_export.dempwolf import (
-    _generate_dempwolf_pentode_subcircuit,
-    _generate_dempwolf_triode_subcircuit,
-    fit_and_export_dempwolf,
-)
-from lm19.spice_export.koren import (
-    _fit_koren_numpy,
-    _fit_koren_scipy,
-    _fit_pentode_numpy,
-    _fit_pentode_scipy,
-    _generate_pentode_subcircuit,
-    _generate_triode_subcircuit,
-    _koren_ia,
-    _koren_ia_pentode,
-    _koren_ig2_pentode,
-    fit_and_export_pentode,
-    fit_and_export_triode,
-)
-from lm19.spice_export.reefman import (
-    _generate_reefman_subcircuit,
-    fit_and_export_reefman,
-)
-from lm19.tube_params import lookup_tube
+from lm19.amplifier import distortion
 from lm19.constants import (
     TOPOLOGY_PENTODE,
     TOPOLOGY_TRIODE,
     TOPOLOGY_TRIODE_CONNECTED,
 )
+from lm19.io_utils import subcircuit_name
+from lm19.koren import (
+    _fit_koren_scipy as _fit_koren_scipy,
+    _fit_pentode_scipy as _fit_pentode_scipy,
+    _koren_ia as _koren_ia,
+    _koren_ia_pentode as _koren_ia_pentode,
+    _koren_ig2_pentode as _koren_ig2_pentode,
+)
+from lm19.measurements import connection_shown_by
+from lm19.plotting.grids import has_screen
+from lm19.spice_export import dempwolf as _dempwolf
+from lm19.spice_export import koren as _koren
+from lm19.spice_export import reefman as _reefman
+from lm19.spice_export._common import SubcircuitFile, SpiceFitResult
 from lm19.tube_model_base import (
     MODEL_TYPE_DEMPWOLF,
     MODEL_TYPE_KOREN,
     MODEL_TYPE_REEFMAN,
+    fit_warnings_of,
 )
+from lm19.tube_params import (
+    TubeCaps,
+    TubeRefParams,
+    lookup_tube,
+    origin_of_reference_model,
+    reference_borrowed_from,
+)
+
+if TYPE_CHECKING:
+    from lm19.tube_model_base import ModelFitResult, TubeModelProtocol
 
 log = logging.getLogger(__name__)
 
+# The text of a file, by the kind of the model it is written of.
+_TEXT_OF: Dict[str, Callable[["TubeModelProtocol", SubcircuitFile], str]] = {
+    MODEL_TYPE_KOREN: _koren.text_of,
+    MODEL_TYPE_DEMPWOLF: _dempwolf.text_of,
+    MODEL_TYPE_REEFMAN: _reefman.text_of,
+}
+# What a file of a model says made its fit.
+_FITTED_BY = "scipy"
+_NOT_FITTED_AGAIN = "loaded model (no refit)"
 
-# ── module local constants ──
-# Heuristic to warn when an unknown tube's data is an independent-screen pentode
-# but is about to be fit with the triode model. Keyed on Ug2 departing from Ua:
-# true-triode data has Ug2=0 or Ug2=Ua and triode-connected has Ug2≈Ua, so
-# neither is flagged — only a fixed screen swept against the anode trips this.
-_UG2_PRESENT_MIN_V = 1.0              # Ug2 at/below this means no screen (true triode)
-_UG2_INDEPENDENT_MIN_DELTA_V = 10.0  # |Ug2-Ua| above which a point looks independent-screen
-_PENTODE_DETECT_FRACTION = 0.5       # fraction of points that must look independent-screen
+
+def _reference_data(tube: str) -> Tuple[Optional[TubeRefParams], bool]:
+    """What the reference knows of *tube* — the capacitances and the grid
+    resistor a file is completed with, which no measurement gives — and
+    whether that is another tube's, standing in for one without a set of
+    its own. The header of the file says whose data they are."""
+    ref = lookup_tube(tube)
+    other = reference_borrowed_from(tube)
+    if ref is None:
+        log.warning("SPICE export of '%s': the reference does not know the "
+                    "tube — the file has no interelectrode capacitances", tube)
+        return None, False
+    if other is None:
+        return ref, False
+    log.warning("SPICE export of '%s': it has no reference set of its own — "
+                "the capacitances and the grid resistor are those of %s",
+                tube, other)
+    whose = f"{other}, standing in for {tube} which has no set of its own. "
+
+    def named(caps: Optional[TubeCaps]) -> Optional[TubeCaps]:
+        return replace(caps, source=whose + caps.source) if caps is not None else None
+
+    return replace(ref, caps=named(ref.caps), caps_tied=named(ref.caps_tied)), True
 
 
-def _looks_like_independent_pentode(points: List[Dict]) -> bool:
-    """True if the data looks like an independent-screen pentode scan.
+def _write(path: str, model: "TubeModelProtocol", file: SubcircuitFile) -> None:
+    text = _TEXT_OF[model.model_type](model, file)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text)
 
-    Flags points whose screen voltage departs from the anode voltage — true
-    triode (Ug2=0 or Ug2=Ua) and triode-connected (Ug2≈Ua) data are NOT
-    flagged, so only a fixed screen swept against the anode trips this.
-    """
-    if not points:
-        return False
-    n_independent = 0
-    for p in points:
-        ug2 = p.get("ug2", 0.0)
-        if (ug2 > _UG2_PRESENT_MIN_V
-                and abs(ug2 - p.get("ua", 0.0)) > _UG2_INDEPENDENT_MIN_DELTA_V):
-            n_independent += 1
-    return n_independent >= _PENTODE_DETECT_FRACTION * len(points)
+
+def _told(result: SpiceFitResult, file: SubcircuitFile,
+          borrowed: bool) -> SpiceFitResult:
+    """The result with whose capacitances the file carries, and what it
+    lacks; ``borrowed`` — they are another tube's."""
+    if file.caps is None:
+        return result
+    carried = (file.caps_of_a_triode if result.model_type == TOPOLOGY_TRIODE
+               else file.caps)
+    if carried is None:
+        result.caps_pentode_only = True
+        log.warning("SPICE export: the reference has the capacitances of %s "
+                    "as a pentode, not triode connected — the file has none",
+                    file.ref.name)
+        return result
+    result.caps_of, result.caps_borrowed = file.ref.name, borrowed
+    result.caps_without_output = not carried.ccp
+    return result
+
+
+def has_a_screen_pin(model_type: str, topology: Optional[str]) -> bool:
+    """Whether the file of a model of this kind and topology has a pin for the
+    screen, behind those of the anode, the grid and the cathode; of a fit - to
+    curves measured in that mode. (A Reefman model is one of a pentode whatever
+    it is said to be.)"""
+    return model_type == MODEL_TYPE_REEFMAN or topology == TOPOLOGY_PENTODE
 
 
 def export_spice_from_model(
     path: str,
-    model,
+    model: "TubeModelProtocol",
     tube_type: Optional[str] = None,
     mfg_date: str = "",
     fit_info: Optional[Dict] = None,
+    reference: Optional[str] = None,
+    load_per_anode: float = 1.0,
 ) -> SpiceFitResult:
     """Write a ``.sub`` from an ALREADY-FITTED model object — no refit.
 
@@ -116,6 +157,12 @@ def export_spice_from_model(
             "ig2_rms", "backend"}`` for the header. Absent stats are
             omitted from the header — model objects carry no fit
             statistics and inventing them would be dishonest.
+        reference: the tube the reference data (capacitances, grid
+            resistor) are looked up by; default ``tube_type``. The two
+            differ when the subcircuit has a name of the user's.
+        load_per_anode: of the readings the model describes
+            (``distortion.load_per_anode``): with the screen of the tube on
+            its anode a file of three pins carries the current of both.
 
     Raises:
         RuntimeError: unknown model type, or a Koren pentode model
@@ -123,75 +170,80 @@ def export_spice_from_model(
     """
     info = fit_info or {}
     tube = tube_type or getattr(model, "name", "tube")
-    safe_name = "".join(c if c.isalnum() or c == "_" else "_" for c in tube)
-    ref = lookup_tube(tube)
-    topology = getattr(model, "topology", TOPOLOGY_TRIODE)
+    ref, borrowed = _reference_data(reference or tube)
     model_type = getattr(model, "model_type", None)
-    rms = info.get("rms_error")
-    max_err = info.get("max_error")
-    n_points = info.get("n_points")
-    ig2_rms = info.get("ig2_rms")
-    backend = info.get("backend", "loaded model (no refit)")
-
-    if model_type == MODEL_TYPE_KOREN:
-        k = model.koren
-        if topology == TOPOLOGY_PENTODE:
-            if k.kg2 is None:
-                raise RuntimeError(
-                    "Koren pentode model has no kg2 — screen current was "
-                    "never fitted, refusing to export a fabricated one")
-            content = _generate_pentode_subcircuit(
-                safe_name, tube, k.mu, k.ex, k.kg1, k.kp, k.kvb, k.kg2,
-                rms, max_err, n_points, backend, ig2_rms, ref,
-                mfg_date=mfg_date)
-            kind = TOPOLOGY_PENTODE
-        else:
-            content = _generate_triode_subcircuit(
-                safe_name, tube, k.mu, k.ex, k.kg1, k.kp, k.kvb,
-                rms, max_err, n_points, backend, ref, mfg_date=mfg_date)
-            kind = TOPOLOGY_TRIODE
-        params = {"mu": k.mu, "ex": k.ex, "kg1": k.kg1, "kp": k.kp,
-                  "kvb": k.kvb, **({"kg2": k.kg2} if k.kg2 is not None
-                                   else {})}
-    elif model_type == MODEL_TYPE_DEMPWOLF:
-        dp = model.dempwolf
-        if topology == TOPOLOGY_PENTODE:
-            content = _generate_dempwolf_pentode_subcircuit(
-                safe_name, tube, dp, rms, max_err, n_points, ig2_rms,
-                ref, mfg_date=mfg_date)
-            kind = TOPOLOGY_PENTODE
-        else:
-            content = _generate_dempwolf_triode_subcircuit(
-                safe_name, tube, dp, rms, max_err, n_points,
-                ref, mfg_date=mfg_date)
-            kind = TOPOLOGY_TRIODE
-        from dataclasses import asdict
-        params = asdict(dp)
-    elif model_type == MODEL_TYPE_REEFMAN:
-        rp = model.reefman
-        content = _generate_reefman_subcircuit(
-            safe_name, tube, rp, rms, max_err, n_points, ig2_rms,
-            ref, mfg_date=mfg_date)
-        kind = TOPOLOGY_PENTODE
-        from dataclasses import asdict
-        params = asdict(rp)
-    else:
+    if model_type not in _TEXT_OF:
         raise RuntimeError(
             f"model type '{model_type}' cannot be exported to SPICE")
 
-    with open(path, "w", encoding="utf-8") as f:
-        f.write(content)
-
+    of_a_triode = not has_a_screen_pin(model_type, model.topology)
+    per_anode = load_per_anode if of_a_triode else 1.0
+    file = SubcircuitFile(
+        name=subcircuit_name(tube), tube_type=tube,
+        rms_error=info.get("rms_error"), max_error=info.get("max_error"),
+        n_points=info.get("n_points"), ig2_rms=info.get("ig2_rms"),
+        backend=info.get("backend", _NOT_FITTED_AGAIN), ref=ref,
+        mfg_date=mfg_date, origin=origin_of_reference_model(model) or "",
+        per_anode=per_anode)
+    _write(path, model, file)
     log.info("Exported loaded %s model to %s (no refit)", model_type, path)
-    return SpiceFitResult(
-        model_type=kind,
+    return _told(SpiceFitResult(
+        model_type=TOPOLOGY_TRIODE if of_a_triode else TOPOLOGY_PENTODE,
         algorithm=model_type,
-        params=params,
-        rms_error=rms,
-        max_error=max_err,
-        n_points=n_points or 0,
+        # (all the numbers a set of the kind has, those of other tubes too)
+        params=(model.params_dict() if model_type == MODEL_TYPE_KOREN
+                else asdict(getattr(model, model_type))),
+        rms_error=file.rms_error,
+        max_error=file.max_error,
+        n_points=file.n_points or 0,
         path=path,
-    )
+        # the file is worth what the fit of the model was
+        warnings=fit_warnings_of(model),
+        load_per_anode=per_anode,
+    ), file, borrowed)
+
+
+def _fitted(model_type: str, points: List[Dict], topology: str,
+            ref: Optional[TubeRefParams]) -> "ModelFitResult":
+    """The fit a file is written of: the one the program makes anywhere. That
+    of Koren sets out from the set of the reference as well."""
+    # (the module of a model is loaded by whoever asks for the model: it puts
+    # itself into MODEL_REGISTRY, whose order the lists of the window have)
+    if model_type == MODEL_TYPE_REEFMAN:
+        from lm19.reefman import fit_reefman
+        return fit_reefman(points, topology)
+    if model_type == MODEL_TYPE_DEMPWOLF:
+        from lm19.dempwolf import fit_dempwolf
+        # A triode-connected scan becomes a model of three pins, and the fit has
+        # to be of the equations that model has: the numbers of a pentode fit
+        # (what this fitter makes of such a scan by itself) mean nothing in them.
+        return fit_dempwolf(points, TOPOLOGY_TRIODE
+                            if topology == TOPOLOGY_TRIODE_CONNECTED else topology)
+    # (Koren's of a pentode in triode connection is a triode's by itself)
+    from lm19.tube_sim import fit_koren
+    return fit_koren(points, topology, ref.koren if ref else None)
+
+
+def _topology_by_itself(tube_type: str, points: List[Dict],
+                        ref: Optional[TubeRefParams]) -> str:
+    """What a tube is fitted as where nobody has said: what the reference
+    knows it for, a triode where it does not."""
+    if ref:
+        log.info("Auto-detected topology '%s' for '%s' → %s",
+                 ref.topology, tube_type, ref.name)
+        return ref.topology
+    # (a triode has no screen, or is a pentode with the screen on
+    # its anode)
+    if has_screen(points) and connection_shown_by(points) == TOPOLOGY_PENTODE:
+        log.warning(
+            "No reference for '%s' and the data looks like an "
+            "independent-screen pentode (Ug2 swept against Ua) — "
+            "fitting as TRIODE is likely wrong; pass an explicit "
+            "topology or add the tube to tube_params.json", tube_type)
+    else:
+        log.info("No reference for '%s', defaulting to triode",
+                 tube_type)
+    return TOPOLOGY_TRIODE
 
 
 def fit_and_export_spice(
@@ -201,6 +253,7 @@ def fit_and_export_spice(
     topology: Optional[str] = None,
     model_type: str = MODEL_TYPE_KOREN,
     mfg_date: str = "",
+    reference: Optional[str] = None,
 ) -> SpiceFitResult:
     """Fit tube model to measured data and export SPICE subcircuit.
 
@@ -213,61 +266,36 @@ def fit_and_export_spice(
         points: measurement dicts with ua, ug1, ug2, ia, ig2 keys
         topology: override — "triode", "pentode", "triode_connected", or None
         model_type: "koren", "dempwolf", or "reefman"
+        reference: the tube the reference data (capacitances, grid
+            resistor, first guess of the fit) are looked up by; default
+            ``tube_type``. The two differ when the subcircuit has a name
+            of the user's ("EL84_L1"): looked up by that name, the data
+            were not found and the file had no capacitances.
 
     Returns:
         SpiceFitResult with fitted params and fit quality.
 
     Raises:
-        RuntimeError: if not enough valid data points.
+        ModelFitError: the fitter gave no model (too few points, a triode
+            for a model that needs a screen).
     """
-    ref = lookup_tube(tube_type)
-    ref_koren = ref.koren if ref else None
-
+    ref, borrowed = _reference_data(reference or tube_type)
     if topology is None:
-        if ref:
-            topology = ref.topology
-            log.info("Auto-detected topology '%s' for '%s' → %s",
-                     topology, tube_type, ref.name)
-        else:
-            topology = TOPOLOGY_TRIODE
-            if _looks_like_independent_pentode(points):
-                log.warning(
-                    "No reference for '%s' and the data looks like an "
-                    "independent-screen pentode (Ug2 swept against Ua) — "
-                    "fitting as TRIODE is likely wrong; pass an explicit "
-                    "topology or add the tube to tube_params.json", tube_type)
-            else:
-                log.info("No reference for '%s', defaulting to triode",
-                         tube_type)
-
-    safe_name = "".join(c if c.isalnum() or c == "_" else "_" for c in tube_type)
-    backend = "scipy" if _HAS_SCIPY else "numpy"
-
-    if model_type == MODEL_TYPE_REEFMAN:
-        if topology in (TOPOLOGY_TRIODE, TOPOLOGY_TRIODE_CONNECTED):
-            raise RuntimeError("Reefman models require pentode data "
-                               "(independent Ug2)")
-        return fit_and_export_reefman(
-            path, tube_type, safe_name, points, ref, backend,
-            mfg_date=mfg_date)
-
-    if model_type == MODEL_TYPE_DEMPWOLF:
-        return fit_and_export_dempwolf(
-            path, tube_type, safe_name, points, ref, topology, backend,
-            mfg_date=mfg_date)
-
-    # Default: Koren
-    if topology == TOPOLOGY_TRIODE_CONNECTED:
-        log.info("Pentode in triode connection → using triode model")
-        topology = TOPOLOGY_TRIODE
-
-    if topology == TOPOLOGY_PENTODE:
-        return fit_and_export_pentode(
-            path, tube_type, safe_name, points, ref, ref_koren, backend,
-            mfg_date=mfg_date)
-    return fit_and_export_triode(
-        path, tube_type, safe_name, points, ref, ref_koren, backend,
-        mfg_date=mfg_date)
+        topology = _topology_by_itself(tube_type, points, ref)
+    fit = _fitted(model_type, points, topology, ref)
+    per_anode = (1.0 if fit.topology == TOPOLOGY_PENTODE
+                 else distortion.load_per_anode(points))
+    file = SubcircuitFile(
+        name=subcircuit_name(tube_type), tube_type=tube_type,
+        rms_error=fit.rms_error, max_error=fit.max_error,
+        n_points=fit.n_points, ig2_rms=fit.rms_ig2, backend=_FITTED_BY,
+        ref=ref, mfg_date=mfg_date, per_anode=per_anode)
+    _write(path, fit.model, file)
+    return _told(SpiceFitResult(
+        model_type=fit.topology, algorithm=fit.model_type, params=fit.params,
+        rms_error=fit.rms_error, max_error=fit.max_error,
+        n_points=fit.n_points, path=path, warnings=list(fit.warnings),
+        load_per_anode=per_anode), file, borrowed)
 
 
 __all__ = [
@@ -275,18 +303,11 @@ __all__ = [
     "SpiceFitResult",
     "fit_and_export_spice",
     "export_spice_from_model",
-    # Internal helpers re-exported for tube_sim, tests, and tooling
-    "_HAS_SCIPY",
+    "has_a_screen_pin",
+    # The equations and the fits of Koren, which are asked for here as well
     "_koren_ia",
     "_koren_ia_pentode",
     "_koren_ig2_pentode",
     "_fit_koren_scipy",
-    "_fit_koren_numpy",
     "_fit_pentode_scipy",
-    "_fit_pentode_numpy",
-    "_generate_triode_subcircuit",
-    "_generate_pentode_subcircuit",
-    "_generate_dempwolf_pentode_subcircuit",
-    "_generate_dempwolf_triode_subcircuit",
-    "_generate_reefman_subcircuit",
 ]

@@ -22,7 +22,7 @@ SCRIPT_DIR = Path(__file__).parent
 SAMPLES_DIR = SCRIPT_DIR.parent / "raw" / "etracer_samples"
 OUT_DIR = SCRIPT_DIR.parent / "converted"
 
-# Add lm19_app to path for imports
+# Add the application folder to path for imports
 sys.path.insert(0, str(SCRIPT_DIR.parent.parent.parent))
 
 from lm19.etracer_import import (

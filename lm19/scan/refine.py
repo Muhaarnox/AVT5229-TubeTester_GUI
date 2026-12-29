@@ -1,118 +1,29 @@
-"""Adaptive scan refinement: interval analysis + bisection + inline refine.
+"""Adaptive scan refinement: where a coarse curve needs more points, and
+the points in between.
 
-Two flavors of interval analysis:
-- ``_find_refine_intervals`` — union across all Ug1 (used by independent Ug2
-  sweep where each refine pass iterates all Ug1×Ua anyway).
-- ``_find_refine_intervals_per_ug1`` — per-Ug1 dict (used by triode and
-  ug2_track modes where Ug1's "interesting" Ua region varies).
-
-``_refine_curve_inline`` is called immediately after each coarse Ua curve
-(while Ug1/Ug2 are still settled) to add bisected Ua points without
-re-traversing the whole grid.
+``_analyse_curve_intervals`` marks the intervals of the Ua grid one curve
+needs refined. ``_refine_curve_inline`` is called right after each coarse
+Ua curve (while Ug1/Ug2 are still settled) and measures the bisected
+points of those intervals without re-traversing the whole grid. The way
+down a curve of the independent-screen sweep is split into sub-steps by
+``_build_down_sweep_ua``.
 """
 
 from __future__ import annotations
 
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Set, Tuple
 
 from lm19.constants import EPS_COARSE, UA_ROUND
-from lm19.scan.events import ScanProgress
+from lm19.scan.events import SCAN_EVENT_REFINE_COUNT, ScanProgress
 from lm19.scan.exceptions import _SkipPoint
 from lm19.scan.protection import _exceeds_ig2, _exceeds_pa, _exceeds_pg2
 from lm19.scan.settings import (
     _DOWN_SWEEP_GAP_FACTOR,
     _GRID_INTERVAL_MARGIN,
     _IA_RANGE_MIN,
-    _PREDICT_MAX_OVER_LIMIT,
-    _QUADRATIC_MIN_BASELINE_V,
-    _UA_DELTA_MIN,
     ScanSettings,
 )
-
-
-# ---------------------------------------------------------------------------
-# Predictive Ig2 check for down-sweep
-# ---------------------------------------------------------------------------
-
-def _predict_ig2(
-    down_pts: List[Dict],
-    next_ua: float,
-    ig2_limit: float = 0.0,
-) -> Optional[float]:
-    """Predict Ig2 at *next_ua* from already measured down-sweep points.
-
-    Uses linear extrapolation for 2 points and quadratic for 3+, with
-    physical sanity guards so a noise-amplified extrapolation cannot
-    fire a bogus predictive break.
-
-    Args:
-        down_pts: down-sweep measurement points (descending Ua).
-        next_ua: target Ua for prediction.
-        ig2_limit: Ig2 protection limit in mA. When >0, predictions
-            above ``_PREDICT_MAX_OVER_LIMIT × ig2_limit`` are clipped
-            to ``None`` (caller treats as "no prediction available")
-            because such values are extrapolation blow-up, not reality.
-
-    Returns:
-        Predicted Ig2 (mA), or None when prediction is unreliable
-        (insufficient points, degenerate Ua spacing, unphysical result).
-
-    Stability notes:
-        - ``_UA_DELTA_MIN`` (0.01 V) is the divide-by-zero guard.
-        - ``_QUADRATIC_MIN_BASELINE_V`` (0.5 V) is the noise-control
-          baseline: quadratic fit needs a wide-enough span across the
-          three points or the curvature coefficient ``a`` becomes
-          dominated by measurement noise (1/dua_total amplification).
-          When the baseline is too narrow, fall back to the linear
-          extrapolation between the last two points.
-        - Negative predictions are unphysical (Ig2 ≥ 0); clamp to the
-          linear fallback (also clamped to 0).
-    """
-    n = len(down_pts)
-    if n < 2:
-        return None
-
-    ua2, ig2_2 = down_pts[-1]["ua"], down_pts[-1]["ig2"]
-    ua1, ig2_1 = down_pts[-2]["ua"], down_pts[-2]["ig2"]
-    dua = ua2 - ua1
-    if abs(dua) < _UA_DELTA_MIN:
-        return None
-
-    # Linear extrapolation — used as primary path (n=2) and as fallback
-    # whenever the quadratic path is rejected.
-    linear_slope = (ig2_2 - ig2_1) / dua
-    linear_pred = ig2_2 + linear_slope * (next_ua - ua2)
-
-    if n >= 3:
-        ua0, ig2_0 = down_pts[-3]["ua"], down_pts[-3]["ig2"]
-        dua0 = ua1 - ua0
-        dua_total = ua2 - ua0
-        # Two guards before trusting the quadratic fit:
-        #   1. dua0 ≥ _UA_DELTA_MIN  — slope s1 not divide-by-zero
-        #   2. |dua_total| ≥ _QUADRATIC_MIN_BASELINE_V — coefficient
-        #      ``a = (s2 - s1)/dua_total`` is noise-stable (see settings.py).
-        if (abs(dua0) >= _UA_DELTA_MIN
-                and abs(dua_total) >= _QUADRATIC_MIN_BASELINE_V):
-            s1 = (ig2_1 - ig2_0) / dua0
-            s2 = (ig2_2 - ig2_1) / dua
-            a = (s2 - s1) / dua_total
-            dt = next_ua - ua2
-            quad_pred = ig2_2 + s2 * dt + a * dt * dt
-
-            # Negative Ig2 is unphysical → trust linear instead.
-            if quad_pred < 0:
-                return max(linear_pred, 0.0)
-            # Astronomical predictions (5×+ over limit) are noise-blow-up,
-            # not real curve behaviour — return None so the caller does
-            # NOT fire a predictive break on garbage.
-            if (ig2_limit > 0
-                    and quad_pred > _PREDICT_MAX_OVER_LIMIT * ig2_limit):
-                return None
-            return quad_pred
-        # Quadratic rejected → linear fallback (still clamp negatives).
-
-    return max(linear_pred, 0.0)
-
+from lm19.scan.transition import screen_behind
 
 # ---------------------------------------------------------------------------
 # Down-sweep step bisection
@@ -157,7 +68,7 @@ def _closest_grid_idx(value: float, grid: List[float]) -> int:
 
 
 def _mark_grid_intervals(
-    ua_lo: float, ua_hi: float, ua_values: List[float], out: set,
+    ua_lo: float, ua_hi: float, ua_values: List[float], out: Set[int],
 ) -> None:
     """Add all ua_values interval indices that overlap [ua_lo, ua_hi] to *out*."""
     for i in range(len(ua_values) - 1):
@@ -174,7 +85,7 @@ def _analyse_curve_intervals(
     ig2_min: float,
     dia_thr: float,
     is_pentode_sweep: bool,
-) -> set:
+) -> Set[int]:
     """Analyse a single Ug1 curve and return interval indices needing refinement.
 
     Applies five criteria (C1–C5):
@@ -189,7 +100,7 @@ def _analyse_curve_intervals(
     if n < 2:
         return set()
 
-    refine: set = set()
+    refine: Set[int] = set()
     ia = [p["ia"] for p in curve]
     ig2 = [p.get("ig2", 0.0) for p in curve]
     ua = [p["ua"] for p in curve]
@@ -238,109 +149,9 @@ def _analyse_curve_intervals(
     return {i for i in refine if 0 <= i <= max_idx}
 
 
-def _find_refine_intervals(
-    curve_points: List[Dict],
-    ua_values: List[float],
-    settings: ScanSettings,
-) -> set:
-    """Analyze coarse curves and find Ua grid intervals needing refinement.
-
-    Returns the **union** of all triggered interval indices across all
-    Ug1 curves.  Used by the independent Ug2 sweep branch where the
-    refine pass iterates all Ug1×refine_ua combinations anyway.
-    """
-    if len(ua_values) < 3 or not curve_points:
-        return set()
-
-    is_pentode_sweep = not settings.is_triode and not settings.ug2_track_ua
-    onset = settings.refine_onset_ma
-    curv_thr = settings.refine_curvature_thr
-    grad_thr = settings.refine_gradient_ratio
-    ig2_min = settings.refine_ig2_delta_min
-    dia_thr = settings.refine_delta_ia_thr
-
-    # Group by Ug1
-    ug1_map: Dict[float, List[Dict]] = {}
-    for p in curve_points:
-        key = round(p["ug1"], 1)
-        ug1_map.setdefault(key, []).append(p)
-
-    refine: set = set()
-    for _ug1_key, curve in ug1_map.items():
-        refine |= _analyse_curve_intervals(
-            curve, ua_values, onset, curv_thr, grad_thr,
-            ig2_min, dia_thr, is_pentode_sweep,
-        )
-    return refine
-
-
-def _snap_ug1_key(measured: float, ug1_grid: Optional[List[float]]) -> float:
-    """Map a measured Ug1 to the nearest settings grid value (rounded).
-
-    The device may report a slightly different Ug1 than what was set.
-    Snapping ensures the per-Ug1 refine dict keys match the settings-
-    based loop keys used during the refine measurement pass.
-    """
-    m = round(measured, 1)
-    if not ug1_grid:
-        return m
-    best = ug1_grid[0]
-    best_d = abs(round(best, 1) - m)
-    for v in ug1_grid[1:]:
-        d = abs(round(v, 1) - m)
-        if d < best_d:
-            best_d = d
-            best = v
-    return round(best, 1)
-
-
-def _find_refine_intervals_per_ug1(
-    curve_points: List[Dict],
-    ua_values: List[float],
-    settings: ScanSettings,
-    ug1_values: Optional[List[float]] = None,
-) -> Dict[float, set]:
-    """Like _find_refine_intervals but returns per-Ug1 results.
-
-    Returns ``{ug1_key: set_of_interval_indices}``.  Used by triode and
-    ug2_track_ua modes where each Ug1 curve's "interesting" region
-    (onset, knee) is at a different Ua — taking the union would refine
-    nearly the entire range, defeating the purpose of adaptive refinement.
-
-    When *ug1_values* is provided, measured Ug1 values are snapped to the
-    nearest settings grid value so that the dict keys match the values
-    used in the refine measurement loop.
-    """
-    if len(ua_values) < 3 or not curve_points:
-        return {}
-
-    is_pentode_sweep = not settings.is_triode and not settings.ug2_track_ua
-    onset = settings.refine_onset_ma
-    curv_thr = settings.refine_curvature_thr
-    grad_thr = settings.refine_gradient_ratio
-    ig2_min = settings.refine_ig2_delta_min
-    dia_thr = settings.refine_delta_ia_thr
-
-    # Group by Ug1 — snap to settings grid if provided
-    ug1_map: Dict[float, List[Dict]] = {}
-    for p in curve_points:
-        key = _snap_ug1_key(p["ug1"], ug1_values)
-        ug1_map.setdefault(key, []).append(p)
-
-    result: Dict[float, set] = {}
-    for ug1_key, curve in ug1_map.items():
-        intervals = _analyse_curve_intervals(
-            curve, ua_values, onset, curv_thr, grad_thr,
-            ig2_min, dia_thr, is_pentode_sweep,
-        )
-        if intervals:
-            result[ug1_key] = intervals
-    return result
-
-
 def _build_refine_ua(
     ua_values: List[float],
-    refine_indices: set,
+    refine_indices: Set[int],
     min_step: float,
     max_depth: int,
 ) -> List[float]:
@@ -357,7 +168,7 @@ def _build_refine_ua(
         return []
 
     original = set(ua_values)
-    new_values: set = set()
+    new_values: Set[float] = set()
 
     def _bisect(lo: float, hi: float, depth: int) -> None:
         if depth <= 0:
@@ -380,50 +191,67 @@ def _build_refine_ua(
     return sorted(new_values)
 
 
-def _refine_curve_inline(
-    curve_points: List[Dict],
-    ua_values: List[float],
-    settings: ScanSettings,
-    settle_ua: Callable,
-    settle_ug2: Optional[Callable],
-    read_point: Callable,
-    progress: Optional[Callable[[ScanProgress], None]],
-    stop: Optional[Callable[[], bool]],
-    pa_limit: float,
-    pg2_limit: float,
-    min_safe_ua: float = 0.0,
-    ig2_limit: float = 0.0,
-) -> List[Dict]:
-    """Analyse a just-measured Ua curve and immediately refine if needed.
+def _points_to_add(curve_points: List[Dict], ua_values: List[float],
+                   settings: ScanSettings, pa_limit: float) -> List[float]:
+    """The anode voltages a curve just measured needs between its points, by
+    rising voltage; none with refinement off or on a curve that does not bend.
 
-    Called right after the coarse Ua sweep for a single (Ug1[, Ug2]) curve,
-    while Ug1 (and Ug2) are still settled.  Returns the list of new refine
-    points (already appended to the caller's points list via progress).
+    Refinement fills in between the points this curve has measured
+    under its limit, and goes no further than the last of them. The
+    analysis marks whole intervals of the grid, the one past the end of
+    the curve among them — and a curve that was ended short of a limit
+    has the limit in exactly that interval. Between two measured points
+    nothing is forecast: the anode power there is below that of the
+    upper one, the screen power below that of the lower one.
     """
     if not settings.refine_enabled or len(curve_points) < 3:
         return []
-    is_pentode_sweep = not settings.is_triode and not settings.ug2_track_ua
     intervals = _analyse_curve_intervals(
         curve_points, ua_values,
         settings.refine_onset_ma, settings.refine_curvature_thr,
         settings.refine_gradient_ratio, settings.refine_ig2_delta_min,
-        settings.refine_delta_ia_thr, is_pentode_sweep,
-    )
-    if not intervals:
+        settings.refine_delta_ia_thr,
+        is_pentode_sweep=not settings.is_triode and not settings.ug2_track_ua)
+    inside = [p["ua"] for p in curve_points
+              if not _exceeds_pa(p, pa_limit)]
+    if len(inside) < 2:
         return []
-    refine_ua = _build_refine_ua(
-        ua_values, intervals,
-        settings.refine_min_step_ua, settings.refine_max_depth,
-    )
-    if min_safe_ua > 0:
-        refine_ua = [u for u in refine_ua if u >= min_safe_ua]
+    lowest, highest = min(inside), max(inside)
+    return [ua for ua in _build_refine_ua(ua_values, intervals,
+                                          settings.refine_min_step_ua,
+                                          settings.refine_max_depth)
+            if lowest < ua < highest]
+
+
+def _refine_curve_inline(
+    curve_points: List[Dict],
+    ua_values: List[float],
+    settings: ScanSettings,
+    settle_ua: Callable[[float], float],
+    settle_ug2: Optional[Callable[[float], float]],
+    read_point: Callable[[], Optional[Dict]],
+    progress: Optional[Callable[[ScanProgress], None]],
+    stop: Optional[Callable[[], bool]],
+    pa_limit: float,
+    pg2_limit: float,
+    ig2_limit: float = 0.0,
+    into: Optional[List[Dict]] = None,
+) -> List[Dict]:
+    """Analyse a just-measured Ua curve and immediately refine if needed.
+
+    Called right after the coarse Ua sweep for a single (Ug1[, Ug2]) curve,
+    while Ug1 (and Ug2) are still settled.  Returns the new points: *progress*
+    has been given each of them, the points of the run are the caller's to
+    add to. They go *into* a list of the caller's as they are read: a run
+    broken off here has shown those it had taken, and they are of its result.
+    """
+    new_points: List[Dict] = [] if into is None else into
+    refine_ua = _points_to_add(curve_points, ua_values, settings, pa_limit)
     if not refine_ua:
-        return []
-
+        return new_points
     if progress:
-        progress({"event": "refine_count", "count": len(refine_ua)})
+        progress({"event": SCAN_EVENT_REFINE_COUNT, "count": len(refine_ua)})
 
-    new_points: List[Dict] = []
     # In Ug2-track mode the screen follows Ua; the device currently sits at the
     # last coarse point's Ua (the coarse sweep is ascending → that is the
     # highest Ua of the curve). Order each refine step by direction so the tube
@@ -436,7 +264,7 @@ def _refine_curve_inline(
             break
         try:
             if track:
-                ug2_r = max(0, ua + settings.ug2_offset)
+                ug2_r = screen_behind(ua, settings.ug2_offset)
                 if ua < cur_ua:
                     settle_ug2(ug2_r)
                     settle_ua(ua)
@@ -453,11 +281,11 @@ def _refine_curve_inline(
             continue
         if _exceeds_ig2(point, ig2_limit):
             continue
-        # Pg2 power check in BOTH modes (ML-127): point["ug2"] is the
+        # Pg2 power check in BOTH modes: point["ug2"] is the
         # measured screen voltage, valid for track AND independent sweeps.
-        # The old track-only gate left independent refine midpoints
-        # unchecked — inside the Ig2 current limit but over the Pg2 power
-        # limit at high Ug2. (True triode: ug2=0 → never exceeds.)
+        # Asked of the track alone, midpoints of the other stood inside the
+        # Ig2 current limit but over the Pg2 power limit at high Ug2.
+        # (True triode: ug2=0 → never exceeds.)
         if _exceeds_pg2(point, pg2_limit, point["ug2"]):
             continue
         new_points.append(point)

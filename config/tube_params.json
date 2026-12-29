@@ -1,40 +1,32 @@
 {
-  "_comment": "Reference tube parameters for SPICE model generation",
+  "_comment": "Reference tube parameters: models of the simulator, the model dialog and SPICE generation. The names a tube is found by are in tube_catalog.json: the tube there that names a set in its \"model\" field",
   "_sources": [
     "Norman Koren tube.lib (1996-2001)",
+    "Reefman TubeLib.inc (2016), https://www.dos4ever.com/uTracer3/TubeLib.inc",
+    "Tube_IM.lib (Next-Tube, 2007), https://next-tube.com/libs.php",
     "Koren Tuparam fitted parameters",
     "Published manufacturer datasheets",
     "Community SPICE model libraries"
   ],
   "_fields": {
-    "aliases": "Alternative designations for the same tube",
     "topology": "triode | pentode",
     "koren": "Koren model params: mu, ex, kg1, kp, kvb, [kg2 for pentode]",
-    "caps_pF": "Interelectrode capacitances in pF (ccg=cathode-grid, cgp=grid-plate, cpk=cathode-plate)",
+    "caps_pF": "Interelectrode capacitances in pF, as the document named in _source prints them. Triode: ccg = grid to cathode, cgp = grid to anode, ccp = anode to cathode. Pentode: ccg1 = grid 1 to all but the anode, cpg1 = anode to grid 1, ccp = anode to all but grid 1; ccg2 = screen to cathode, cg1g2 = grid 1 to screen",
+    "caps_pF_triode_connected": "Of a pentode with the screen on the anode, where its data sheet prints them: ccg = grid 1 to all but the anode and the screen, cgp = grid 1 to those two, ccp = those two to all but grid 1",
     "rgi": "Grid current limiting resistor (ohms) for SPICE grid current model",
-    "vct": "Contact potential offset (V), 0 for most tubes",
-    "source": "Data provenance",
+    "vct": "Contact potential offset (V) of the source, 0 for most tubes; no equation of the program has it",
+    "source": "Where the numbers of the Koren model are from; a Reefman or Dempwolf model and the capacitances name theirs in their own _source",
     "testable": "false if tube exceeds AVT5229 tester limits (simulation only)"
   },
   "tubes": {
     "12AX7": {
-      "aliases": [
-        "ECC83",
-        "6N2P",
-        "ECC803",
-        "7025",
-        "5751",
-        "CV4004",
-        "B339",
-        "B759"
-      ],
       "topology": "triode",
       "koren": {
-        "mu": 100.0,
-        "ex": 1.4,
-        "kg1": 1060.0,
-        "kp": 600.0,
-        "kvb": 300.0
+        "mu": 110.2,
+        "ex": 1.09,
+        "kg1": 863.7,
+        "kp": 629.6,
+        "kvb": 10460.0
       },
       "dempwolf": {
         "mu": 103.2,
@@ -45,7 +37,7 @@
         "xi": 1.314,
         "Cg": 9.901,
         "Kvb_t": 300.0,
-        "_source": "Dempwolf & Zölzer DAFx-11 2011, specimen RSD-1"
+        "_source": "Dempwolf & Zölzer DAFx-11 2011, specimen RSD-1; Kvb_t (a higher current below 100 V) is of this program"
       },
       "caps_pF": {
         "ccg": 1.6,
@@ -55,16 +47,9 @@
       },
       "rgi": 2000,
       "vct": 0.0,
-      "source": "Koren tube.lib"
+      "source": "Koren set: curves of Reefman's TubeLib.inc ECC83 and of the sheet, level of Philips ECC83 (1970), https://frank.pocnet.net/sheets/010/e/ECC83.pdf (tools/refit_reference_models.py)"
     },
     "12AU7": {
-      "aliases": [
-        "ECC82",
-        "ECC802",
-        "5814",
-        "CV4003",
-        "B329"
-      ],
       "topology": "triode",
       "koren": {
         "mu": 21.5,
@@ -84,46 +69,32 @@
       "source": "Koren framework, community models"
     },
     "12AT7": {
-      "aliases": [
-        "ECC81",
-        "ECC801",
-        "6201",
-        "CV4024"
-      ],
       "topology": "triode",
       "koren": {
-        "mu": 60.0,
-        "ex": 1.35,
-        "kg1": 460.0,
-        "kp": 300.0,
-        "kvb": 300.0
+        "mu": 81.5,
+        "ex": 1.204,
+        "kg1": 323.3,
+        "kp": 204.3,
+        "kvb": 2896.0
       },
       "caps_pF": {
-        "ccg": 2.2,
+        "ccg": 2.3,
         "cgp": 1.6,
-        "ccp": 0.2,
-        "_source": "Philips ECC81 datasheet, frank.pocnet.net/sheets/010/e/ECC81.pdf"
+        "ccp": 0.45,
+        "_source": "Philips ECC81 (1969), p. 2, https://frank.pocnet.net/sheets/010/e/ECC81.pdf"
       },
       "rgi": 2000,
       "vct": 0.0,
-      "source": "Koren framework, community models"
+      "source": "Koren set: curves of Reefman's TubeLib.inc ECC81, level of Philips ECC81 (1969), https://frank.pocnet.net/sheets/010/e/ECC81.pdf (tools/refit_reference_models.py)"
     },
     "6DJ8": {
-      "aliases": [
-        "ECC88",
-        "6922",
-        "PCC88",
-        "7308",
-        "CV5358",
-        "E88CC"
-      ],
       "topology": "triode",
       "koren": {
-        "mu": 33.0,
-        "ex": 1.3,
-        "kg1": 330.0,
-        "kp": 320.0,
-        "kvb": 300.0
+        "mu": 35.12,
+        "ex": 1.223,
+        "kg1": 189.6,
+        "kp": 167.2,
+        "kvb": 319.3
       },
       "caps_pF": {
         "ccg": 3.3,
@@ -133,24 +104,16 @@
       },
       "rgi": 2000,
       "vct": 0.0,
-      "source": "Perugini / Koren framework"
+      "source": "Koren set: curves of Tube_IM.lib 6N23P, level of Philips ECC88 (1958), https://frank.pocnet.net/sheets/030/e/ECC88.pdf (tools/refit_reference_models.py)"
     },
     "6SN7": {
-      "aliases": [
-        "6SN7GT",
-        "6SN7GTB",
-        "6SN7GTA",
-        "CV1988",
-        "6N8S",
-        "6Н8С"
-      ],
       "topology": "triode",
       "koren": {
-        "mu": 20.0,
-        "ex": 1.3,
-        "kg1": 1350.0,
-        "kp": 130.0,
-        "kvb": 300.0
+        "mu": 21.34,
+        "ex": 1.209,
+        "kg1": 1147.0,
+        "kp": 159.6,
+        "kvb": 29.07
       },
       "caps_pF": {
         "ccg": 2.6,
@@ -160,16 +123,9 @@
       },
       "rgi": 1000,
       "vct": 0.0,
-      "source": "Koren framework, community models. Note: Tube97.lib params (mu=21.17, kg1=232.6, kvb=7.3) use incompatible equation variant — verified incorrect (Ia=0.05mA vs datasheet 9mA at -8V/250V). Current params validated: Ia=11mA at same point."
+      "source": "Koren set: curves of the sheet of the 6J5 (Tung-Sol 6J5, 6J5GT (1948), p. 3, https://frank.pocnet.net/sheets/127/6/6J5.pdf), level of Tung-Sol 6SN7GT (1945), https://frank.pocnet.net/sheets/127/6/6SN7GT.pdf (tools/refit_reference_models.py)"
     },
     "6SL7": {
-      "aliases": [
-        "6SL7GT",
-        "ECC35",
-        "CV1985",
-        "6N9S",
-        "6Н9С"
-      ],
       "topology": "triode",
       "koren": {
         "mu": 70.0,
@@ -188,64 +144,109 @@
       "vct": 0.0,
       "source": "Koren framework, community models"
     },
-    "6AS7": {
-      "aliases": [
-        "6AS7G",
-        "6080",
-        "6N5S",
-        "6N13S",
-        "6520"
-      ],
+    "ECC35": {
       "topology": "triode",
       "koren": {
-        "mu": 2.0,
-        "ex": 1.3,
-        "kg1": 130.0,
-        "kp": 8.0,
-        "kvb": 24.0
+        "mu": 70.02,
+        "ex": 1.155,
+        "kg1": 1056.0,
+        "kp": 638.9,
+        "kvb": 4734.0
       },
       "caps_pF": {
-        "ccg": 6.8,
-        "cgp": 10.5,
-        "ccp": 2.3,
-        "_source": "RCA 6AS7 datasheet, frank.pocnet.net/sheets/127/6/6AS7G.pdf"
+        "ccg": 3.0,
+        "cgp": 2.5,
+        "ccp": 1.0,
+        "_source": "Mullard ECC35 datasheet, frank.pocnet.net/sheets/129/e/ECC35.pdf"
+      },
+      "rgi": 2000,
+      "vct": 0.0,
+      "source": "Koren set: curves of Reefman's TubeLib.inc 6SL7, level of Mullard ECC35 issue 1, sheet code 1157 (undated), https://frank.pocnet.net/sheets/129/e/ECC35.pdf (tools/refit_reference_models.py)"
+    },
+    "6AS7": {
+      "topology": "triode",
+      "koren": {
+        "mu": 1.936,
+        "ex": 1.484,
+        "kg1": 1955.0,
+        "kp": 14.35,
+        "kvb": 1222.0
+      },
+      "caps_pF": {
+        "ccg": 6.2,
+        "cgp": 8.4,
+        "ccp": 2.2,
+        "_source": "Tung-Sol 6AS7G (1961), p. 1, https://frank.pocnet.net/sheets/127/6/6AS7G.pdf"
       },
       "rgi": 1000,
       "vct": 0.0,
-      "source": "Koren framework, community models"
+      "source": "Koren set: curves of Reefman's TubeLib.inc 6H13C, level of Soviet handbook page 6N13S (eandc.ru reprint), https://eandc.ru/pdf/lampa/6n13s.pdf (tools/refit_reference_models.py)"
     },
-    "ECC85": {
-      "aliases": [
-        "6AQ8",
-        "6N1P"
-      ],
+    "6N5S": {
       "topology": "triode",
       "koren": {
-        "mu": 35.0,
-        "ex": 1.3,
-        "kg1": 600.0,
-        "kp": 200.0,
-        "kvb": 300.0
+        "mu": 2.036,
+        "ex": 1.495,
+        "kg1": 2312.0,
+        "kp": 12.91,
+        "kvb": 1318.0
+      },
+      "caps_pF": {
+        "ccg": 9.5,
+        "cgp": 9.5,
+        "ccp": 5.0,
+        "_source": "Soviet handbook page 6N5S, https://eandc.ru/pdf/lampa/6n5s.pdf"
+      },
+      "rgi": 1000,
+      "vct": 0.0,
+      "source": "Koren set: curves of Reefman's TubeLib.inc 6H13C, level of Soviet handbook page 6N5S (eandc.ru reprint), https://eandc.ru/pdf/lampa/6n5s.pdf (tools/refit_reference_models.py)"
+    },
+    "ECC85": {
+      "topology": "triode",
+      "koren": {
+        "mu": 71.51,
+        "ex": 1.176,
+        "kg1": 324.2,
+        "kp": 247.1,
+        "kvb": 3169.0
       },
       "caps_pF": {
         "ccg": 3.1,
         "cgp": 1.5,
-        "ccp": 0.18,
-        "_source": "Philips ECC85 datasheet, frank.pocnet.net/sheets/010/e/ECC85.pdf"
+        "ccp": 1.2,
+        "_source": "Philips ECC85 (1969), p. 2, https://frank.pocnet.net/sheets/010/e/ECC85.pdf"
       },
       "rgi": 1000,
       "vct": 0.0,
-      "source": "Estimated from datasheet curves"
+      "source": "Koren set: curves of Reefman's TubeLib.inc ECC85, level of Philips ECC85 (1954), https://frank.pocnet.net/sheets/030/e/ECC85.pdf (tools/refit_reference_models.py)"
     },
-    "ECC99": {
-      "aliases": [],
+    "6N1P": {
       "topology": "triode",
       "koren": {
-        "mu": 22.0,
-        "ex": 1.3,
-        "kg1": 350.0,
-        "kp": 80.0,
-        "kvb": 300.0
+        "mu": 35.56,
+        "ex": 1.62,
+        "kg1": 1161.0,
+        "kp": 280.0,
+        "kvb": 437.2
+      },
+      "caps_pF": {
+        "ccg": 3.1,
+        "cgp": 2.2,
+        "ccp": 1.75,
+        "_source": "Soviet handbook page 6N1P, https://eandc.ru/pdf/lampa/6n1p.pdf"
+      },
+      "rgi": 2000,
+      "vct": 0.0,
+      "source": "Koren set: curves of Reefman's TubeLib.inc 6N1P-EV, level of Soviet handbook page 6N1P (eandc.ru reprint), https://eandc.ru/pdf/lampa/6n1p.pdf (tools/refit_reference_models.py)"
+    },
+    "ECC99": {
+      "topology": "triode",
+      "koren": {
+        "mu": 22.18,
+        "ex": 1.592,
+        "kg1": 571.5,
+        "kp": 182.1,
+        "kvb": 0.5
       },
       "caps_pF": {
         "ccg": 5.8,
@@ -255,63 +256,54 @@
       },
       "rgi": 1000,
       "vct": 0.0,
-      "source": "Community models (fscarpa58)"
+      "source": "Koren set: curves of Reefman's TubeLib.inc ECC99, level of JJ Electronic ECC99, https://www.jj-electronic.com/images/stories/product/preamplifying_tubes/pdf/ecc99.pdf (tools/refit_reference_models.py)"
     },
     "E180CC": {
-      "aliases": [
-        "7062"
-      ],
       "topology": "triode",
       "koren": {
-        "mu": 25.0,
-        "ex": 1.3,
-        "kg1": 210.0,
-        "kp": 80.0,
-        "kvb": 300.0
+        "mu": 53.56,
+        "ex": 1.147,
+        "kg1": 269.5,
+        "kp": 284.0,
+        "kvb": 2436.0
       },
       "caps_pF": {
-        "ccg": 3.3,
-        "cgp": 1.5,
-        "ccp": 2.0,
-        "_source": "Philips E180CC datasheet, frank.pocnet.net/sheets/009/e/E180CC.pdf"
+        "ccg": 3.5,
+        "cgp": 2.2,
+        "ccp": 0.5,
+        "_source": "Philips E180CC (1968), p. 3, https://frank.pocnet.net/sheets/009/e/E180CC.pdf"
       },
       "rgi": 1000,
       "vct": 0.0,
-      "source": "Estimated from datasheet curves"
+      "source": "Koren set: curves of Reefman's TubeLib.inc ECC85, level of Philips E180CC (1968), https://frank.pocnet.net/sheets/009/e/E180CC.pdf (tools/refit_reference_models.py)"
     },
     "E182CC": {
-      "aliases": [
-        "7119"
-      ],
       "topology": "triode",
       "koren": {
-        "mu": 25.0,
-        "ex": 1.3,
-        "kg1": 280.0,
-        "kp": 100.0,
-        "kvb": 300.0
+        "mu": 22.32,
+        "ex": 1.554,
+        "kg1": 371.8,
+        "kp": 216.7,
+        "kvb": 0.5
       },
       "caps_pF": {
-        "ccg": 3.3,
-        "cgp": 1.4,
-        "ccp": 2.0,
-        "_source": "Philips E182CC datasheet, frank.pocnet.net/sheets/009/e/E182CC.pdf"
+        "ccg": 6.0,
+        "cgp": 4.0,
+        "ccp": 1.1,
+        "_source": "Philips E182CC (1968), p. 3, https://frank.pocnet.net/sheets/009/e/E182CC.pdf"
       },
       "rgi": 1000,
       "vct": 0.0,
-      "source": "Estimated from datasheet curves"
+      "source": "Koren set: curves of Reefman's TubeLib.inc ECC99, level of Philips E182CC (1968), https://frank.pocnet.net/sheets/009/e/E182CC.pdf (tools/refit_reference_models.py)"
     },
     "6N6P": {
-      "aliases": [
-        "6Н6П"
-      ],
       "topology": "triode",
       "koren": {
-        "mu": 15.0,
-        "ex": 1.3,
-        "kg1": 350.0,
-        "kp": 60.0,
-        "kvb": 300.0
+        "mu": 20.49,
+        "ex": 1.556,
+        "kg1": 565.3,
+        "kp": 91.82,
+        "kvb": 376.9
       },
       "caps_pF": {
         "ccg": 4.4,
@@ -321,21 +313,16 @@
       },
       "rgi": 1000,
       "vct": 0.0,
-      "source": "Estimated from datasheet curves"
+      "source": "Koren set: curves of Reefman's TubeLib.inc 6N6P, level of Soviet handbook page 6N6P (eandc.ru reprint), https://eandc.ru/pdf/lampa/6n6p.pdf (tools/refit_reference_models.py)"
     },
     "6N30P": {
-      "aliases": [
-        "6H30Pi",
-        "6H30",
-        "6Н30П"
-      ],
       "topology": "triode",
       "koren": {
-        "mu": 15.0,
-        "ex": 1.3,
-        "kg1": 165.0,
-        "kp": 45.0,
-        "kvb": 300.0
+        "mu": 15.53,
+        "ex": 1.316,
+        "kg1": 195.7,
+        "kp": 139.0,
+        "kvb": 268.8
       },
       "caps_pF": {
         "ccg": 6.3,
@@ -345,19 +332,16 @@
       },
       "rgi": 1000,
       "vct": 0.0,
-      "source": "Community models / datasheet"
+      "source": "Koren set: curves of Tube_IM.lib 6N30P-DR, level of Soviet handbook page 6N30P-DR (eandc.ru reprint), https://eandc.ru/pdf/lampa/6n30p.pdf (tools/refit_reference_models.py)"
     },
     "6S19P": {
-      "aliases": [
-        "6С19П"
-      ],
       "topology": "triode",
       "koren": {
-        "mu": 5.5,
-        "ex": 1.3,
-        "kg1": 100.0,
-        "kp": 20.0,
-        "kvb": 300.0
+        "mu": 2.586,
+        "ex": 1.47,
+        "kg1": 1525.0,
+        "kp": 17.05,
+        "kvb": 38.18
       },
       "caps_pF": {
         "ccg": 6.5,
@@ -367,17 +351,16 @@
       },
       "rgi": 1000,
       "vct": 0.0,
-      "source": "Estimated from datasheet curves"
+      "source": "Koren set: curves of the sheet, level of Soviet handbook page 6S19P (eandc.ru reprint), https://eandc.ru/pdf/lampa/6s19p.pdf (tools/refit_reference_models.py)"
     },
     "ECC40": {
-      "aliases": [],
       "topology": "triode",
       "koren": {
-        "mu": 31.0,
-        "ex": 1.3,
-        "kg1": 850.0,
-        "kp": 200.0,
-        "kvb": 300.0
+        "mu": 36.02,
+        "ex": 1.227,
+        "kg1": 704.8,
+        "kp": 175.8,
+        "kvb": 1069.0
       },
       "caps_pF": {
         "ccg": 2.8,
@@ -387,210 +370,176 @@
       },
       "rgi": 1000,
       "vct": 0.0,
-      "source": "Estimated from datasheet curves"
+      "source": "Koren set: curves of Reefman's TubeLib.inc ECC40, level of Philips ECC40 (1953), https://frank.pocnet.net/sheets/030/e/ECC40.pdf (tools/refit_reference_models.py)"
     },
     "ECC91": {
-      "aliases": [
-        "6J6",
-        "CV858"
-      ],
       "topology": "triode",
       "koren": {
-        "mu": 38.0,
-        "ex": 1.3,
-        "kg1": 220.0,
-        "kp": 200.0,
-        "kvb": 300.0
-      },
-      "caps_pF": {
-        "ccg": 2.6,
-        "cgp": 1.5,
-        "ccp": 1.6,
-        "_source": "Philips ECC91 datasheet, frank.pocnet.net/sheets/030/e/ECC91.pdf"
-      },
-      "rgi": 2000,
-      "vct": 0.0,
-      "source": "Estimated from datasheet curves"
-    },
-    "PCC84": {
-      "aliases": [
-        "7AN7"
-      ],
-      "topology": "triode",
-      "koren": {
-        "mu": 17.0,
-        "ex": 1.3,
-        "kg1": 500.0,
-        "kp": 60.0,
-        "kvb": 300.0
+        "mu": 42.51,
+        "ex": 1.25,
+        "kg1": 438.6,
+        "kp": 144.2,
+        "kvb": 1999.0
       },
       "caps_pF": {
         "ccg": 2.0,
-        "cgp": 1.0,
-        "ccp": 0.7,
-        "_source": "Philips PCC84 datasheet, frank.pocnet.net/sheets/050/p/PCC84.pdf"
+        "cgp": 1.6,
+        "ccp": 0.4,
+        "_source": "Philips ECC91 (1954), p. 1, https://frank.pocnet.net/sheets/030/e/ECC91.pdf"
       },
       "rgi": 2000,
       "vct": 0.0,
-      "source": "Estimated from datasheet curves"
+      "source": "Koren set: curves of Reefman's TubeLib.inc 6J6, level of Tung-Sol 6J6, 6J6A (1956), https://frank.pocnet.net/sheets/127/6/6J6.pdf (tools/refit_reference_models.py)"
+    },
+    "PCC84": {
+      "topology": "triode",
+      "koren": {
+        "mu": 29.32,
+        "ex": 1.186,
+        "kg1": 346.8,
+        "kp": 81.68,
+        "kvb": 671.9
+      },
+      "caps_pF": {
+        "ccg": 2.3,
+        "cgp": 1.2,
+        "ccp": 0.45,
+        "_source": "Philips PCC84 (1954-57), p. 1, https://frank.pocnet.net/sheets/030/p/PCC84.pdf, the grounded-cathode system"
+      },
+      "rgi": 2000,
+      "vct": 0.0,
+      "source": "Koren set: curves of Tube_IM.lib ECC84, level of La Radiotechnique PCC84 (1956), https://frank.pocnet.net/sheets/050/p/PCC84.pdf (tools/refit_reference_models.py)"
     },
     "PCC85": {
-      "aliases": [
-        "9AQ8"
-      ],
       "topology": "triode",
       "koren": {
-        "mu": 35.0,
-        "ex": 1.3,
-        "kg1": 600.0,
-        "kp": 200.0,
-        "kvb": 300.0
+        "mu": 52.99,
+        "ex": 1.214,
+        "kg1": 417.6,
+        "kp": 340.9,
+        "kvb": 3437.0
       },
       "caps_pF": {
-        "ccg": 3.5,
-        "cgp": 1.4,
-        "ccp": 1.5,
-        "_source": "Philips PCC85 datasheet, frank.pocnet.net/sheets/010/p/PCC85.pdf"
+        "ccg": 3.1,
+        "cgp": 1.5,
+        "ccp": 1.2,
+        "_source": "Philips PCC85 (1969), p. 2, https://frank.pocnet.net/sheets/010/p/PCC85.pdf"
       },
       "rgi": 1000,
       "vct": 0.0,
-      "source": "Estimated from datasheet curves"
+      "source": "Koren set: curves of Reefman's TubeLib.inc ECC85, level of Philips PCC85 (1955-57), https://frank.pocnet.net/sheets/030/p/PCC85.pdf (tools/refit_reference_models.py)"
     },
     "6SC7": {
-      "aliases": [],
       "topology": "triode",
       "koren": {
-        "mu": 70.0,
-        "ex": 1.35,
-        "kg1": 1200.0,
-        "kp": 520.0,
-        "kvb": 300.0
+        "mu": 70.79,
+        "ex": 1.15,
+        "kg1": 1732.0,
+        "kp": 650.9,
+        "kvb": 4748.0
       },
       "caps_pF": {
-        "ccg": 3.5,
+        "ccg": 2.0,
         "cgp": 2.0,
-        "ccp": 5.0,
-        "_source": "RCA 6SC7 datasheet, frank.pocnet.net/sheets/127/6/6SC7.pdf"
+        "ccp": 3.0,
+        "_source": "General Electric ET-T1370 6SC7/12SC7 (1956), p. 1, https://frank.pocnet.net/sheets/093/6/6SC7.pdf"
       },
       "rgi": 2000,
       "vct": 0.0,
-      "source": "Estimated from datasheet curves"
+      "source": "Koren set: curves of Reefman's TubeLib.inc 6SL7, level of Tung-Sol 6SC7 (1943), https://frank.pocnet.net/sheets/127/6/6SC7.pdf (tools/refit_reference_models.py)"
     },
     "6N3P": {
-      "aliases": [
-        "2C51",
-        "5670",
-        "396A",
-        "6CC42",
-        "6Н3П"
-      ],
       "topology": "triode",
       "koren": {
-        "mu": 39.0,
-        "ex": 1.35,
-        "kg1": 220.0,
-        "kp": 200.0,
-        "kvb": 300.0
+        "mu": 34.85,
+        "ex": 1.833,
+        "kg1": 1144.0,
+        "kp": 184.0,
+        "kvb": 297.1
       },
       "caps_pF": {
-        "ccg": 2.8,
+        "ccg": 2.45,
         "cgp": 1.6,
-        "ccp": 1.4,
-        "_source": "rudatasheet.ru/tubes/6n3p"
+        "ccp": 1.25,
+        "_source": "Soviet handbook page 6N3P, p. 2, https://eandc.ru/pdf/lampa/6n3p.pdf, the grid to anode value an upper bound"
       },
       "rgi": 2000,
       "vct": 0.0,
-      "source": "Estimated from datasheet curves"
+      "source": "Koren set: curves of Tube_IM.lib 6N3P, level of Soviet handbook page 6N3P (eandc.ru reprint), https://eandc.ru/pdf/lampa/6n3p.pdf (tools/refit_reference_models.py)"
     },
     "6N7S": {
-      "aliases": [
-        "6N7",
-        "6N7G",
-        "6Н7С"
-      ],
       "topology": "triode",
       "koren": {
-        "mu": 35.0,
-        "ex": 1.3,
-        "kg1": 500.0,
-        "kp": 200.0,
-        "kvb": 300.0
-      },
-      "caps_pF": {
-        "ccg": 4.5,
-        "cgp": 2.8,
-        "ccp": 3.9,
-        "_source": "Soviet 6N7S datasheet, eandc.ru/pdf/lampa/6n7s.pdf, rudatasheet.ru/tubes/6n7s/"
+        "mu": 38.59,
+        "ex": 1.296,
+        "kg1": 1558.0,
+        "kp": 238.6,
+        "kvb": 2450.0
       },
       "rgi": 1000,
       "vct": 0.0,
-      "source": "Estimated from datasheet curves"
+      "source": "Koren set: curves of Reefman's TubeLib.inc 6N7, level of Soviet handbook page 6N7S (eandc.ru reprint), https://eandc.ru/pdf/lampa/6n7s.pdf (tools/refit_reference_models.py)"
     },
     "6S2S": {
-      "aliases": [
-        "6J5GT",
-        "6С2С"
-      ],
       "topology": "triode",
       "koren": {
-        "mu": 25.0,
-        "ex": 1.3,
-        "kg1": 800.0,
-        "kp": 100.0,
-        "kvb": 300.0
+        "mu": 20.97,
+        "ex": 1.194,
+        "kg1": 1175.0,
+        "kp": 175.3,
+        "kvb": 28.21
       },
       "caps_pF": {
-        "ccg": 4.0,
-        "cgp": 2.6,
-        "ccp": 4.0,
-        "_source": "Soviet 6S2S datasheet, rudatasheet.ru/tubes/6s2s/"
+        "ccg": 4.2,
+        "cgp": 3.8,
+        "ccp": 5.0,
+        "_source": "Tung-Sol 6J5, 6J5GT (1948), p. 1, https://frank.pocnet.net/sheets/127/6/6J5.pdf, the 6J5GT with a close-fitting shield"
       },
       "rgi": 1000,
       "vct": 0.0,
-      "source": "Estimated from datasheet curves"
+      "source": "Koren set: curves of the sheet of the 6J5 (Tung-Sol 6J5, 6J5GT (1948), p. 3, https://frank.pocnet.net/sheets/127/6/6J5.pdf), level of Soviet bilingual catalogue 6S2S, pp. 104-105 (publisher not printed), https://frank.pocnet.net/sheets/113/6/6S2S.pdf (tools/refit_reference_models.py)"
     },
     "EL34": {
-      "aliases": [
-        "6CA7",
-        "KT77",
-        "E34L",
-        "7D11"
-      ],
       "topology": "pentode",
       "koren": {
         "mu": 11.0,
         "ex": 1.35,
         "kg1": 650.0,
-        "kg2": 4200.0,
+        "kg2": 1608.0,
         "kp": 60.0,
         "kvb": 24.0
       },
       "dempwolf": {
-        "mu": 11.0,
-        "G": 0.003,
-        "gamma": 1.35,
-        "C": 750.0,
+        "mu": 12.65,
+        "G": 0.005782,
+        "gamma": 1.346,
+        "C": 50.13,
         "Gg": 0.0006,
         "xi": 1.3,
         "Cg": 10.0,
-        "Kvb": 24.0,
-        "Kvb1": 0.5,
-        "Kn": 1.0,
-        "fg2": 0.08,
-        "A": 0.0002,
-        "_source": "Estimated from Koren equivalents, C=Kp-normalized"
+        "Kvb": 8.293,
+        "Kvb1": 0.01866,
+        "Kn": 0.7271,
+        "fg2": 0.07328,
+        "A": 0.0005064,
+        "sigma": 2.373,
+        "Ks": 0.1964,
+        "lam": 4.993,
+        "nu": 4.423,
+        "w": 50.0,
+        "_source": "Fitted to the curves of Reefman's TubeLib.inc EL34, level of Philips EL34 (1969); Gg, xi, Cg are defaults: no grid current was fitted (tools/refit_reference_models.py --dempwolf)"
       },
       "caps_pF": {
-        "ccg1": 15.4,
+        "ccg1": 15.2,
         "ccg2": 0.0,
         "cpg1": 1.1,
         "cg1g2": 0.0,
         "ccp": 8.4,
-        "_source": "Mullard EL34 datasheet, frank.pocnet.net/sheets/010/e/EL34.pdf"
+        "_source": "Philips EL34 (1969), p. 2, https://frank.pocnet.net/sheets/010/e/EL34.pdf, the grid to anode value an upper bound"
       },
       "rgi": 1000,
       "vct": 0.0,
-      "source": "Koren framework, published data",
+      "source": "Koren framework, published data; Kg2 set by the screen current of Philips EL34 (1969), https://frank.pocnet.net/sheets/010/e/EL34.pdf, Philips EL34 (1959), https://frank.pocnet.net/sheets/030/e/EL34.pdf (tools/refit_reference_models.py)",
       "reefman": {
         "type": "BTetrodeD",
         "mu": 12.5,
@@ -610,16 +559,35 @@
         "_source": "TubeLib.inc (ExtractModel, Reefman 2016)"
       }
     },
+    "KT77": {
+      "topology": "pentode",
+      "koren": {
+        "mu": 9.71,
+        "ex": 1.33,
+        "kg1": 712.8,
+        "kg2": 2427.0,
+        "kp": 79.53,
+        "kvb": 23.56
+      },
+      "caps_pF": {
+        "ccg1": 16.5,
+        "ccg2": 0.0,
+        "cpg1": 1.0,
+        "cg1g2": 0.0,
+        "ccp": 9.0,
+        "_source": "GEC KT77 issue 2 (1963), https://frank.pocnet.net/sheets/084/k/KT77_GEC.pdf; JJ Electronic KT77, https://frank.pocnet.net/sheets/163/k/KT77.pdf"
+      },
+      "rgi": 1000,
+      "vct": 0.0,
+      "source": "Koren set: curves of Reefman's TubeLib.inc EL34, level of JJ Electronic KT77, https://frank.pocnet.net/sheets/163/k/KT77.pdf (tools/refit_reference_models.py)"
+    },
     "KT88": {
-      "aliases": [
-        "KT90"
-      ],
       "topology": "pentode",
       "koren": {
         "mu": 8.8,
         "ex": 1.35,
         "kg1": 730.0,
-        "kg2": 4800.0,
+        "kg2": 4439.0,
         "kp": 32.0,
         "kvb": 16.0
       },
@@ -629,28 +597,25 @@
         "cpg1": 1.2,
         "cg1g2": 0.0,
         "ccp": 12.0,
-        "_source": "TDSL Duncan, tdsl.duncanamps.com/show.php?des=KT88"
+        "_source": "GEC KT88 issue 3 (1961), p. 2, https://frank.pocnet.net/sheets/084/k/KT88_GEC.pdf, tetrode connection"
+      },
+      "caps_pF_triode_connected": {
+        "ccg": 9.3,
+        "cgp": 7.9,
+        "ccp": 17.0,
+        "_source": "GEC KT88 issue 3 (1961), p. 2, https://frank.pocnet.net/sheets/084/k/KT88_GEC.pdf, triode connection"
       },
       "rgi": 1000,
       "vct": 0.0,
-      "source": "Koren tube.lib (corrected from 6550 params to KT88 params)"
+      "source": "Koren tube.lib (corrected from 6550 params to KT88 params); Kg2 set by the screen current of GEC (M-O Valve Co.) KT88 issue 3 (1961), https://frank.pocnet.net/sheets/084/k/KT88_GEC.pdf (tools/refit_reference_models.py)"
     },
     "EL84": {
-      "aliases": [
-        "6BQ5",
-        "6P14P",
-        "6П14П",
-        "6P18P",
-        "6П18П",
-        "N709",
-        "CV2975"
-      ],
       "topology": "pentode",
       "koren": {
         "mu": 19.0,
         "ex": 1.35,
         "kg1": 692.0,
-        "kg2": 4500.0,
+        "kg2": 2000.0,
         "kp": 300.0,
         "kvb": 20.0
       },
@@ -664,7 +629,7 @@
       },
       "rgi": 1000,
       "vct": 0.0,
-      "source": "Derived 2026-07-06: EL34-template set (rev 32) knee-recalibrated to Philips EL84 datasheet Jan-1969 p.8 curves (kvb 48->20, kg1 rescaled to keep Ia(300,-11,300)=36 mA); see docs/KOREN_KNEE_RESEARCH.md",
+      "source": "Made from the set of EL34 with the knee moved to that of the curves of Philips EL84 (1969), p. 8 (kvb 48 to 20, kg1 rescaled to keep 36 mA at 300 V, -11 V); Kg2 set by the screen current of Philips EL84 (1969), https://frank.pocnet.net/sheets/010/e/EL84.pdf (tools/refit_reference_models.py)",
       "reefman": {
         "type": "BTetrodeD",
         "mu": 23.36,
@@ -684,43 +649,57 @@
         "_source": "TubeLib.inc (ExtractModel, Reefman 2016)"
       }
     },
+    "6P18P": {
+      "topology": "pentode",
+      "koren": {
+        "mu": 15.14,
+        "ex": 1.34,
+        "kg1": 473.1,
+        "kg2": 1008.0,
+        "kp": 56.31,
+        "kvb": 40.5
+      },
+      "caps_pF": {
+        "ccg1": 11.5,
+        "ccg2": 0.0,
+        "cpg1": 0.2,
+        "cg1g2": 0.0,
+        "ccp": 6.0,
+        "_source": "Soviet handbook page 6P18P, https://eandc.ru/pdf/lampa/6p18p.pdf"
+      },
+      "rgi": 1000,
+      "vct": 0.0,
+      "source": "Koren set: curves of Tube_IM.lib 6P18P_P and of the sheet, level of Soviet bilingual catalogue 6P18P, pp. 85-86 (publisher not printed), https://frank.pocnet.net/sheets/113/6/6P18P.pdf (tools/refit_reference_models.py)"
+    },
     "6L6": {
-      "aliases": [
-        "6L6GC",
-        "6L6G",
-        "5881",
-        "7027",
-        "6P3S",
-        "6П3С"
-      ],
       "topology": "pentode",
       "koren": {
         "mu": 8.7,
         "ex": 1.35,
         "kg1": 1460.0,
-        "kg2": 4500.0,
+        "kg2": 8926.0,
         "kp": 48.0,
         "kvb": 12.0
       },
       "dempwolf": {
-        "mu": 8.7,
-        "G": 0.0028,
-        "gamma": 1.35,
-        "C": 625.0,
+        "mu": 9.48,
+        "G": 0.002436,
+        "gamma": 1.285,
+        "C": 43.56,
         "Gg": 0.0006,
         "xi": 1.3,
         "Cg": 10.0,
-        "Kvb": 12.0,
-        "Kvb1": 0.3,
-        "Kn": 1.0,
-        "fg2": 0.1,
-        "A": 0.0002,
-        "sigma": 3.0,
-        "Ks": 1.5,
-        "lam": 1.0,
-        "nu": 2.0,
-        "w": 0.0,
-        "_source": "Estimated from Koren equivalents, C=Kp-normalized"
+        "Kvb": 9.89,
+        "Kvb1": 0.0,
+        "Kn": 2.0,
+        "fg2": 0.08993,
+        "A": 0.0007414,
+        "sigma": 0.9362,
+        "Ks": 0.1,
+        "lam": 3.214,
+        "nu": 6.035,
+        "w": 50.0,
+        "_source": "Fitted to the curves of Reefman's TubeLib.inc 6L6GC, level of Tung-Sol 6L6GC (1960); Gg, xi, Cg are defaults: no grid current was fitted (tools/refit_reference_models.py --dempwolf)"
       },
       "caps_pF": {
         "ccg1": 10.0,
@@ -728,11 +707,11 @@
         "cpg1": 0.6,
         "cg1g2": 0.0,
         "ccp": 6.5,
-        "_source": "RCA 6L6 datasheet, frank.pocnet.net/sheets/049/6/6L6.pdf"
+        "_source": "RCA Receiving Tube Manual RC-30, p. 354, https://archive.org/details/RCA_RC-30_1975, 6L6GC"
       },
       "rgi": 1000,
       "vct": 0.0,
-      "source": "Published SPICE models",
+      "source": "Published SPICE models; Kg2 set by the screen current of Tung-Sol 6L6GC (1960), https://frank.pocnet.net/sheets/127/6/6L6GC.pdf (tools/refit_reference_models.py)",
       "reefman": {
         "type": "BTetrodeDE",
         "mu": 9.41,
@@ -753,20 +732,14 @@
       }
     },
     "6V6": {
-      "aliases": [
-        "6V6GT",
-        "6V6S",
-        "6П6С",
-        "7184"
-      ],
       "topology": "pentode",
       "koren": {
-        "mu": 11.0,
-        "ex": 1.35,
-        "kg1": 1460.0,
-        "kg2": 4200.0,
-        "kp": 48.0,
-        "kvb": 12.0
+        "mu": 9.728,
+        "ex": 1.437,
+        "kg1": 2801.0,
+        "kg2": 10160.0,
+        "kp": 42.85,
+        "kvb": 25.58
       },
       "caps_pF": {
         "ccg1": 9.0,
@@ -774,11 +747,11 @@
         "cpg1": 0.7,
         "cg1g2": 0.0,
         "ccp": 7.5,
-        "_source": "RCA 6V6 datasheet, frank.pocnet.net/sheets/127/6/6V6.pdf"
+        "_source": "General Electric 6V6-GT/5V6-GT ET-T914 (1955), p. 1, https://frank.pocnet.net/sheets/093/6/6V6GT.pdf"
       },
       "rgi": 1000,
       "vct": 0.0,
-      "source": "Published SPICE models",
+      "source": "Koren set: curves of Reefman's TubeLib.inc 6V6GT, level of Tung-Sol 6V6, 6V6GT/G (1941), https://frank.pocnet.net/sheets/127/6/6V6.pdf, General Electric 6V6-GT/5V6-GT ET-T914 (1955), https://frank.pocnet.net/sheets/093/6/6V6GT.pdf (tools/refit_reference_models.py)",
       "reefman": {
         "type": "BTetrodeDE",
         "mu": 10.56,
@@ -799,19 +772,14 @@
       }
     },
     "6F6": {
-      "aliases": [
-        "6F6S",
-        "6Ф6С",
-        "6F6GT"
-      ],
       "topology": "pentode",
       "koren": {
-        "mu": 7.0,
-        "ex": 1.35,
-        "kg1": 2500.0,
-        "kg2": 5000.0,
-        "kp": 60.0,
-        "kvb": 24.0
+        "mu": 7.398,
+        "ex": 1.24,
+        "kg1": 2898.0,
+        "kg2": 5298.0,
+        "kp": 372.4,
+        "kvb": 17.26
       },
       "caps_pF": {
         "ccg1": 6.5,
@@ -819,11 +787,11 @@
         "cpg1": 0.26,
         "cg1g2": 0.0,
         "ccp": 13.5,
-        "_source": "RCA 6F6 datasheet, frank.pocnet.net/sheets/127/6/6F6.pdf"
+        "_source": "RCA 6F6 (1956), p. 1, https://frank.pocnet.net/sheets/049/6/6F6.pdf"
       },
       "rgi": 1000,
       "vct": 0.0,
-      "source": "Estimated from datasheet curves",
+      "source": "Koren set: curves of Reefman's TubeLib.inc 6F6, level of Tung-Sol 6F6, 6F6GT/G (1943), https://frank.pocnet.net/sheets/127/6/6F6.pdf, RCA 6F6 (1956), https://frank.pocnet.net/sheets/049/6/6F6.pdf, RCA Cunningham Radiotron RCA-6F6 (undated, tentative data) (tools/refit_reference_models.py)",
       "reefman": {
         "type": "PenthodeD",
         "mu": 7.5,
@@ -839,34 +807,28 @@
       }
     },
     "KT66": {
-      "aliases": [],
       "topology": "pentode",
       "koren": {
-        "mu": 8.5,
-        "ex": 1.35,
-        "kg1": 1100.0,
-        "kg2": 4200.0,
-        "kp": 55.0,
-        "kvb": 24.0
+        "mu": 7.998,
+        "ex": 1.244,
+        "kg1": 1144.0,
+        "kg2": 3925.0,
+        "kp": 62.61,
+        "kvb": 16.24
       },
       "caps_pF": {
-        "ccg1": 16.0,
+        "ccg1": 14.5,
         "ccg2": 0.0,
         "cpg1": 1.1,
         "cg1g2": 0.0,
-        "ccp": 11.5,
-        "_source": "TDSL Duncan, tdsl.duncanamps.com/show.php?des=KT66, tetrode connection"
+        "ccp": 10.0,
+        "_source": "GEC KT66 issue 5 (1977), p. 1, https://frank.pocnet.net/sheets/086/k/KT66.pdf"
       },
       "rgi": 1000,
       "vct": 0.0,
-      "source": "Estimated from datasheet curves"
+      "source": "Koren set: curves of Reefman's TubeLib.inc 6L6GC, level of GEC (M-O Valve Co.) KT66 issue 5 (1977), https://frank.pocnet.net/sheets/086/k/KT66.pdf, JJ Electronic KT66, https://www.jj-electronic.com/images/stories/product/power_tubes/pdf/kt66.pdf (tools/refit_reference_models.py)"
     },
     "EF86": {
-      "aliases": [
-        "6267",
-        "6CF8",
-        "Z729"
-      ],
       "topology": "pentode",
       "koren": {
         "mu": 38.0,
@@ -879,10 +841,10 @@
       "caps_pF": {
         "ccg1": 3.8,
         "ccg2": 0.0,
-        "cpg1": 0.025,
+        "cpg1": 0.05,
         "cg1g2": 0.0,
-        "ccp": 5.4,
-        "_source": "TDSL Duncan, tdsl.duncanamps.com/show.php?des=EF86"
+        "ccp": 5.1,
+        "_source": "Philips EF86 (1970), p. 1, https://frank.pocnet.net/sheets/010/e/EF86.pdf, the grid to anode value an upper bound"
       },
       "rgi": 2000,
       "vct": 0.0,
@@ -902,19 +864,14 @@
       }
     },
     "6SJ7": {
-      "aliases": [
-        "6SJ7GT",
-        "6Zh8",
-        "6Ж8"
-      ],
       "topology": "pentode",
       "koren": {
-        "mu": 26.0,
-        "ex": 1.35,
-        "kg1": 2500.0,
-        "kg2": 4000.0,
-        "kp": 150.0,
-        "kvb": 24.0
+        "mu": 22.11,
+        "ex": 1.499,
+        "kg1": 2727.0,
+        "kg2": 2216.0,
+        "kp": 68.79,
+        "kvb": 12.37
       },
       "caps_pF": {
         "ccg1": 6.0,
@@ -922,30 +879,27 @@
         "cpg1": 0.005,
         "cg1g2": 0.0,
         "ccp": 7.0,
-        "_source": "RCA Receiving Tube Manual, frank.pocnet.net/sheets/127/6/6SJ7.pdf"
+        "_source": "RCA 6SJ7, 6SJ7-GT (1948), p. 1, https://frank.pocnet.net/sheets/049/6/6SJ7.pdf, pentode connection"
+      },
+      "caps_pF_triode_connected": {
+        "ccg": 3.4,
+        "cgp": 2.8,
+        "ccp": 11.0,
+        "_source": "RCA 6SJ7, 6SJ7-GT (1948), p. 1, https://frank.pocnet.net/sheets/049/6/6SJ7.pdf, triode connection (grids 2 and 3 on the plate)"
       },
       "rgi": 2000,
       "vct": 0.0,
-      "source": "Estimated from datasheet curves"
+      "source": "Koren set: curves of Tube_IM.lib 6J8, level of Tung-Sol 6SJ7, 6SJ7GT (1944), https://frank.pocnet.net/sheets/127/6/6SJ7.pdf, RCA 6SJ7, 6SJ7-GT (1948), https://frank.pocnet.net/sheets/049/6/6SJ7.pdf (tools/refit_reference_models.py)"
     },
     "6AC7": {
-      "aliases": [
-        "1852",
-        "6J4",
-        "6Ж4",
-        "6F10",
-        "6AC7GT",
-        "1511",
-        "VR136"
-      ],
       "topology": "pentode",
       "koren": {
-        "mu": 30.0,
-        "ex": 1.35,
-        "kg1": 700.0,
-        "kg2": 4000.0,
-        "kp": 150.0,
-        "kvb": 24.0
+        "mu": 53.19,
+        "ex": 1.364,
+        "kg1": 356.1,
+        "kg2": 397.3,
+        "kp": 165.8,
+        "kvb": 15.44
       },
       "caps_pF": {
         "ccg1": 11.0,
@@ -957,20 +911,17 @@
       },
       "rgi": 2000,
       "vct": 0.0,
-      "source": "Estimated from datasheet curves (unverified — needs fit on real tube). RCA 6AC7 / 1852 sharp-cutoff RF pentode, single-ended metal octal (no top cap — g1 on base pin 5, same construction family as 6SJ7). Soviet equivalent: 6Ж4 / 6J4 / 6F10. Typical Ua=300V, Ug2=150V, Ug1=-2V, Rk=160Ω → Ia=10mA, Ig2=2.5mA, gm=9mA/V. Refs: frank.pocnet.net/sheets/127/6/6AC7.pdf (RCA), eandc.ru/pdf/lampa/6j4.pdf (Soviet 6Ж4)."
+      "source": "Koren set: curves of Tube_IM.lib 6J4, level of General Electric 6AC7 ET-T263A (1952), https://frank.pocnet.net/sheets/093/6/6AC7.pdf (tools/refit_reference_models.py)"
     },
     "6P1P": {
-      "aliases": [
-        "6П1П"
-      ],
       "topology": "pentode",
       "koren": {
-        "mu": 12.0,
-        "ex": 1.35,
-        "kg1": 900.0,
-        "kg2": 4500.0,
-        "kp": 200.0,
-        "kvb": 48.0
+        "mu": 11.03,
+        "ex": 1.259,
+        "kg1": 1320.0,
+        "kg2": 4119.0,
+        "kp": 55.53,
+        "kvb": 20.63
       },
       "caps_pF": {
         "ccg1": 8.0,
@@ -982,33 +933,29 @@
       },
       "rgi": 1000,
       "vct": 0.0,
-      "source": "Estimated from datasheet curves"
+      "source": "Koren set: curves of Reefman's TubeLib.inc 6AQ5 and of the sheet, level of Soviet handbook page 6P1P, 6P1P-EV (eandc.ru reprint), https://eandc.ru/pdf/lampa/6p1p.pdf (tools/refit_reference_models.py)"
     },
     "EL90": {
-      "aliases": [
-        "6AQ5",
-        "6005"
-      ],
       "topology": "pentode",
       "koren": {
-        "mu": 12.0,
-        "ex": 1.35,
-        "kg1": 1250.0,
-        "kg2": 4500.0,
-        "kp": 200.0,
-        "kvb": 40.0
+        "mu": 9.495,
+        "ex": 1.411,
+        "kg1": 2753.0,
+        "kg2": 9086.0,
+        "kp": 62.96,
+        "kvb": 20.08
       },
       "caps_pF": {
         "ccg1": 8.0,
         "ccg2": 0.0,
         "cpg1": 0.4,
         "cg1g2": 0.0,
-        "ccp": 9.0,
-        "_source": "Philips EL90 datasheet, frank.pocnet.net/sheets/127/6/6AQ5.pdf"
+        "ccp": 8.5,
+        "_source": "Tung-Sol 6AQ5/6AQ5A (1959), p. 1, https://frank.pocnet.net/sheets/127/6/6AQ5.pdf"
       },
       "rgi": 1000,
       "vct": 0.0,
-      "source": "Estimated from datasheet curves",
+      "source": "Koren set: curves of Reefman's TubeLib.inc 6AQ5, level of Tung-Sol 6AQ5/6AQ5A (1959), https://frank.pocnet.net/sheets/127/6/6AQ5.pdf (tools/refit_reference_models.py)",
       "reefman": {
         "type": "BTetrodeDE",
         "mu": 10.41,
@@ -1029,60 +976,55 @@
       }
     },
     "EL95": {
-      "aliases": [
-        "6DL5"
-      ],
       "topology": "pentode",
       "koren": {
-        "mu": 17.0,
-        "ex": 1.35,
-        "kg1": 1000.0,
-        "kg2": 4500.0,
-        "kp": 300.0,
-        "kvb": 48.0
+        "mu": 18.27,
+        "ex": 1.319,
+        "kg1": 1059.0,
+        "kg2": 1725.0,
+        "kp": 95.61,
+        "kvb": 20.63
       },
       "caps_pF": {
-        "ccg1": 7.5,
+        "ccg1": 5.3,
         "ccg2": 0.0,
-        "cpg1": 0.5,
+        "cpg1": 0.4,
         "cg1g2": 0.0,
-        "ccp": 4.5,
-        "_source": "Philips EL95 datasheet, frank.pocnet.net/sheets/030/e/EL95.pdf"
+        "ccp": 3.5,
+        "_source": "Philips EL95 (1957), p. 1, https://frank.pocnet.net/sheets/030/e/EL95.pdf, the grid to anode value an upper bound"
       },
       "rgi": 1000,
       "vct": 0.0,
-      "source": "Estimated from datasheet curves"
+      "source": "Koren set: curves of the sheet, level of Philips EL95 (1957), https://frank.pocnet.net/sheets/030/e/EL95.pdf (tools/refit_reference_models.py)"
     },
     "PCL86_triode": {
-      "aliases": [],
       "topology": "triode",
       "koren": {
-        "mu": 44.0,
-        "ex": 1.3,
-        "kg1": 700.0,
-        "kp": 350.0,
-        "kvb": 300.0
+        "mu": 108.1,
+        "ex": 1.0,
+        "kg1": 941.7,
+        "kp": 726.3,
+        "kvb": 4979.0
       },
       "caps_pF": {
         "ccg": 2.3,
         "cgp": 1.4,
-        "ccp": 1.5,
-        "_source": "Philips PCL86 datasheet, frank.pocnet.net/sheets/030/p/PCL86.pdf"
+        "ccp": 2.5,
+        "_source": "Philips PCL86 (1968-69), p. 2, https://frank.pocnet.net/sheets/010/p/PCL86.pdf"
       },
       "rgi": 2000,
       "vct": 0.0,
-      "source": "Estimated from datasheet curves"
+      "source": "Koren set: curves of Reefman's TubeLib.inc PCL86_C, level of Philips PCL86 (1968-69), https://frank.pocnet.net/sheets/010/p/PCL86.pdf (tools/refit_reference_models.py)"
     },
     "PCL86_pentode": {
-      "aliases": [],
       "topology": "pentode",
       "koren": {
-        "mu": 20.0,
-        "ex": 1.35,
-        "kg1": 800.0,
-        "kg2": 4500.0,
-        "kp": 280.0,
-        "kvb": 48.0
+        "mu": 23.71,
+        "ex": 1.249,
+        "kg1": 463.9,
+        "kg2": 867.8,
+        "kp": 123.8,
+        "kvb": 15.17
       },
       "caps_pF": {
         "ccg1": 10.0,
@@ -1090,11 +1032,11 @@
         "cpg1": 0.4,
         "cg1g2": 0.0,
         "ccp": 0.0,
-        "_source": "Philips PCL86 datasheet, frank.pocnet.net/sheets/030/p/PCL86.pdf"
+        "_source": "Philips PCL86 (1968-69), p. 2, https://frank.pocnet.net/sheets/010/p/PCL86.pdf, the grid to anode value an upper bound; that of the anode to the rest is not printed"
       },
       "rgi": 1000,
       "vct": 0.0,
-      "source": "Estimated from datasheet curves",
+      "source": "Koren set: curves of Reefman's TubeLib.inc PCL86_L, level of Philips PCL86 (1968-69), https://frank.pocnet.net/sheets/010/p/PCL86.pdf (tools/refit_reference_models.py)",
       "reefman": {
         "type": "BTetrodeDE",
         "mu": 22.9,
@@ -1115,78 +1057,74 @@
       }
     },
     "ECL86_triode": {
-      "aliases": [],
       "topology": "triode",
       "koren": {
-        "mu": 44.0,
-        "ex": 1.3,
-        "kg1": 700.0,
-        "kp": 350.0,
-        "kvb": 300.0
+        "mu": 112.2,
+        "ex": 1.0,
+        "kg1": 852.1,
+        "kp": 677.0,
+        "kvb": 5041.0
       },
       "caps_pF": {
-        "ccg": 1.8,
-        "cgp": 0.9,
-        "ccp": 1.5,
-        "_source": "Philips ECL86 datasheet, frank.pocnet.net/sheets/030/e/ECL86.pdf"
+        "ccg": 2.3,
+        "cgp": 1.4,
+        "ccp": 2.5,
+        "_source": "Philips ECL86 (1970), p. 2, https://frank.pocnet.net/sheets/010/e/ECL86.pdf"
       },
       "rgi": 2000,
       "vct": 0.0,
-      "source": "Estimated from datasheet curves"
+      "source": "Koren set: curves of Reefman's TubeLib.inc PCL86_C, level of Philips ECL86 (1970), https://frank.pocnet.net/sheets/010/e/ECL86.pdf (tools/refit_reference_models.py)"
     },
     "ECL86_pentode": {
-      "aliases": [],
       "topology": "pentode",
       "koren": {
-        "mu": 20.0,
-        "ex": 1.35,
-        "kg1": 800.0,
-        "kg2": 4500.0,
-        "kp": 280.0,
-        "kvb": 48.0
+        "mu": 22.7,
+        "ex": 1.243,
+        "kg1": 485.5,
+        "kg2": 884.2,
+        "kp": 149.2,
+        "kvb": 18.7
       },
       "caps_pF": {
-        "ccg1": 5.5,
+        "ccg1": 10.0,
         "ccg2": 0.0,
-        "cpg1": 0.5,
+        "cpg1": 0.4,
         "cg1g2": 0.0,
-        "ccp": 3.0,
-        "_source": "Philips ECL86 datasheet, frank.pocnet.net/sheets/030/e/ECL86.pdf"
+        "ccp": 0.0,
+        "_source": "Philips ECL86 (1970), p. 2, https://frank.pocnet.net/sheets/010/e/ECL86.pdf, the grid to anode value an upper bound; that of the anode to the rest is not printed"
       },
       "rgi": 1000,
       "vct": 0.0,
-      "source": "Estimated from datasheet curves"
+      "source": "Koren set: curves of Reefman's TubeLib.inc PCL86_L, level of Philips ECL86 (1970), https://frank.pocnet.net/sheets/010/e/ECL86.pdf (tools/refit_reference_models.py)"
     },
     "ECL82_triode": {
-      "aliases": [],
       "topology": "triode",
       "koren": {
-        "mu": 50.0,
-        "ex": 1.3,
-        "kg1": 800.0,
-        "kp": 400.0,
-        "kvb": 300.0
+        "mu": 82.35,
+        "ex": 1.0,
+        "kg1": 698.6,
+        "kp": 414.2,
+        "kvb": 5139.0
       },
       "caps_pF": {
-        "ccg": 2.0,
-        "cgp": 1.0,
-        "ccp": 1.5,
-        "_source": "Philips ECL82 datasheet, frank.pocnet.net/sheets/030/e/ECL82.pdf"
+        "ccg": 2.7,
+        "cgp": 4.4,
+        "ccp": 4.3,
+        "_source": "Philips ECL82 (1969), p. 2, https://frank.pocnet.net/sheets/010/e/ECL82.pdf"
       },
       "rgi": 2000,
       "vct": 0.0,
-      "source": "Estimated from datasheet curves"
+      "source": "Koren set: curves of Reefman's TubeLib.inc ECL82_C, level of Philips ECL82 (1969), https://frank.pocnet.net/sheets/010/e/ECL82.pdf (tools/refit_reference_models.py)"
     },
     "ECL82_pentode": {
-      "aliases": [],
       "topology": "pentode",
       "koren": {
-        "mu": 18.0,
-        "ex": 1.35,
-        "kg1": 850.0,
-        "kg2": 4500.0,
-        "kp": 250.0,
-        "kvb": 48.0
+        "mu": 10.2,
+        "ex": 1.208,
+        "kg1": 560.8,
+        "kg2": 853.2,
+        "kp": 54.06,
+        "kvb": 22.67
       },
       "caps_pF": {
         "ccg1": 9.3,
@@ -1194,11 +1132,11 @@
         "cpg1": 0.3,
         "cg1g2": 0.0,
         "ccp": 8.0,
-        "_source": "Svetlana 6BM8/ECL82 datasheet, frank.pocnet.net/sheets/030/e/ECL82.pdf"
+        "_source": "Philips ECL82 (1969), p. 2, https://frank.pocnet.net/sheets/010/e/ECL82.pdf, the grid to anode value an upper bound"
       },
       "rgi": 1000,
       "vct": 0.0,
-      "source": "Estimated from datasheet curves",
+      "source": "Koren set: curves of Reefman's TubeLib.inc ECL82_L, level of Philips ECL82 (1956), https://frank.pocnet.net/sheets/030/e/ECL82.pdf (tools/refit_reference_models.py)",
       "reefman": {
         "type": "BTetrodeD",
         "mu": 11.49,
@@ -1219,9 +1157,6 @@
       }
     },
     "6550": {
-      "aliases": [
-        "6550A"
-      ],
       "topology": "pentode",
       "koren": {
         "mu": 7.9,
@@ -1232,10 +1167,12 @@
         "kvb": 24.0
       },
       "caps_pF": {
-        "ccg": 14.0,
-        "cgp": 0.85,
+        "ccg1": 14.0,
+        "ccg2": 0.0,
+        "cpg1": 0.85,
+        "cg1g2": 0.0,
         "ccp": 12.0,
-        "_source": "Koren tube.lib"
+        "_source": "RCA 6550 (1962), p. 1, https://frank.pocnet.net/sheets/049/6/6550.pdf"
       },
       "rgi": 1000,
       "vct": 0.0,
@@ -1246,9 +1183,6 @@
       "testable": false
     },
     "300B": {
-      "aliases": [
-        "WE300B"
-      ],
       "topology": "triode",
       "koren": {
         "mu": 3.95,
@@ -1258,10 +1192,10 @@
         "kvb": 300.0
       },
       "caps_pF": {
-        "ccg": 2.3,
-        "cgp": 2.2,
-        "ccp": 1.0,
-        "_source": "Koren tube.lib (adj. for pin proximity)"
+        "ccg": 9.0,
+        "cgp": 15.0,
+        "ccp": 4.3,
+        "_source": "Western Electric 300A/300B (1939), p. 2, http://www.tubebooks.org/tubedata/we300a_b.pdf"
       },
       "rgi": 1000,
       "vct": 0.0,
@@ -1272,9 +1206,6 @@
       "testable": false
     },
     "2A3": {
-      "aliases": [
-        "RCA 2A3"
-      ],
       "topology": "triode",
       "koren": {
         "mu": 4.2,
@@ -1284,10 +1215,10 @@
         "kvb": 300.0
       },
       "caps_pF": {
-        "ccg": 2.3,
-        "cgp": 2.2,
-        "ccp": 1.0,
-        "_source": "Koren tube.lib (adj. for pin proximity)"
+        "ccg": 7.5,
+        "cgp": 16.5,
+        "ccp": 5.5,
+        "_source": "RCA 2A3 (1947), p. 1, https://frank.pocnet.net/sheets/049/2/2A3.pdf"
       },
       "rgi": 2000,
       "vct": 0.0,
@@ -1298,11 +1229,6 @@
       "testable": false
     },
     "845": {
-      "aliases": [
-        "845A",
-        "845B",
-        "RCA 845"
-      ],
       "topology": "triode",
       "koren": {
         "mu": 5.355,
@@ -1315,7 +1241,7 @@
         "ccg": 6.0,
         "cgp": 13.5,
         "ccp": 6.5,
-        "_source": "chanmix51 LTspice gist"
+        "_source": "RCA 845 (1940), p. 1, https://frank.pocnet.net/sheets/049/8/845.pdf"
       },
       "rgi": 4000,
       "vct": 0.0,
@@ -1326,10 +1252,6 @@
       "testable": false
     },
     "211": {
-      "aliases": [
-        "VT-4C",
-        "VT4C"
-      ],
       "topology": "triode",
       "koren": {
         "mu": 12.0,
@@ -1339,10 +1261,10 @@
         "kvb": 249.72
       },
       "caps_pF": {
-        "ccg": 6.0,
+        "ccg": 5.4,
         "cgp": 14.0,
-        "ccp": 5.5,
-        "_source": "estimated from datasheet"
+        "ccp": 4.8,
+        "_source": "RCA 211 (1950), p. 1, https://frank.pocnet.net/sheets/049/2/211.pdf"
       },
       "rgi": 2000,
       "vct": -2.52,
@@ -1353,9 +1275,6 @@
       "testable": false
     },
     "KT120": {
-      "aliases": [
-        "Tung-Sol KT120"
-      ],
       "topology": "pentode",
       "koren": {
         "mu": 9.14,
@@ -1365,6 +1284,14 @@
         "kp": 31.4,
         "kvb": 20.0
       },
+      "caps_pF": {
+        "ccg1": 29.0,
+        "ccg2": 0.0,
+        "cpg1": 1.8,
+        "cg1g2": 0.0,
+        "ccp": 10.0,
+        "_source": "Tung-Sol KT120 (undated), p. 1, https://www.tungsol.com/specs/kt120-tung-sol-specs-curves.pdf"
+      },
       "rgi": 1000,
       "vct": 0.0,
       "pa_max": 60.0,
@@ -1373,10 +1300,5 @@
       "source": "diyAudio community (New Sensor fitted)",
       "testable": false
     }
-  },
-  "section_map": {
-    "_comment": "Maps combo tube section suffixes to their parameter entries",
-    "ECC832_1": "12AT7",
-    "ECC832_2": "12AU7"
   }
 }

@@ -1,45 +1,39 @@
 """Export/reports failure visibility.
 
 Pins:
-- ML-114/115: Koren fitters return ``converged`` → ``ModelFitResult``;
-- ML-116: Koren pentode without Ig2 → ``koren_kg2_unfitted`` warning;
-- ML-111: same condition on the SPICE path → ``SpiceFitResult.warnings``;
-- ML-101: dempwolf triode without grid-region points →
+- Koren fitters return ``converged`` → ``ModelFitResult``;
+- Koren pentode without Ig2 → ``no_ig2`` warning;
+- same condition on the SPICE path → ``SpiceFitResult.warnings``;
+- dempwolf triode without grid-region points →
   ``dempwolf_grid_defaults`` warning;
-- ML-079: combined-export homogeneity (mixed modes BLOCK, mixed types
+- combined-export homogeneity (mixed modes BLOCK, mixed types
   warn + Yes/No — deliberate hybrid policy);
-- ML-117: .utd matrix holes counted and surfaced via ``stats``;
-- ML-087: fit verdict/alerts survive the dialog's accept();
-- i18n keys exist in ALL locales for every new code.
+- .utd matrix holes counted and surfaced via ``stats``;
+- what is wrong with a fit survives the dialog's accept(): the model has it.
 """
 
 from __future__ import annotations
 
-import json
-import sys
-from pathlib import Path
 from typing import Dict, List
-from unittest.mock import MagicMock
 
 import pytest
 
-from i18n_setup import available_locales
+from i18n_setup import t
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(PROJECT_ROOT))
-
-import i18n_setup
 from lm19.constants import (
     TOPOLOGY_PENTODE,
     TOPOLOGY_TRIODE,
+    TOPOLOGY_TRIODE_CONNECTED,
 )
 from lm19.tube_model_base import (
+    MODEL_TYPE_DEMPWOLF,
     MODEL_TYPE_KOREN,
     MODEL_WARN_DEMPWOLF_GRID_DEFAULTS,
-    MODEL_WARN_KOREN_KG2_UNFITTED,
+    MODEL_WARN_NO_IG2,
+    fit_warnings_of,
 )
-
-i18n_setup.setup("en")
+from lm19.utracer_export import UTD_OUTPUT
+from tests._sim_rig import wait_for
 
 
 def _pentode_points(with_ig2: bool) -> List[Dict]:
@@ -50,7 +44,7 @@ def _pentode_points(with_ig2: bool) -> List[Dict]:
     return [{k: v for k, v in p.items() if k != "ig2"} for p in pts]
 
 
-# ── ML-114/115: converged propagation ────────────────────────────────
+# ── converged propagation ────────────────────────────────────────────
 
 class TestKorenConvergedPropagation:
 
@@ -73,43 +67,39 @@ class TestKorenConvergedPropagation:
         assert result.converged is True
 
     def test_forced_false_propagates(self, monkeypatch):
-        """Mutation-audit-style pin: a hardwired ``converged=True``
-        (the pre-fix behaviour) is indistinguishable from propagation on
-        clean data — force the fitter to report False and require it to
-        reach the result."""
-        import lm19.spice_export as se
+        """A hardwired ``converged=True`` looks like the fitter's own word on
+        clean data: here the fitter says False, and the result must too."""
+        import lm19.tube_sim as tube_sim
         from lm19.tube_sim import fit_koren, quick_triode
-        orig = se._fit_koren_scipy
+        orig = tube_sim._fit_koren_scipy
         monkeypatch.setattr(
-            se, "_fit_koren_scipy",
+            tube_sim, "_fit_koren_scipy",
             lambda *a, **k: (*orig(*a, **k)[:2], False))
         _, pts = quick_triode("12AU7")
         result = fit_koren(pts, topology=TOPOLOGY_TRIODE)
         assert result.converged is False
 
 
-# ── ML-116: kg2 unfitted warning ─────────────────────────────────────
+# ── a screen nobody has read the current of ──────────────────────────
 
-class TestKorenKg2Unfitted:
+class TestKorenWithoutIg2:
 
     def test_no_ig2_warns(self):
         from lm19.tube_sim import fit_koren
         result = fit_koren(_pentode_points(with_ig2=False),
                            topology=TOPOLOGY_PENTODE)
-        codes = {w["code"] for w in result.warnings}
-        assert MODEL_WARN_KOREN_KG2_UNFITTED in codes
+        assert [w["code"] for w in result.warnings] == [MODEL_WARN_NO_IG2]
 
     def test_with_ig2_no_warning(self):
         from lm19.tube_sim import fit_koren
         result = fit_koren(_pentode_points(with_ig2=True),
                            topology=TOPOLOGY_PENTODE)
-        codes = {w["code"] for w in result.warnings}
-        assert MODEL_WARN_KOREN_KG2_UNFITTED not in codes
+        assert result.warnings == []
 
 
-# ── ML-111: SPICE export path warning ────────────────────────────────
+# ── SPICE export path warning ────────────────────────────────────────
 
-class TestSpiceExportKg2Warning:
+class TestSpiceExportWithoutIg2:
 
     def test_export_without_ig2_flags_result(self, tmp_path):
         from lm19.spice_export import fit_and_export_spice
@@ -117,7 +107,7 @@ class TestSpiceExportKg2Warning:
         result = fit_and_export_spice(
             path, "EL84", _pentode_points(with_ig2=False),
             topology=TOPOLOGY_PENTODE, model_type=MODEL_TYPE_KOREN)
-        assert "kg2_unfitted" in result.warnings
+        assert [w["code"] for w in result.warnings] == [MODEL_WARN_NO_IG2]
 
     def test_export_with_ig2_clean(self, tmp_path):
         from lm19.spice_export import fit_and_export_spice
@@ -128,7 +118,7 @@ class TestSpiceExportKg2Warning:
         assert result.warnings == []
 
 
-# ── ML-101: dempwolf grid defaults warning ───────────────────────────
+# ── dempwolf grid defaults warning ───────────────────────────────────
 
 class TestDempwolfGridDefaults:
 
@@ -144,7 +134,7 @@ class TestDempwolfGridDefaults:
         assert MODEL_WARN_DEMPWOLF_GRID_DEFAULTS in codes
 
 
-# ── ML-079: combined homogeneity (hybrid) ────────────────────────────
+# ── combined homogeneity (hybrid) ────────────────────────────────────
 
 class TestCombinedHomogeneity:
 
@@ -161,14 +151,16 @@ class TestCombinedHomogeneity:
 
     def test_mixed_modes_blocked(self, tab, monkeypatch):
         from PySide6.QtWidgets import QMessageBox
-        shown = {}
+        shown = []
         monkeypatch.setattr(
             QMessageBox, "warning",
-            staticmethod(lambda *a: shown.setdefault("warned", True)))
-        ok = tab._check_combined_homogeneity(
-            [self._entry("EL84", "pentode"),
-             self._entry("EL84", "triode_connected")], "T")
-        assert ok is False and shown.get("warned")
+            staticmethod(lambda _parent, _title, text: shown.append(text)))
+        ok = tab.exports._may_be_merged(
+            [self._entry("EL84", TOPOLOGY_PENTODE),
+             self._entry("EL84", TOPOLOGY_TRIODE_CONNECTED)], "T")
+        # ... each mode in words, not by its code
+        assert ok is False and shown == [t("msg.Combined_mixed_modes", modes=", ".join(
+            f"{t(key)} (1)" for key in ("plot.Legend_mode_pentode", "plot.Legend_mode_triode_connected")))]
 
     def test_mixed_types_asks(self, tab, monkeypatch):
         from PySide6.QtWidgets import QMessageBox
@@ -180,10 +172,23 @@ class TestCombinedHomogeneity:
 
         monkeypatch.setattr(QMessageBox, "question",
                             staticmethod(fake_question))
-        ok = tab._check_combined_homogeneity(
-            [self._entry("EL84", "pentode"),
-             self._entry("6P14P", "pentode")], "T")
+        ok = tab.exports._may_be_merged(
+            [self._entry("EL84", TOPOLOGY_PENTODE),
+             self._entry("6P14P", TOPOLOGY_PENTODE)], "T")
         assert ok is False and asked.get("yes")
+
+    def test_mixed_types_go_on_when_the_user_says_yes(self, tab, monkeypatch):
+        """The twin of the question: a yes lets the export go on."""
+        from PySide6.QtWidgets import QMessageBox
+        asked = []
+        monkeypatch.setattr(
+            QMessageBox, "question",
+            staticmethod(lambda *a, **k: asked.append(1)
+                         or QMessageBox.StandardButton.Yes))
+        ok = tab.exports._may_be_merged(
+            [self._entry("EL84", TOPOLOGY_PENTODE),
+             self._entry("6P14P", TOPOLOGY_PENTODE)], "T")
+        assert ok is True and asked == [1]
 
     def test_homogeneous_passes_silently(self, tab, monkeypatch):
         from PySide6.QtWidgets import QMessageBox
@@ -193,13 +198,13 @@ class TestCombinedHomogeneity:
         monkeypatch.setattr(
             QMessageBox, "question",
             staticmethod(lambda *a, **k: pytest.fail("no dialog expected")))
-        ok = tab._check_combined_homogeneity(
-            [self._entry("EL84", "pentode"),
-             self._entry("EL84", "pentode")], "T")
+        ok = tab.exports._may_be_merged(
+            [self._entry("EL84", TOPOLOGY_PENTODE),
+             self._entry("EL84", TOPOLOGY_PENTODE)], "T")
         assert ok is True
 
 
-# ── ML-117: .utd holes counter ───────────────────────────────────────
+# ── .utd holes counter ───────────────────────────────────────────────
 
 class TestUtdHoles:
 
@@ -212,7 +217,7 @@ class TestUtdHoles:
             {"ua": 100.0, "ug1": -4.0, "ia": 5.0, "ig2": 0.0},
         ]
         stats: Dict[str, int] = {}
-        format_utd(pts, fmt="output", stats=stats)
+        format_utd(pts, fmt=UTD_OUTPUT, stats=stats)
         assert stats["utd_matrix_holes"] == 1
 
     def test_full_grid_no_holes(self):
@@ -224,53 +229,40 @@ class TestUtdHoles:
             {"ua": 200.0, "ug1": -4.0, "ia": 12.0, "ig2": 0.0},
         ]
         stats: Dict[str, int] = {}
-        format_utd(pts, fmt="output", stats=stats)
+        format_utd(pts, fmt=UTD_OUTPUT, stats=stats)
         assert stats["utd_matrix_holes"] == 0
 
 
-# ── ML-087: verdict survives accept ──────────────────────────────────
+# ── verdict survives accept ──────────────────────────────────────────
 
 class TestFitVerdictSurvivesAccept:
 
-    def test_fit_sets_verdict_and_alerts(self, qapp, monkeypatch):
+    @pytest.mark.parametrize("model_type, not_fitted", [
+        (MODEL_TYPE_KOREN, []),
+        # (a scan that ends at 0 V says nothing of the grid current)
+        (MODEL_TYPE_DEMPWOLF, [MODEL_WARN_DEMPWOLF_GRID_DEFAULTS]),
+    ])
+    def test_the_model_takes_what_is_wrong_with_it_along(
+            self, qapp, monkeypatch, model_type, not_fitted):
+        """A clean scan of a triode: what is told of the fit is what it had
+        no data for, and nothing else."""
         from app.model_dialog import ModelDialog
+        from app.model_words import fit_warning_lines
         from lm19.tube_sim import quick_triode
         _, pts = quick_triode("12AU7")
         dlg = ModelDialog(points=pts, is_triode=True)
         accepted = {}
         monkeypatch.setattr(ModelDialog, "accept",
                             lambda self: accepted.setdefault("yes", True))
+        # (which model stands first in the list is the order of the imports)
+        chosen = dlg.model_type_combo
+        chosen.setCurrentIndex(chosen.findData(model_type))
         dlg.fit_radio.setChecked(True)
-        # koren is index 0 in MODEL_REGISTRY
         dlg._on_accept()
+        wait_for(lambda: dlg._fit_worker is None)
         assert accepted.get("yes")
-        assert dlg.fit_verdict  # non-empty one-line verdict
-        # clean synthetic triode fit → no degradation alerts
-        assert dlg.fit_alerts == []
-
-
-# ── i18n coverage for all new codes ──────────────────────────────────
-
-class TestExportI18nKeys:
-
-    MODEL_CODES = (MODEL_WARN_KOREN_KG2_UNFITTED,
-                   MODEL_WARN_DEMPWOLF_GRID_DEFAULTS)
-    MSG_KEYS = ("Spice_warn_kg2_unfitted", "Spice_series_empty",
-                "Spice_pp_tube_b_missing", "Combined_mixed_modes",
-                "Combined_mixed_types")
-
-    @pytest.mark.parametrize("locale", available_locales())
-    def test_keys_exist(self, locale):
-        data = json.loads(
-            (PROJECT_ROOT / "locales" / f"{locale}.json")
-            .read_text(encoding="utf-8"))
-        for code in self.MODEL_CODES:
-            assert f"warn_{code}" in data["model"], (locale, code)
-        for key in self.MSG_KEYS:
-            assert key in data["msg"], (locale, key)
-        assert "Export_holes" in data["utd"], locale
-        assert "Test_set_failed" in data["cal"], locale
-
-
-if __name__ == "__main__":
-    pytest.main([__file__, "-v"])
+        ((model, _grid, _label),) = dlg.results_multi()
+        warnings = fit_warnings_of(model)
+        assert [w["code"] for w in warnings] == not_fitted
+        verdict, *told = dlg.fit_info.text().splitlines()
+        assert verdict and told == fit_warning_lines(warnings)

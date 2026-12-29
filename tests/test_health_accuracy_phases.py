@@ -9,84 +9,85 @@ Every phase writes to the hardware or changes what a later phase
 measures, so the call-site pins matter as much as the unit pins.
 """
 
-import sys
-from pathlib import Path
-from types import SimpleNamespace
+import dataclasses
 from unittest.mock import MagicMock
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-
-from lm19.calibration import CalibrationData, IA_HW_SCALE  # noqa: E402
-from lm19.constants import TOPOLOGY_PENTODE  # noqa: E402
-from lm19.protocol import decode_ug1, encode_ih, encode_uh  # noqa: E402
-from lm19.scan.exceptions import HealthProtectionError  # noqa: E402
-from lm19.health import (  # noqa: E402
+from i18n_setup import t
+from lm19.app_config import AppConfig
+from lm19.calibration import CalibrationData, IA_HW_SCALE
+from lm19.constants import TOPOLOGY_PENTODE, VERDICT_GOOD
+from lm19.protocol import decode_ug1, encode_uh
+from lm19.scan.exceptions import HealthProtectionError
+from lm19.health import (
     BIAS_SERVO_DISABLED,
     BIAS_SERVO_NO_REFERENCE,
     BIAS_SERVO_OK,
-    BIAS_SERVO_STATUSES,
     BIAS_SERVO_UNREACHABLE,
     EMISSION_MODE_SINGLE,
     EMISSION_MODE_SWEEP,
     EMISSION_MODES,
-    _HwState,
-    _emission_ratio_grid,
-    _emission_sensitivity,
-    _find_emission_knee,
-    _run_emission,
-    _servo_ug1_to_ref_ia,
+    plateau_steepest,
+    recorded_reserve,
     run_health_test,
+    EMISSION_VERDICT_WEAKENED,
 )
-from test_health_logic import _FakeClient, _cfg, _lamp  # noqa: E402
+from lm19.health_emission import EmissionOutcome, _run_emission
+from lm19.health_events import (
+    HEALTH_EVENT_BIAS_SERVO, HEALTH_EVENT_BIAS_SERVO_ACCEPT, HEALTH_EVENT_EMISSION_SWEEP,
+    HEALTH_EVENT_LIVE_POINT,
+)
+from lm19.health_index import Measured, ReferenceValues, _emission_sensitivity
+from lm19.health_knee import _classify_emission_curve, _find_emission_knee, _sweep_needs_extension
+from lm19.health_refs import REFERENCE_SOURCE_DATASHEET
+from lm19.health_servo import BIAS_SERVO_STATUSES, ServoOutcome, _servo_ug1_to_ref_ia
+from lm19.health_targets import _emission_ratio_grid
+from lm19.health_tester import HealthRun
+from typing import List
+from tests._health_panel import plan_box, result_panel
+from tests._health_rig import FakeClient, a_run, health_config, health_lamp, make_health_tab, set_to
+
+pytestmark = pytest.mark.usefixtures("qapp", "no_waiting")
 
 
-@pytest.fixture(autouse=True)
-def _instant_heater_settle(monkeypatch):
-    """Zero the heater settle pace for every test in this module.
+class _TiredClient(FakeClient):
+    """The device with a tired EL84, the one the servo is for: 26 mA where
+    the sheet has 48, and 6 mA/V of its 11."""
 
-    The heater settle is paced by module constants (not config keys), so
-    ``_cfg()`` cannot zero it the way it zeroes the ua/ug1/ug2 settles —
-    an emission sweep then sleeps ~0.55 s per heater step for real, and
-    any test running two sweeps overruns the global per-test timeout.
-    The swept clients are static in ``uh``, so settle time carries no
-    information here."""
-    import lm19.health as _health_mod
-    monkeypatch.setattr(_health_mod, "_UH_SETTLE_BASE_S", 0.0)
-    monkeypatch.setattr(_health_mod, "_UH_SETTLE_PER_VOLT_S", 0.0)
+    IA_MA, S_MA_V, R_KOHM = 26.2, 6.0, 25.0
 
 
 def _lamp_with(topology=TOPOLOGY_PENTODE, **over):
-    """A LampConfig copy with fields the shared ``_lamp`` helper leaves unset."""
+    """A LampConfig copy with fields the shared ``health_lamp`` helper leaves unset."""
     import dataclasses
-    return dataclasses.replace(_lamp(topology), **over)
+    return dataclasses.replace(health_lamp(topology), **over)
 
 
-def _hw(client, calibration=None):
-    cal = calibration or CalibrationData()
-    from lm19.protocol import decode_uh
-    return _HwState(
-        prev_ua=float(client.get_param("Ua", real=True)),
-        prev_ug1=float(decode_ug1(client.get_param("Ug1", real=True))),
-        prev_ug2=float(client.get_param("Ug2", real=True)),
-        prev_uh=decode_uh(client.get_param("Uh", real=True)),
-    )
+def _under_way(client, cfg=None, lamp=None, points=None, **more) -> HealthRun:
+    """A test of the tube in this device, its outputs standing where they do."""
+    return a_run(
+        client, lamp, cfg=cfg,
+        ua=float(client.get_param("Ua", real=True)),
+        ug1=float(decode_ug1(client.get_param("Ug1", real=True))),
+        ug2=float(client.get_param("Ug2", real=True)),
+        points=points if points is not None else [], **more)
 
 
 def _servo(client, *, ref_ia, target_ug1, ia_at_target, cfg=None, lamp=None,
-           enabled=True, points=None, progress=None, stop=None):
-    cfg = cfg or _cfg()
-    lamp = lamp or _lamp(TOPOLOGY_PENTODE)
+           enabled=True, points=None, progress=None, stop=None, ug1_top=0.0) -> ServoOutcome:
     return _servo_ug1_to_ref_ia(
-        client, cfg, CalibrationData(), lamp, _hw(client),
-        ref_ia=ref_ia, target_ug1=target_ug1, ia_at_target=ia_at_target,
-        point_at_target={"ia": ia_at_target, "ug1": target_ug1, "ua": 250.0},
-        ug2_mode=TOPOLOGY_PENTODE, lamp_id="L1", enabled=enabled,
-        measurement_points=points if points is not None else [],
-        progress=progress, stop=stop,
-    )
+        _under_way(client, cfg, lamp, points, progress=progress, stop=stop),
+        ref_ia=ref_ia, target_ug1=target_ug1, ug1_top=ug1_top, enabled=enabled,
+        point_at_target={"ia": ia_at_target, "ug1": target_ug1, "ua": 250.0})
+
+
+def _emission(client, cfg, uh_ratio=0.8, points=None, progress=None, stop=None, **plan) -> EmissionOutcome:
+    """The emission test alone, on the EL84 of the card; ``plan`` -- what else
+    its plan says of it."""
+    return _run_emission(
+        _under_way(client, cfg, points=points, progress=progress, stop=stop),
+        set_to(health_lamp(TOPOLOGY_PENTODE), 250.0, -7.3, 250.0, emission={"uh_ratio": uh_ratio, **plan}), 1)
 
 
 def _ia_of(client, ua, ug1, ug2=250.0):
@@ -102,9 +103,26 @@ def _ia_of(client, ua, ug1, ug2=250.0):
 # ===========================================================================
 
 
+class TestTheHeaterOfAnEmissionStep:
+    """It is lowered, never raised: the field of the tab ends at 1.00, and a plan
+    or a config that says more does not reach the tube."""
+
+    @pytest.mark.parametrize("mode", sorted(EMISSION_MODES))
+    @pytest.mark.parametrize("plan, config", [({"uh_ratio": 1.2}, {}), ({}, {"health_emission_uh_ratio": 3.0})],
+                             ids=["by the plan", "by the config"])
+    def test_goes_no_higher_than_its_whole(self, mode, plan, config):
+        from lm19.protocol import decode_uh
+        client, lamp = _KneeClient(), health_lamp(TOPOLOGY_PENTODE)
+        client.set_param = MagicMock(side_effect=client.set_param)
+        _run_emission(_under_way(client, health_config(health_emission_stable_min_s=0, **config)),
+                      set_to(lamp, 250.0, -7.3, 250.0, emission={"mode": mode, **plan}), 1)
+        told = [decode_uh(call.args[1]) for call in client.set_param.call_args_list if call.args[0] == "Uh"]
+        assert told and max(told) == pytest.approx(lamp.uh)
+
+
 class TestBiasServoConvergence:
     def _prepared(self):
-        client = _FakeClient()
+        client = _TiredClient()
         client.state["Ua"] = 250
         client.state["Ug2"] = 250
         return client
@@ -113,23 +131,42 @@ class TestBiasServoConvergence:
         client = self._prepared()
         target_ug1 = -7.0
         ia_at_target = _ia_of(client, 250.0, target_ug1)
-        ref_ia = ia_at_target + 6.0  # needs a less negative bias
+        # needs a less negative bias; a step of the walk passes it by 0.8 mA
+        ref_ia = ia_at_target + 3.8
         res = _servo(client, ref_ia=ref_ia, target_ug1=target_ug1,
                      ia_at_target=ia_at_target)
-        assert res["status"] == BIAS_SERVO_OK
-        assert res["ia"] == pytest.approx(ref_ia, abs=1.0)
-        assert res["bias_shift_v"] > 0.0  # less negative
+        assert res.status == BIAS_SERVO_OK
+        assert res.ia == pytest.approx(ref_ia, abs=AppConfig().health_bias_servo_tol_ma)
+        assert res.bias_shift_v > 0.0  # less negative
 
     def test_converges_downward_when_current_is_high(self):
         client = self._prepared()
         target_ug1 = -7.0
         ia_at_target = _ia_of(client, 250.0, target_ug1)
-        ref_ia = ia_at_target - 6.0  # needs a more negative bias
+        ref_ia = ia_at_target - 3.8  # needs a more negative bias
         res = _servo(client, ref_ia=ref_ia, target_ug1=target_ug1,
                      ia_at_target=ia_at_target)
-        assert res["status"] == BIAS_SERVO_OK
-        assert res["ia"] == pytest.approx(ref_ia, abs=1.0)
-        assert res["bias_shift_v"] < 0.0  # more negative
+        assert res.status == BIAS_SERVO_OK
+        assert res.ia == pytest.approx(ref_ia, abs=AppConfig().health_bias_servo_tol_ma)
+        assert res.bias_shift_v < 0.0  # more negative
+
+    def test_a_stop_is_heard_before_the_next_probe(self):
+        """On the walk, and while its last step is halved: the readings went on
+        to the end of either, with the tube under its voltages."""
+        def went(stop_after=None):
+            client, probes = self._prepared(), []
+            ia = _ia_of(client, 250.0, -7.0)
+            try:
+                _servo(client, ref_ia=ia + 11.3, target_ug1=-7.0, ia_at_target=ia,
+                       progress=lambda e: probes.append(e["ug1"]) if e["event"] == HEALTH_EVENT_BIAS_SERVO else None,
+                       stop=lambda: len(probes) == stop_after)
+            except RuntimeError:
+                return len(probes), "stopped"
+            return len(probes), "to its end" if probes == sorted(probes) else "halved"
+
+        whole, how = went()
+        assert whole > 4 and how == "halved"
+        assert [went(n) for n in range(1, whole)] == [(n, "stopped") for n in range(1, whole)]
 
     def test_already_on_reference_writes_nothing(self):
         # Negative space: no hardware write at all when the OP already
@@ -140,8 +177,8 @@ class TestBiasServoConvergence:
         client.set_param = MagicMock(side_effect=client.set_param)
         res = _servo(client, ref_ia=ia_at_target, target_ug1=target_ug1,
                      ia_at_target=ia_at_target)
-        assert res["status"] == BIAS_SERVO_OK
-        assert res["bias_shift_v"] == pytest.approx(0.0)
+        assert res.status == BIAS_SERVO_OK
+        assert res.bias_shift_v == pytest.approx(0.0)
         assert client.set_param.call_count == 0
 
     def test_disabled_writes_nothing(self):
@@ -149,7 +186,7 @@ class TestBiasServoConvergence:
         client.set_param = MagicMock(side_effect=client.set_param)
         res = _servo(client, ref_ia=999.0, target_ug1=-7.0, ia_at_target=1.0,
                      enabled=False)
-        assert res["status"] == BIAS_SERVO_DISABLED
+        assert res.status == BIAS_SERVO_DISABLED
         assert client.set_param.call_count == 0
 
     @pytest.mark.parametrize("ref", [None, 0.0, -3.0])
@@ -157,7 +194,7 @@ class TestBiasServoConvergence:
         client = self._prepared()
         client.set_param = MagicMock(side_effect=client.set_param)
         res = _servo(client, ref_ia=ref, target_ug1=-7.0, ia_at_target=20.0)
-        assert res["status"] == BIAS_SERVO_NO_REFERENCE
+        assert res.status == BIAS_SERVO_NO_REFERENCE
         assert client.set_param.call_count == 0
 
     def test_unreachable_restores_plan_bias(self):
@@ -169,39 +206,25 @@ class TestBiasServoConvergence:
         ia_at_target = _ia_of(client, 250.0, target_ug1)
         res = _servo(client, ref_ia=ia_at_target + 500.0, target_ug1=target_ug1,
                      ia_at_target=ia_at_target,
-                     cfg=_cfg(health_bias_servo_max_shift_v=1.0))
-        assert res["status"] == BIAS_SERVO_UNREACHABLE
+                     cfg=health_config(health_bias_servo_max_shift_v=1.0))
+        assert res.status == BIAS_SERVO_UNREACHABLE
         assert decode_ug1(client.state["Ug1"]) == pytest.approx(target_ug1, abs=0.3)
-
-    def test_bracket_is_anchored_at_the_plan_bias(self):
-        # The root can only lie between the plan bias and the excursion
-        # edge; widening the bracket to the whole allowed range wastes
-        # iterations and, on a tight budget, fails to converge at all.
-        client = self._prepared()
-        target_ug1 = -7.0
-        ia_at_target = _ia_of(client, 250.0, target_ug1)
-        res = _servo(client, ref_ia=ia_at_target + 6.0, target_ug1=target_ug1,
-                     ia_at_target=ia_at_target,
-                     cfg=_cfg(health_bias_servo_max_iter=5,
-                              health_bias_servo_tol_ma=0.5,
-                              health_bias_servo_max_shift_v=3.0))
-        assert res["status"] == BIAS_SERVO_OK
 
     def test_no_headroom_is_unreachable(self):
         client = self._prepared()
         res = _servo(client, ref_ia=500.0, target_ug1=0.0, ia_at_target=1.0)
-        assert res["status"] == BIAS_SERVO_UNREACHABLE
+        assert res.status == BIAS_SERVO_UNREACHABLE
 
     def test_status_always_from_registry(self):
         client = self._prepared()
         ia = _ia_of(client, 250.0, -7.0)
         seen = {
             _servo(client, ref_ia=ia, target_ug1=-7.0, ia_at_target=ia,
-                   enabled=False)["status"],
-            _servo(client, ref_ia=None, target_ug1=-7.0, ia_at_target=ia)["status"],
-            _servo(client, ref_ia=ia, target_ug1=-7.0, ia_at_target=ia)["status"],
+                   enabled=False).status,
+            _servo(client, ref_ia=None, target_ug1=-7.0, ia_at_target=ia).status,
+            _servo(client, ref_ia=ia, target_ug1=-7.0, ia_at_target=ia).status,
             _servo(client, ref_ia=ia + 500.0, target_ug1=-7.0, ia_at_target=ia,
-                   cfg=_cfg(health_bias_servo_max_shift_v=1.0))["status"],
+                   cfg=health_config(health_bias_servo_max_shift_v=1.0)).status,
         }
         assert seen == set(BIAS_SERVO_STATUSES)
 
@@ -218,16 +241,28 @@ class TestBiasServoConvergence:
         assert [e for e in events if e.get("event") == "bias_servo"]
 
     def test_protection_trip_restores_safe_lock(self):
-        # Pa limit low enough that walking the bias up trips it. The tube
-        # must be left cut off, not at the tripping bias.
+        # The current of the tube runs away while its bias is walked up: the
+        # walk itself stops short of a trip. The tube must be left cut off,
+        # not at the tripping bias.
         client = self._prepared()
         target_ug1 = -7.0
         ia_at_target = _ia_of(client, 250.0, target_ug1)
-        cfg = _cfg(health_pa_safety_pct=1.0, ug1_after_stop=-24.0)
+        read, sent = client.get_param, client.set_param
+        opened: List[int] = []
+
+        def told(name: str, value: int) -> None:
+            opened.extend([1] if name == "Ug1" else [])
+            sent(name, value)
+
+        def runs_away(name: str, real: bool = False) -> int:
+            return read(name, real) * (3 if name == "Ia" and len(opened) >= 2 else 1)
+
+        client.set_param, client.get_param = told, runs_away
+        cfg = health_config(ug1_after_stop=-24.0)
         with pytest.raises(HealthProtectionError):
-            _servo(client, ref_ia=ia_at_target + 6.0, target_ug1=target_ug1,
-                   ia_at_target=ia_at_target, cfg=cfg,
-                   lamp=_lamp_with(pa_max=1.0))
+            _servo(client, ref_ia=ia_at_target + 12.0, target_ug1=target_ug1,
+                   ia_at_target=ia_at_target, cfg=cfg, lamp=_lamp_with(pa_max=12.0))
+        assert len(opened) >= 3
         assert decode_ug1(client.state["Ug1"]) == pytest.approx(-24.0, abs=0.3)
 
 
@@ -235,7 +270,7 @@ class TestBiasServoCallSite:
     """run_health_test must actually move the OP the servo found."""
 
     def _run(self, *, enabled, ref_ia):
-        client = _FakeClient()
+        client = _TiredClient()
         written = []
         orig = client.set_param
 
@@ -246,7 +281,7 @@ class TestBiasServoCallSite:
 
         client.set_param = spy
         m = run_health_test(
-            client=client, lamp=_lamp(TOPOLOGY_PENTODE), cfg=_cfg(),
+            client=client, lamp=health_lamp(TOPOLOGY_PENTODE), cfg=health_config(),
             calibration=CalibrationData(), lamp_id="L1", name="servo",
             reference_mode="type",
             reference={"reference": {"ia": ref_ia, "s": 11.0, "r": 40.0, "k": 19.0}},
@@ -258,11 +293,6 @@ class TestBiasServoCallSite:
             },
         )
         return m, written
-
-    def test_disabled_by_default_status_in_result(self):
-        m, _ = self._run(enabled=False, ref_ia=40.0)
-        assert m["health"]["bias_servo"]["status"] == BIAS_SERVO_DISABLED
-        assert m["health"]["metrics"]["bias_shift_v"] is None
 
     @staticmethod
     def _s_sweep_centre(measurement):
@@ -307,54 +337,53 @@ class TestEmissionSensitivity:
         # Ik = Ia + Ig2, not Ia alone: on a pentode the screen carries a
         # real share of the cathode current.
         res = _emission_sensitivity({"ia": 40.0, "ig2": 10.0},
-                                    self._lamp_with_ik_max(100.0), _cfg())
-        assert res["ratio"] == pytest.approx(0.50)
-        assert res["ik_op"] == pytest.approx(50.0)
+                                    self._lamp_with_ik_max(100.0), health_config())
+        assert res.ratio == pytest.approx(0.50)
+        assert res.ik_op == pytest.approx(50.0)
 
     def test_low_below_threshold(self):
         res = _emission_sensitivity({"ia": 20.0, "ig2": 0.0},
                                     self._lamp_with_ik_max(100.0),
-                                    _cfg(health_emission_min_ik_ratio=0.30))
-        assert res["low"] is True
+                                    health_config(health_emission_min_ik_ratio=0.30))
+        assert res.low is True
 
     def test_not_low_exactly_at_threshold(self):
         res = _emission_sensitivity({"ia": 30.0, "ig2": 0.0},
                                     self._lamp_with_ik_max(100.0),
-                                    _cfg(health_emission_min_ik_ratio=0.30))
-        assert res["low"] is False
+                                    health_config(health_emission_min_ik_ratio=0.30))
+        assert res.low is False
 
     def test_not_low_above_threshold(self):
         res = _emission_sensitivity({"ia": 60.0, "ig2": 0.0},
                                     self._lamp_with_ik_max(100.0),
-                                    _cfg(health_emission_min_ik_ratio=0.30))
-        assert res["low"] is False
+                                    health_config(health_emission_min_ik_ratio=0.30))
+        assert res.low is False
 
     def test_threshold_comes_from_config(self):
         point, lamp = {"ia": 40.0, "ig2": 0.0}, self._lamp_with_ik_max(100.0)
         assert _emission_sensitivity(point, lamp,
-                                     _cfg(health_emission_min_ik_ratio=0.30))["low"] is False
+                                     health_config(health_emission_min_ik_ratio=0.30)).low is False
         assert _emission_sensitivity(point, lamp,
-                                     _cfg(health_emission_min_ik_ratio=0.60))["low"] is True
+                                     health_config(health_emission_min_ik_ratio=0.60)).low is True
 
     def test_missing_ik_max_is_unknown_not_low(self):
         res = _emission_sensitivity({"ia": 1.0, "ig2": 0.0},
-                                    self._lamp_with_ik_max(None), _cfg())
-        assert res["ratio"] is None and res["low"] is False
+                                    self._lamp_with_ik_max(None), health_config())
+        assert res.ratio is None and res.low is False
 
     def test_flag_only_when_emission_ran(self):
         from lm19.health import _compute_scores
         lamp = _lamp_with(ia_max_limit=65.0)
-        refs = {"ia": 48.0, "s": 11.0, "r": 40.0, "k": 19.0,
-                "rh": None, "screen_ratio": 0.1, "emission_ratio": None}
+        refs = ReferenceValues(ia=48.0, s=11.0, r=40.0, k=19.0, screen_ratio=0.1)
         low_point = {"ia": 2.0, "ig2": 0.0, "uh": 6.3, "ih": 0.0}
-        kw = dict(ia_op=2.0, s=11.0, r=40.0, k=19.0, point_op=low_point,
-                  lamp=lamp, cfg=_cfg(), refs=refs)
-        on = _compute_scores(**kw, emission_enabled=True, ia80=9.0, ia100=10.0)
-        off = _compute_scores(**kw, emission_enabled=False, ia80=None, ia100=None)
-        assert on["emission_low_sensitivity"] is True
-        assert off["emission_low_sensitivity"] is False
+        without = Measured(ia_op=2.0, s=11.0, r=40.0, k=19.0, point_op=low_point)
+        with_it = dataclasses.replace(without, ia80=9.0, ia100=10.0)
+        on = _compute_scores(with_it, refs, lamp, health_config(), emission_enabled=True)
+        off = _compute_scores(without, refs, lamp, health_config(), emission_enabled=False)
+        assert on.emission_low_sensitivity is True
+        assert off.emission_low_sensitivity is False
         # The ratio itself is still reported either way.
-        assert off["emission_sensitivity_ratio"] is not None
+        assert off.emission_sensitivity_ratio is not None
 
 
 # ===========================================================================
@@ -365,8 +394,8 @@ class TestEmissionSensitivity:
 class TestEmissionRatioGrid:
     def test_contains_endpoints_and_configured_ratio(self):
         grid = _emission_ratio_grid(
-            _cfg(health_emission_uh_sweep_steps=5,
-                 health_emission_uh_sweep_min_ratio=0.70), 0.83)
+            health_config(health_emission_uh_sweep_steps=5,
+                          health_emission_uh_sweep_min_ratio=0.70), 0.83)
         assert grid[0] == pytest.approx(1.0)
         assert min(grid) == pytest.approx(0.70)
         assert any(abs(r - 0.83) < 1e-9 for r in grid), \
@@ -374,18 +403,85 @@ class TestEmissionRatioGrid:
             "remains comparable between modes"
 
     def test_descending(self):
-        grid = _emission_ratio_grid(_cfg(), 0.8)
+        grid = _emission_ratio_grid(health_config(), 0.8)
         assert grid == sorted(grid, reverse=True)
 
     def test_step_count_from_config(self):
-        few = _emission_ratio_grid(_cfg(health_emission_uh_sweep_steps=3), 0.8)
-        many = _emission_ratio_grid(_cfg(health_emission_uh_sweep_steps=9), 0.8)
+        few = _emission_ratio_grid(health_config(health_emission_uh_sweep_steps=3), 0.8)
+        many = _emission_ratio_grid(health_config(health_emission_uh_sweep_steps=9), 0.8)
         assert len(many) > len(few)
 
     def test_min_ratio_from_config(self):
         grid = _emission_ratio_grid(
-            _cfg(health_emission_uh_sweep_min_ratio=0.50), 0.8)
+            health_config(health_emission_uh_sweep_min_ratio=0.50), 0.8)
         assert min(grid) == pytest.approx(0.50)
+
+
+class TestTheReserveOfARecord:
+    """What a record says of its cathode was found by the rules of its day;
+    its sweep is read anew, by those of today."""
+
+    # an EL84 swept to 73 % of its heater when the knee was where the current
+    # crossed a threshold: "22.8 %". Swept deeper, the same tube gave 39 %
+    LEANS = {1.0: 1.0, 0.94: 0.970, 0.87: 0.952, 0.81: 0.915, 0.78: 0.908, 0.73: 0.846}
+
+    @staticmethod
+    def _record(shares, pct, below, *, s=1.66, ia=8.24, **more):
+        """... of a tube of this transconductance and current (the ones of a
+        spent ECC82), with what was told of it then."""
+        return {"srk": {"s": s}, "health": {
+            "raw": {"ia_op": ia}, "metrics": {"emission_reserve_pct": pct},
+            "emission_sweep": {
+                "knee_below_range": below, **more,
+                "curve": [{"uh": 6.3 * u, "ia": ia * i} for u, i in shares.items()]}}}
+
+    @pytest.mark.parametrize("sweep", ["to the floor", "... again", "down the grid"])
+    def test_of_a_spent_cathode_is_none(self, sweep):
+        """Anything up to twice as steep passed for a plateau: "50 % or more"."""
+        record = self._record(TestFindEmissionKnee.SPENT[sweep], 50.0, True)
+        assert recorded_reserve(record) == (0.0, False)
+
+    def test_of_a_sound_tube_whose_plateau_only_leans_is_not_its_lean(self):
+        reserve, at_least = recorded_reserve(
+            self._record(self.LEANS, 22.8, False, s=11.3, ia=48.0))
+        assert at_least and reserve == pytest.approx(27.0, abs=0.1)
+
+    @pytest.mark.parametrize("tube", ["ECC82", "ECC82 again", "EL84"])
+    def test_is_the_one_a_test_made_now_finds(self, tube):
+        shares, (low, high) = TestFindEmissionKnee.SOUND[tube]
+        reserve, at_least = recorded_reserve(self._record(shares, 1.0, True, s=2.6, ia=10.0))
+        assert low < reserve < high and not at_least
+
+    def test_goes_by_the_tube(self):
+        """A curve that tells of a spent ECC82 is that of an ECC83 with a
+        fifth of its heater to spare: it gives a milliamp at the same
+        transconductance, and its current follows the bias."""
+        shares = TestFindEmissionKnee.SPENT["down the grid"]
+        reserve, at_least = recorded_reserve(
+            self._record(shares, 0.0, False, s=1.6, ia=1.2))
+        assert 20.0 < reserve < 28.0 and not at_least
+
+    def test_goes_by_the_criterion_of_its_test(self):
+        """... kept beside the curve; a record made before that, by the
+        shipped one."""
+        shares = {1.0: 1.0, 0.94: 0.97, 0.87: 0.935, 0.80: 0.86, 0.73: 0.785}
+        by_the_shipped_one = recorded_reserve(self._record(shares, 1.0, False))
+        assert by_the_shipped_one == recorded_reserve(
+            self._record(shares, 1.0, False, drop_pct=AppConfig().health_emission_knee_drop_pct))
+        assert by_the_shipped_one[1], "ten per cent: the knee was not reached"
+        stricter = recorded_reserve(self._record(shares, 1.0, False, drop_pct=4.0))
+        assert 10.0 < stricter[0] < 20.0 and not stricter[1]
+
+    @pytest.mark.parametrize("record, told", [
+        ({}, (None, False)), ({"health": None}, (None, False)),
+        ({"health": {"metrics": {"emission_reserve_pct": 22.0}}}, (22.0, False)),
+        ({"health": {"emission_sweep": {"curve": None, "knee_below_range": True},
+                     "metrics": {"emission_reserve_pct": 22.0}}}, (22.0, True)),
+        # (a sweep broken off after its first point tells nothing)
+        ({"health": {"emission_sweep": {"curve": [{"uh": 6.3, "ia": 8.0}]},
+                     "metrics": {"emission_reserve_pct": None}}}, (None, False))])
+    def test_of_a_record_without_a_sweep_is_left_alone(self, record, told):
+        assert recorded_reserve(record) == told
 
 
 class TestFindEmissionKnee:
@@ -399,15 +495,15 @@ class TestFindEmissionKnee:
         # the two-line intersection recovers the corner EXACTLY — a
         # threshold method would sit 0.2 V below it (at the 90 mA
         # crossing), outside this tolerance.
-        from lm19.health import KNEE_CONF_OK
+        from lm19.health_knee import KNEE_CONF_OK
         res = _find_emission_knee(
             self._curve([(6.3, 100.0), (5.9, 100.0), (5.5, 100.0),
                          (4.8, 90.0), (4.4, 70.0)]),
             6.3, 10.0)
-        assert res["uh_knee"] == pytest.approx(5.0, abs=0.02)
-        assert res["knee_confidence"] == KNEE_CONF_OK
-        assert res["below_range"] is False
-        assert res["reserve_pct"] == pytest.approx(100.0 * 1.3 / 6.3, abs=0.5)
+        assert res.uh_knee == pytest.approx(5.0, abs=0.02)
+        assert res.knee_confidence == KNEE_CONF_OK
+        assert res.below_range is False
+        assert res.reserve_pct == pytest.approx(100.0 * 1.3 / 6.3, abs=0.5)
 
     def test_tilted_plateau_alone_is_not_a_knee(self):
         # The discriminator against the old flat threshold: a healthy
@@ -418,72 +514,72 @@ class TestFindEmissionKnee:
             self._curve([(6.3, 100.0), (5.83, 96.3), (5.36, 92.5),
                          (5.04, 90.0), (4.41, 85.0)]),
             6.3, 10.0)
-        assert res["below_range"] is True
-        assert res["uh_knee"] is None
-        assert res["reserve_pct"] == pytest.approx(100.0 * (6.3 - 4.41) / 6.3)
-        assert res["plateau_slope_ma_per_v"] == pytest.approx(7.9, abs=0.3)
+        assert res.below_range is True
+        assert res.uh_knee is None
+        assert res.reserve_pct == pytest.approx(100.0 * (6.3 - 4.41) / 6.3)
+        assert res.plateau_slope_ma_per_v == pytest.approx(7.9, abs=0.3)
 
     def test_tilted_plateau_with_real_knee(self):
         # Tilted plateau (slope 8 mA/V) breaking into a steep branch
         # (slope 50 mA/V) at 4.8 V — intersection lands on the corner
         # despite the tilt.
-        from lm19.health import KNEE_CONF_OK
+        from lm19.health_knee import KNEE_CONF_OK
         plateau = [(6.3, 100.0), (5.8, 96.0), (5.3, 92.0), (4.8, 88.0)]
         steep = [(4.3, 63.0), (3.9, 43.0)]
         res = _find_emission_knee(self._curve(plateau + steep), 6.3, 10.0)
-        assert res["uh_knee"] == pytest.approx(4.8, abs=0.1)
-        assert res["knee_confidence"] == KNEE_CONF_OK
+        assert res.uh_knee == pytest.approx(4.8, abs=0.1)
+        assert res.knee_confidence == KNEE_CONF_OK
 
     def test_single_steep_point_gives_bracket_midpoint_low_conf(self):
-        from lm19.health import KNEE_CONF_LOW
+        from lm19.health_knee import KNEE_CONF_LOW
         res = _find_emission_knee(
             self._curve([(6.3, 100.0), (5.9, 100.0), (5.5, 100.0),
                          (4.4, 60.0)]),
             6.3, 10.0)
-        assert res["uh_knee"] == pytest.approx(0.5 * (5.5 + 4.4), abs=1e-6)
-        assert res["knee_confidence"] == KNEE_CONF_LOW
-        assert res["below_range"] is False
+        assert res.uh_knee == pytest.approx(0.5 * (5.5 + 4.4), abs=1e-6)
+        assert res.knee_confidence == KNEE_CONF_LOW
+        assert res.below_range is False
 
     def test_parallel_offset_shelf_degenerates_to_midpoint(self):
         # Steep points parallel to the plateau line (offset shelf): the
         # intersection does not exist — the bracket midpoint stands in,
         # flagged low.
-        from lm19.health import KNEE_CONF_LOW
+        from lm19.health_knee import KNEE_CONF_LOW
         res = _find_emission_knee(
             self._curve([(6.3, 100.0), (5.9, 100.0), (5.5, 100.0),
                          (5.0, 70.0), (4.6, 70.0), (4.2, 70.0)]),
             6.3, 10.0)
-        assert res["uh_knee"] == pytest.approx(0.5 * (5.5 + 5.0), abs=1e-6)
-        assert res["knee_confidence"] == KNEE_CONF_LOW
+        assert res.uh_knee == pytest.approx(0.5 * (5.5 + 5.0), abs=1e-6)
+        assert res.knee_confidence == KNEE_CONF_LOW
 
     def test_no_plateau_means_zero_reserve(self):
         # Emission-limited at nominal already: the whole curve is one
         # steep line — knee at the top point, reserve 0, flagged low.
-        from lm19.health import KNEE_CONF_LOW
+        from lm19.health_knee import KNEE_CONF_LOW
         res = _find_emission_knee(
             self._curve([(6.3, 100.0), (5.9, 80.0), (5.5, 60.0),
                          (5.1, 40.0)]),
             6.3, 10.0)
-        assert res["uh_knee"] == pytest.approx(6.3)
-        assert res["reserve_pct"] == pytest.approx(0.0)
-        assert res["knee_confidence"] == KNEE_CONF_LOW
-        assert res["below_range"] is False
+        assert res.uh_knee == pytest.approx(6.3)
+        assert res.reserve_pct == pytest.approx(0.0)
+        assert res.knee_confidence == KNEE_CONF_LOW
+        assert res.below_range is False
 
     def test_intersection_clamped_into_bracket(self):
         # A noisy plateau tilts the fit so the raw intersection escapes
         # the bracket — the estimate must stay inside the data bracket
         # and be flagged.
-        from lm19.health import KNEE_CONF_LOW, KNEE_CONF_OK
+        from lm19.health_knee import KNEE_CONF_LOW, KNEE_CONF_OK
         res = _find_emission_knee(
             self._curve([(6.3, 98.0), (5.9, 100.0), (5.5, 99.0),
                          (5.2, 90.5), (4.6, 88.0), (4.2, 86.0)]),
             6.3, 10.0)
         lo, hi = 5.2, 5.5  # [first steep point, last plateau point]
-        assert lo - 1e-9 <= res["uh_knee"] <= hi + 1e-9
-        assert res["knee_confidence"] in (KNEE_CONF_LOW, KNEE_CONF_OK)
+        assert lo - 1e-9 <= res.uh_knee <= hi + 1e-9
+        assert res.knee_confidence in (KNEE_CONF_LOW, KNEE_CONF_OK)
         # This particular noisy plateau throws the raw intersection ABOVE
         # the bracket — the clamp must fire and demote confidence.
-        assert res["knee_confidence"] == KNEE_CONF_LOW
+        assert res.knee_confidence == KNEE_CONF_LOW
 
     def test_drop_pct_moves_plateau_membership(self):
         # drop_pct now controls plateau membership: a point sagging 4%
@@ -495,30 +591,198 @@ class TestFindEmissionKnee:
         strict = _find_emission_knee(curve, 6.3, 4.0)
         # wide: only 4.4 is steep (midpoint 4.7, low conf); strict: two
         # steep points → a real intersection higher up.
-        assert wide["uh_knee"] == pytest.approx(0.5 * (5.0 + 4.4), abs=1e-6)
-        assert strict["uh_knee"] > wide["uh_knee"]
+        assert wide.uh_knee == pytest.approx(0.5 * (5.0 + 4.4), abs=1e-6)
+        assert strict.uh_knee > wide.uh_knee
 
     def test_flat_curve_reports_below_range(self):
         res = _find_emission_knee(
             self._curve([(6.3, 100.0), (5.7, 99.0), (5.1, 98.0)]), 6.3, 10.0)
-        assert res["uh_knee"] is None
-        assert res["below_range"] is True
-        assert res["reserve_pct"] == pytest.approx(100.0 * (6.3 - 5.1) / 6.3)
-        assert res["knee_confidence"] is None
+        assert res.uh_knee is None
+        assert res.below_range is True
+        assert res.reserve_pct == pytest.approx(100.0 * (6.3 - 5.1) / 6.3)
+        assert res.knee_confidence is None
+
+    # Sweeps taken on the bench: the heater as a share of its nominal, the
+    # current as a share of that at the nominal one.
+    SOUND = {
+        "ECC82": ({1.0: 1.0, 0.94: 0.959, 0.87: 0.904, 0.80: 0.866, 0.78: 0.846,
+                   0.72: 0.744, 0.63: 0.580}, (18.0, 27.0)),
+        "ECC82 again": ({1.0: 1.0, 0.94: 0.941, 0.87: 0.895, 0.80: 0.867, 0.78: 0.852,
+                         0.71: 0.771, 0.63: 0.634, 0.56: 0.377}, (29.0, 37.0)),
+        "EL84": ({1.0: 1.0, 0.94: 0.973, 0.87: 0.939, 0.81: 0.899, 0.78: 0.892,
+                  0.73: 0.829, 0.63: 0.742, 0.57: 0.650, 0.51: 0.481}, (35.0, 43.0))}
+    # one ECC82 whose emission gives out from the nominal heater down, twice
+    # to half of it and once to the end of the grid
+    SPENT = {
+        "to the floor": {1.0: 1.0, 0.94: 0.882, 0.87: 0.743, 0.80: 0.654, 0.78: 0.614,
+                         0.71: 0.478, 0.64: 0.356, 0.56: 0.235, 0.50: 0.170},
+        "... again": {1.0: 1.0, 0.94: 0.882, 0.87: 0.741, 0.80: 0.650, 0.78: 0.608,
+                      0.71: 0.461, 0.64: 0.334, 0.56: 0.217, 0.50: 0.156},
+        "down the grid": {1.0: 1.0, 0.94: 0.921, 0.87: 0.814, 0.80: 0.744, 0.78: 0.709,
+                          0.72: 0.570, 0.63: 0.426}}
+
+    def _measured(self, shares, uh=6.3, ia=10.0):
+        return self._curve([(uh * u, ia * i) for u, i in shares.items()])
+
+    @pytest.mark.parametrize("tube", SOUND)
+    def test_a_sound_tube_has_its_reserve(self, tube):
+        shares, (low, high) = self.SOUND[tube]
+        res = _find_emission_knee(self._measured(shares), 6.3, 10.0)
+        assert low < res.reserve_pct < high and not res.below_range
+
+    @pytest.mark.parametrize("sweep", SPENT)
+    def test_a_spent_cathode_has_none(self, sweep):
+        """The line was refitted to every next point and followed the curve
+        down: "50 % or more, the knee not reached, typical of a fresh
+        cathode" of a tube that gave a sixth of its current there."""
+        from lm19.health_knee import KNEE_CONF_LOW
+        curve = self._measured(self.SPENT[sweep])
+        res = _find_emission_knee(curve, 6.3, 10.0)
+        assert res.reserve_pct == pytest.approx(0.0)
+        assert res.below_range is False
+        assert res.knee_confidence == KNEE_CONF_LOW
+
+    def test_the_slope_of_a_spent_one_is_that_of_all_its_points(self):
+        """Told beside the verdict: the first two points alone say as much as
+        the noise between them."""
+        curve = self._curve([(6.3, 10.0), (5.9, 7.9), (5.5, 5.95), (5.1, 4.1)])
+        res = _find_emission_knee(curve, 6.3, 10.0)
+        assert res.reserve_pct == pytest.approx(0.0)
+        assert res.plateau_slope_ma_per_v == pytest.approx(4.91, abs=0.02)
+        assert (10.0 - 7.9) / 0.4 == pytest.approx(5.25)     # (of the two)
+
+    def test_a_spent_cathode_is_not_starved_further(self):
+        """The sweep stops going down once it knows."""
+        for shares in self.SPENT.values():
+            curve = self._measured(shares)
+            for n in range(3, len(curve) + 1):
+                assert not _sweep_needs_extension(curve[:n], 6.3, 10.0)
+        fresh = self._measured({1.0: 1.0, 0.94: 0.97, 0.87: 0.95, 0.80: 0.915})
+        assert _sweep_needs_extension(fresh, 6.3, 10.0)
+
+    def test_a_plateau_is_not_tilted_into_none_by_what_follows_it(self):
+        """A curve that bends by and by: each point lies within the tolerance
+        of the line through the ones before, and the line turned into that of
+        the branch."""
+        shares = {1.0: 1.0, 0.94: 0.955, 0.88: 0.895, 0.82: 0.825, 0.76: 0.745,
+                  0.70: 0.655, 0.64: 0.555}
+        curve = self._measured(shares)
+        plateau, steep, (slope, _b) = _classify_emission_curve(curve, 10.0)
+        assert len(plateau) >= 2 and len(steep) >= 2
+        assert slope <= 10.0 / 6.3
+        res = _find_emission_knee(curve, 6.3, 10.0)
+        assert 3.0 < res.reserve_pct < 25.0
+
+    # sound tubes on the bench: transconductance, current, and how much of it
+    # went over the whole of the heater, by the reading at 80 %: the median
+    # and the most of them
+    LOST_BY_SOUND_TUBES = [
+        ("6S19P", 8.8, 105.0, 0.17, 0.21), ("6P1P", 4.8, 51.0, 0.27, 0.41),
+        ("6P18P", 12.5, 72.0, 0.36, 0.67), ("EL84", 11.3, 48.0, 0.42, 0.60),
+        ("6AC7", 8.8, 10.1, 1.02, 1.16)]
+
+    @pytest.mark.parametrize("tube, s, ia, median, most", LOST_BY_SOUND_TUBES)
+    def test_a_sound_tube_may_lose_what_sound_tubes_lose(self, tube, s, ia, median, most):
+        """... a third over the middle of them at least, and no more than half
+        as much again as one whose current follows the bias the closest."""
+        limit = plateau_steepest(s, ia)
+        assert limit > max(1.2 * median, 1.1 * most)
+        assert limit <= max(1.0, 1.5 * median)
+
+    @pytest.mark.parametrize("tube, s, ia, steepest", [
+        ("EL84", 11.3, 48.0, 1.0), ("ECC82", 2.2, 10.5, 1.0),
+        ("ECC83", 1.6, 1.2, 2.02), ("6AC7", 9.0, 10.0, 1.48), ("EF86", 2.0, 3.0, 1.18),
+        ("not measured", None, 10.0, 1.0), ("a dead tube", 1.0, 0.0, 1.0),
+        ("a wrong sign", -2.0, 10.0, 1.0)])
+    def test_how_steep_a_plateau_may_be_is_of_the_tube(self, tube, s, ia, steepest):
+        """A cooler cathode is so much bias: a tube that gives a milliamp at a
+        high transconductance loses a larger share to it."""
+        assert plateau_steepest(s, ia) == pytest.approx(steepest, abs=0.01)
+
+    @pytest.mark.parametrize("s, ia", [(2.2, 10.5), (11.3, 48.0), (5.5, 10.0), (2.0, 3.0),
+                                       (12.5, 15.0), (9.0, 10.0), (2.0, 2.2), (1.6, 1.2)])
+    def test_no_tube_whose_cathode_gives_out_is_told_the_best_of_all(self, s, ia):
+        """The curve of the spent ECC82 in tubes of every transconductance:
+        "50 % or more" is the answer for a fresh cathode."""
+        for shares in self.SPENT.values():
+            curve = self._measured(shares, ia=ia)
+            # (its transconductance falls with its emission: to 0.7 of it there)
+            res = _find_emission_knee(curve, 6.3, 10.0, plateau_steepest(0.7 * s, ia))
+            assert not res.below_range and res.reserve_pct < 28.0
+
+    def test_the_test_judges_it_by_the_tube_it_has_measured(self, monkeypatch):
+        """... its transconductance and its current, at the point of the test."""
+        import lm19.health as health
+        import lm19.health_emission as emission
+        asked = []
+
+        def limit(s, ia):
+            asked.append((s, ia))
+            return 3.25
+
+        judged = []
+        for name in ("_find_emission_knee", "_sweep_needs_extension"):
+            def spy(curve, uh, drop, steepest, _real=getattr(emission, name), _name=name):
+                judged.append((_name, steepest))
+                return _real(curve, uh, drop, steepest)
+            monkeypatch.setattr(emission, name, spy)
+        monkeypatch.setattr(health, "plateau_steepest", limit)
+        # (the sheet of another tube: what it says is not what was measured)
+        sheet = dataclasses.replace(health_lamp(), s=2.2, ia=10.5)
+        run_health_test(
+            client=FakeClient(), lamp=sheet, cfg=health_config(),
+            calibration=CalibrationData(), lamp_id="L1", name="",
+            reference_mode=REFERENCE_SOURCE_DATASHEET, emission_enabled=True,
+            warmup_s=0,
+            measurement_plan={"emission": {"mode": EMISSION_MODE_SWEEP}})
+        (s, ia), = asked
+        assert s == pytest.approx(FakeClient.S_MA_V, rel=0.1)
+        assert ia == pytest.approx(FakeClient.IA_MA, rel=0.05)
+        assert set(judged) == {("_find_emission_knee", 3.25),
+                               ("_sweep_needs_extension", 3.25)}
+
+    def _by_the_bias(self, s, ia, volts=1.0):
+        """A sweep of a tube whose cathode has all to spare: a cooler one is
+        so many volts of bias, and the current goes with the three halves of
+        what is left."""
+        return self._curve([(6.3 * u, ia * (1.0 - s * volts * (1.0 - u) / ia / 1.5) ** 1.5)
+                            for u in (1.0, 0.94, 0.87, 0.80, 0.73)])
+
+    def test_a_sound_tube_of_a_high_amplification_is_not_called_spent(self):
+        """An ECC83 loses a quarter of its current to a fifth of its heater.
+        Its tilt and a cathode that gives out look alike: it is told with a
+        doubt."""
+        from lm19.health_knee import KNEE_CONF_LOW
+        curve = self._by_the_bias(1.6, 1.2)
+        assert curve[3]["ia"] == pytest.approx(0.75 * 1.2, rel=0.02)
+        assert _find_emission_knee(curve, 6.3, 10.0).reserve_pct == pytest.approx(0.0)
+        res = _find_emission_knee(curve, 6.3, 10.0, plateau_steepest(1.6, 1.2))
+        assert res.below_range and res.reserve_pct == pytest.approx(27.0, abs=0.1)
+        assert res.knee_confidence == KNEE_CONF_LOW
+
+    def test_one_whose_plateau_is_that_of_most_tubes_is_told_without_it(self):
+        res = _find_emission_knee(
+            self._by_the_bias(11.3, 48.0), 6.3, 10.0, plateau_steepest(11.3, 48.0))
+        assert res.below_range and res.knee_confidence is None
+
+    def test_the_knee_of_a_plateau_that_leans_so_is_told_with_it_as_well(self):
+        from lm19.health_knee import KNEE_CONF_LOW, KNEE_CONF_OK
+        leaning = self._curve([(6.3, 1.0), (5.8, 0.89), (5.3, 0.78), (4.8, 0.45), (4.3, 0.12)])
+        flat = self._curve([(6.3, 1.0), (5.8, 0.97), (5.3, 0.94), (4.8, 0.59), (4.3, 0.24)])
+        for curve, confidence in ((leaning, KNEE_CONF_LOW), (flat, KNEE_CONF_OK)):
+            res = _find_emission_knee(curve, 6.3, 10.0, plateau_steepest(1.6, 1.2))
+            assert 12.0 < res.reserve_pct < 24.0
+            assert res.knee_confidence == confidence
 
     def test_too_short_curve(self):
-        assert _find_emission_knee(self._curve([(6.3, 100.0)]), 6.3, 10.0)["uh_knee"] is None
+        assert _find_emission_knee(self._curve([(6.3, 100.0)]), 6.3, 10.0).uh_knee is None
 
     def test_dead_tube_plateau(self):
         res = _find_emission_knee(self._curve([(6.3, 0.0), (5.1, 0.0)]), 6.3, 10.0)
-        assert res["uh_knee"] is None and res["reserve_pct"] is None
-
-    def test_confidence_registry(self):
-        from lm19.health import KNEE_CONF_LOW, KNEE_CONF_OK, KNEE_CONFIDENCES
-        assert KNEE_CONFIDENCES == {KNEE_CONF_OK, KNEE_CONF_LOW}
+        assert res.uh_knee is None and res.reserve_pct is None
 
 
-class _KneeClient(_FakeClient):
+class _KneeClient(_TiredClient):
     """Fake tube whose emission collapses below a chosen heater voltage."""
 
     KNEE_UH = 5.4
@@ -545,44 +809,38 @@ class TestRunEmissionSweep:
         client = client or _KneeClient()
         # min_s=0: the knee clients are static in uh, holding each swept
         # point for the production minimum only adds real sleep time.
-        cfg = cfg or _cfg(health_emission_stable_min_s=0)
-        hw = _hw(client)
-        return client, _run_emission(
-            client, cfg, CalibrationData(), hw, _lamp(TOPOLOGY_PENTODE),
-            {"uh": 6.3, "ih": 0.0},
-            {"uh_ratio": 0.8, "mode": mode},
-            1, points if points is not None else [], progress, None,
-        )
+        cfg = cfg or health_config(health_emission_stable_min_s=0)
+        return client, _emission(client, cfg, points=points, progress=progress, mode=mode)
 
     def test_single_mode_measures_one_reduced_point(self):
         client, res = self._run(EMISSION_MODE_SINGLE)
-        assert res["mode"] == EMISSION_MODE_SINGLE
-        assert res["curve"] is None
-        assert res["uh_knee"] is None
-        assert res["ia80"] is not None
+        assert res.mode == EMISSION_MODE_SINGLE
+        assert res.curve is None
+        assert res.knee.uh_knee is None
+        assert res.ia80 is not None
 
     def test_sweep_mode_builds_a_curve(self):
         client, res = self._run(EMISSION_MODE_SWEEP)
-        assert res["mode"] == EMISSION_MODE_SWEEP
-        assert len(res["curve"]) >= 4
-        assert [p["uh"] for p in res["curve"]] == sorted(
-            (p["uh"] for p in res["curve"]), reverse=True)
+        assert res.mode == EMISSION_MODE_SWEEP
+        assert len(res.curve) >= 4
+        assert [p["uh"] for p in res.curve] == sorted(
+            (p["uh"] for p in res.curve), reverse=True)
 
     def test_sweep_finds_the_knee(self):
         client, res = self._run(EMISSION_MODE_SWEEP)
-        assert res["uh_knee"] == pytest.approx(_KneeClient.KNEE_UH, abs=0.35)
-        assert res["reserve_pct"] == pytest.approx(
-            100.0 * (6.3 - res["uh_knee"]) / 6.3, abs=1e-6)
+        assert res.knee.uh_knee == pytest.approx(_KneeClient.KNEE_UH, abs=0.35)
+        assert res.knee.reserve_pct == pytest.approx(
+            100.0 * (6.3 - res.knee.uh_knee) / 6.3, abs=1e-6)
 
     def test_ia80_taken_at_the_configured_ratio_not_the_last_point(self):
         # Ia at 0.8*6.3 = 5.04 V is far below the plateau, while the last
         # swept point (0.70 -> 4.41 V) is lower still: reading the last
         # point instead would corrupt emission_ratio.
         client, res = self._run(EMISSION_MODE_SWEEP)
-        by_ratio = {round(p["ratio"], 4): p["ia"] for p in res["curve"]}
-        assert res["ia80"] == pytest.approx(by_ratio[0.8])
-        assert res["ia80"] != pytest.approx(res["curve"][-1]["ia"])
-        assert res["uh80"] == pytest.approx(6.3 * 0.8, abs=0.15)
+        by_ratio = {round(p["ratio"], 4): p["ia"] for p in res.curve}
+        assert res.ia80 == pytest.approx(by_ratio[0.8])
+        assert res.ia80 != pytest.approx(res.curve[-1]["ia"])
+        assert res.uh80 == pytest.approx(6.3 * 0.8, abs=0.15)
 
     def test_heater_restored_to_nominal(self):
         client, res = self._run(EMISSION_MODE_SWEEP)
@@ -597,12 +855,23 @@ class TestRunEmissionSweep:
             return calls["n"] > 3
 
         with pytest.raises(RuntimeError):
-            _run_emission(
-                client, _cfg(), CalibrationData(), _hw(client), _lamp(TOPOLOGY_PENTODE),
-                {"uh": 6.3, "ih": 0.0}, {"uh_ratio": 0.8, "mode": EMISSION_MODE_SWEEP},
-                1, [], None, stop,
-            )
+            _emission(client, health_config(), stop=stop, mode=EMISSION_MODE_SWEEP)
         assert client.state["Uh"] == pytest.approx(encode_uh(6.3), abs=1)
+
+    def test_a_stop_between_two_steps_lowers_the_heater_no_further(self):
+        client, steps, heated = _KneeClient(), [], []
+        sent = client.set_param
+
+        def set_param(name, value):
+            if name == "Uh" and steps:
+                heated.append(value)
+            sent(name, value)
+
+        client.set_param = set_param
+        with pytest.raises(RuntimeError):
+            _emission(client, health_config(), mode=EMISSION_MODE_SWEEP, stop=lambda: bool(steps),
+                      progress=lambda e: steps.append(e) if e["event"] == HEALTH_EVENT_EMISSION_SWEEP else None)
+        assert len(steps) == 1 and heated == [encode_uh(6.3)]       # (it is given back)
 
     def test_sweep_emits_progress_events(self):
         events = []
@@ -618,24 +887,19 @@ class TestRunEmissionSweep:
 
     def test_unknown_mode_falls_back_to_single(self):
         client, res = self._run("deep-ultra")
-        assert res["mode"] == EMISSION_MODE_SINGLE
+        assert res.mode == EMISSION_MODE_SINGLE
 
     def test_mode_default_from_config_when_plan_is_silent(self):
-        client = _KneeClient()
-        res = _run_emission(
-            client, _cfg(health_emission_mode_default=EMISSION_MODE_SWEEP,
-                         health_emission_stable_min_s=0),
-            CalibrationData(), _hw(client), _lamp(TOPOLOGY_PENTODE),
-            {"uh": 6.3, "ih": 0.0}, {"uh_ratio": 0.8}, 1, [], None, None,
-        )
-        assert res["mode"] == EMISSION_MODE_SWEEP
+        res = _emission(_KneeClient(), health_config(health_emission_mode_default=EMISSION_MODE_SWEEP,
+                                                     health_emission_stable_min_s=0))
+        assert res.mode == EMISSION_MODE_SWEEP
 
     def test_budget_truncates_and_lowers_confidence(self):
         client, res = self._run(
             EMISSION_MODE_SWEEP,
-            cfg=_cfg(health_emission_sweep_max_total_s=1e-9))
-        assert res["sweep_truncated"] is True
-        assert res["confidence"] == "low"
+            cfg=health_config(health_emission_sweep_max_total_s=1e-9))
+        assert res.truncated is True
+        assert res.confidence == "low"
 
     def test_points_recorded_for_every_step(self):
         points = []
@@ -645,8 +909,8 @@ class TestRunEmissionSweep:
         assert steps.count("emission_80") >= 3
 
     def test_modes_registry_covers_every_produced_mode(self):
-        produced = {self._run(EMISSION_MODE_SINGLE)[1]["mode"],
-                    self._run(EMISSION_MODE_SWEEP)[1]["mode"]}
+        produced = {self._run(EMISSION_MODE_SINGLE)[1].mode,
+                    self._run(EMISSION_MODE_SWEEP)[1].mode}
         assert produced == set(EMISSION_MODES)
 
 
@@ -673,27 +937,22 @@ class _AbyssKneeClient(_KneeClient):
 
 class TestAdaptiveDescent:
     def _run(self, client, cfg=None, stop=None):
-        cfg = cfg or _cfg(health_emission_stable_min_s=0)
-        return _run_emission(
-            client, cfg, CalibrationData(), _hw(client),
-            _lamp(TOPOLOGY_PENTODE),
-            {"uh": 6.3, "ih": 0.0}, {"uh_ratio": 0.8, "mode": EMISSION_MODE_SWEEP},
-            1, [], None, stop,
-        )
+        cfg = cfg or health_config(health_emission_stable_min_s=0)
+        return _emission(client, cfg, stop=stop, mode=EMISSION_MODE_SWEEP)
 
     def test_no_extension_when_knee_inside_the_grid(self):
         # KNEE_UH = 5.4 (86%): the fixed grid already brackets it with
         # two steep points — no ratio below the configured minimum.
         res = self._run(_KneeClient())
-        assert min(p["ratio"] for p in res["curve"]) >= 0.70 - 1e-6
+        assert min(p["ratio"] for p in res.curve) >= 0.70 - 1e-6
 
     def test_descends_past_the_grid_to_find_a_deep_knee(self):
-        from lm19.health import KNEE_CONF_OK
+        from lm19.health_knee import KNEE_CONF_OK
         res = self._run(_DeepKneeClient())
-        assert min(p["ratio"] for p in res["curve"]) < 0.70
-        assert res["uh_knee"] == pytest.approx(4.2, abs=0.2)
-        assert res["knee_below_range"] is False
-        assert res["knee_confidence"] == KNEE_CONF_OK
+        assert min(p["ratio"] for p in res.curve) < 0.70
+        assert res.knee.uh_knee == pytest.approx(4.2, abs=0.2)
+        assert res.knee.below_range is False
+        assert res.knee.knee_confidence == KNEE_CONF_OK
 
     def test_descent_stops_at_two_steep_points_not_at_the_floor(self):
         # With the floor pushed far down (30%) a keep-descending mutant
@@ -701,13 +960,13 @@ class TestAdaptiveDescent:
         # branch holds two points (ratios 0.625 and 0.55 for a 4.2 V
         # knee).
         res = self._run(_DeepKneeClient(),
-                        cfg=_cfg(health_emission_stable_min_s=0,
-                                 health_emission_uh_sweep_abs_min_ratio=0.30))
-        assert min(p["ratio"] for p in res["curve"]) >= 0.55 - 1e-6
+                        cfg=health_config(health_emission_stable_min_s=0,
+                                          health_emission_uh_sweep_abs_min_ratio=0.30))
+        assert min(p["ratio"] for p in res.curve) >= 0.55 - 1e-6
 
     def test_extension_steps_continue_the_grid_pace(self):
         res = self._run(_DeepKneeClient())
-        below = sorted((p["ratio"] for p in res["curve"] if p["ratio"] < 0.70),
+        below = sorted((p["ratio"] for p in res.curve if p["ratio"] < 0.70),
                        reverse=True)
         # Default grid pace is (1 - 0.70)/(5 - 1) = 0.075 per step.
         assert below and below[0] == pytest.approx(0.70 - 0.075, abs=1e-6)
@@ -715,9 +974,9 @@ class TestAdaptiveDescent:
     def test_knee_below_floor_stops_and_reports_below_range(self):
         client = _AbyssKneeClient()
         res = self._run(client)
-        assert res["knee_below_range"] is True
-        assert res["uh_knee"] is None
-        assert res["reserve_pct"] is not None and res["reserve_pct"] > 45.0
+        assert res.knee.below_range is True
+        assert res.knee.uh_knee is None
+        assert res.knee.reserve_pct is not None and res.knee.reserve_pct > 45.0
         swept = [u for u in client.uh_commands if 0.0 < u < 6.3]
         assert min(swept) >= 0.50 * 6.3 - 0.2, \
             "the heater must never be commanded below the absolute floor"
@@ -744,18 +1003,19 @@ class TestAdaptiveDescent:
             KNEE_UH = 7.0
 
         res = self._run(_DyingKneeClient())
-        assert min(p["ratio"] for p in res["curve"]) >= 0.70 - 1e-6
-        assert res["reserve_pct"] == pytest.approx(0.0)
+        assert min(p["ratio"] for p in res.curve) >= 0.70 - 1e-6
+        assert res.knee.reserve_pct == pytest.approx(0.0)
 
 
 class TestEmissionSweepResultContract:
     def test_result_carries_sweep_block(self):
         client = _KneeClient()
         m = run_health_test(
-            client=client, lamp=_lamp(TOPOLOGY_PENTODE),
-            cfg=_cfg(health_emission_stable_min_s=0),
+            client=client, lamp=health_lamp(TOPOLOGY_PENTODE),
+            cfg=health_config(health_emission_stable_min_s=0,
+                              health_emission_knee_drop_pct=8.0),
             calibration=CalibrationData(), lamp_id="L1", name="sweep",
-            reference_mode="datasheet", emission_enabled=True, warmup_s=1,
+            reference_mode=REFERENCE_SOURCE_DATASHEET, emission_enabled=True, warmup_s=1,
             measurement_plan={
                 "op": {"ua": 250.0, "ug1": -7.0, "ug2": 250.0, "uh": 6.3, "ih": 0.0},
                 "srk": {"delta_ua": 25, "delta_ug1": 0.84, "points": 5, "repeats": 1},
@@ -768,11 +1028,15 @@ class TestEmissionSweepResultContract:
         assert m["health"]["metrics"]["emission_reserve_pct"] == pytest.approx(
             sweep["reserve_pct"])
         # Miram-fit fields reach the saved JSON and the UI-facing metrics.
-        from lm19.health import KNEE_CONFIDENCES
+        from lm19.health_knee import KNEE_CONFIDENCES
         assert sweep["knee_confidence"] in KNEE_CONFIDENCES
         assert sweep["plateau_slope_ma_per_v"] is not None
         assert (m["health"]["metrics"]["emission_knee_confidence"]
                 == sweep["knee_confidence"])
+        # ... and read again by the history, the same reserve comes out
+        assert sweep["drop_pct"] == 8.0
+        assert recorded_reserve(m) == (
+            pytest.approx(sweep["reserve_pct"]), sweep["knee_below_range"])
 
 
 class TestServoEmissionSeam:
@@ -792,7 +1056,7 @@ class TestServoEmissionSeam:
         plan_ug1 = -7.3
         ref_ia = client.healthy_ia(250.0, plan_ug1, 250.0)
         m = run_health_test(
-            client=client, lamp=_lamp_with(s=11.0), cfg=_cfg(
+            client=client, lamp=_lamp_with(s=11.0), cfg=health_config(
                 health_emission_stable_min_s=0),
             calibration=CalibrationData(), lamp_id="L1", name="seam",
             reference_mode="type",
@@ -830,28 +1094,15 @@ class TestServoEmissionSeam:
 
 class TestAccuracyPanelCallSites:
     def _stub(self):
-        from app.health_tab import HealthTab
-
-        class _Stub:
-            _fmt_pct = HealthTab._fmt_pct
-            _fmt_err = HealthTab._fmt_err
-            _fmt_num = HealthTab._fmt_num
-            _update_result = HealthTab._update_result
-
-        stub = _Stub()
-        for name in ("result_index", "result_verdict", "result_delta",
-                     "result_pct", "result_ia_abs", "result_bias",
-                     "result_emission", "result_srk", "result_sg2"):
-            setattr(stub, name, MagicMock())
-        return stub
+        return result_panel()
 
     def _measurement(self, **over):
         metrics = {"ia_pct": 73.0, "s_pct": 90.0, "r_pct": 95.0, "k_pct": 92.0,
-                   "emission_ratio": 0.62, "emission_verdict": "weakened",
+                   "emission_ratio": 0.62, "emission_verdict": EMISSION_VERDICT_WEAKENED,
                    "emission_reserve_pct": None, "emission_low_sensitivity": False,
                    "emission_sensitivity_ratio": 0.55, "bias_shift_v": None}
         metrics.update(over.pop("metrics", {}))
-        health = {"index": 78.0, "verdict": "Good", "metrics": metrics,
+        health = {"index": 78.0, "verdict": VERDICT_GOOD, "metrics": metrics,
                   "raw": {"ia_op": 35.0},
                   "bias_servo": {"status": BIAS_SERVO_DISABLED, "ug1": -7.0},
                   "emission_sweep": {"knee_below_range": False}}
@@ -864,85 +1115,70 @@ class TestAccuracyPanelCallSites:
         # Servo details live on a separate row; appended to the Ia
         # cell they visually merge with the S/R/K column.
         stub = self._stub()
-        stub._update_result(self._measurement(
+        stub.show_test(self._measurement(
             metrics={"bias_shift_v": 0.85},
             bias_servo={"status": BIAS_SERVO_OK, "ug1": -6.15}))
-        bias_text = stub.result_bias.setText.call_args[0][0]
+        bias_text = stub.bias.text()
         assert "0.85" in bias_text and "-6.15" in bias_text
-        stub.result_bias.setVisible.assert_called_with(True)
-        ia_text = stub.result_ia_abs.setText.call_args[0][0]
+        assert not stub.bias.isHidden()
+        ia_text = stub.ia_abs.text()
         assert "0.85" not in ia_text and "-6.15" not in ia_text
 
     def test_low_confidence_knee_marks_the_em_line(self):
-        from i18n_setup import t
-        from lm19.health import KNEE_CONF_LOW, KNEE_CONF_OK
+        from lm19.health_knee import KNEE_CONF_LOW, KNEE_CONF_OK
         marker = t("health.Result_em_knee_lowconf")
         assert marker != "health.Result_em_knee_lowconf", "key must exist"
         stub = self._stub()
-        stub._update_result(self._measurement(
+        stub.show_test(self._measurement(
             metrics={"emission_reserve_pct": 23.0,
                      "emission_knee_confidence": KNEE_CONF_LOW}))
-        em_text = stub.result_emission.setText.call_args[0][0]
+        em_text = stub.emission.text()
         assert marker in em_text
         # ...and a solid fit stays unmarked (twin).
         stub2 = self._stub()
-        stub2._update_result(self._measurement(
+        stub2.show_test(self._measurement(
             metrics={"emission_reserve_pct": 23.0,
                      "emission_knee_confidence": KNEE_CONF_OK}))
-        assert marker not in stub2.result_emission.setText.call_args[0][0]
+        assert marker not in stub2.emission.text()
 
     def test_bias_row_hidden_when_servo_off(self):
         stub = self._stub()
-        stub._update_result(self._measurement())
-        assert stub.result_bias.setText.call_args[0][0] == ""
-        stub.result_bias.setVisible.assert_called_with(False)
+        stub.show_test(self._measurement())
+        assert stub.bias.text() == ""
+        assert stub.bias.isHidden()
 
     def test_servo_failure_is_visible(self):
-        from app.health_tab import BIAS_SERVO_STATUS_KEYS
-        from i18n_setup import t
+        from app.health_result import BIAS_SERVO_STATUS_KEYS
         stub = self._stub()
-        stub._update_result(self._measurement(
+        stub.show_test(self._measurement(
             bias_servo={"status": BIAS_SERVO_UNREACHABLE, "ug1": -7.0}))
-        text = stub.result_bias.setText.call_args[0][0]
+        text = stub.bias.text()
         assert t(BIAS_SERVO_STATUS_KEYS[BIAS_SERVO_UNREACHABLE]) in text
-        stub.result_bias.setVisible.assert_called_with(True)
+        assert not stub.bias.isHidden()
 
     def test_reserve_shown_when_swept(self):
         stub = self._stub()
-        stub._update_result(self._measurement(
+        stub.show_test(self._measurement(
             metrics={"emission_reserve_pct": 14.3}))
-        assert "14" in stub.result_emission.setText.call_args[0][0]
+        assert "14" in stub.emission.text()
 
     def test_low_sensitivity_marker(self):
         on, off = self._stub(), self._stub()
-        on._update_result(self._measurement(
+        on.show_test(self._measurement(
             metrics={"emission_low_sensitivity": True,
                      "emission_sensitivity_ratio": 0.12}))
-        off._update_result(self._measurement())
-        on_text = on.result_emission.setText.call_args[0][0]
-        off_text = off.result_emission.setText.call_args[0][0]
+        off.show_test(self._measurement())
+        on_text = on.emission.text()
+        off_text = off.emission.text()
         assert on_text != off_text
         assert "12" in on_text
 
     def test_status_registry_bijection(self):
-        from app.health_tab import BIAS_SERVO_STATUS_KEYS
+        from app.health_result import BIAS_SERVO_STATUS_KEYS
         assert set(BIAS_SERVO_STATUS_KEYS) == set(BIAS_SERVO_STATUSES)
 
-    def test_status_keys_exist_in_every_locale(self):
-        import json
-        from i18n_setup import available_locales
-        from app.health_tab import BIAS_SERVO_STATUS_KEYS
-        from app.health_plan_builder import EMISSION_MODE_ITEMS
-        keys = list(BIAS_SERVO_STATUS_KEYS.values()) + [k for _, k in EMISSION_MODE_ITEMS]
-        root = Path(__file__).parent.parent / "locales"
-        for loc in available_locales():
-            data = json.loads((root / f"{loc}.json").read_text(encoding="utf-8"))
-            for key in keys:
-                section, short = key.split(".", 1)
-                assert short in data.get(section, {}), f"Missing {key} in {loc}"
-
     def test_emission_mode_combo_covers_registry(self):
-        from app.health_plan_builder import EMISSION_MODE_ITEMS
+        from app.health_plan import EMISSION_MODE_ITEMS
         assert {code for code, _ in EMISSION_MODE_ITEMS} == set(EMISSION_MODES)
 
 
@@ -950,26 +1186,10 @@ class TestPlanCollectsAccuracyOptions:
     """The plan dict is what actually reaches run_health_test."""
 
     def test_plan_carries_mode_and_servo_flag(self):
-        from app.health_tab import HealthTab
-        stub = SimpleNamespace(
-            lamp_panel=SimpleNamespace(anode=lambda: 1),
-            ug2_track_radio=SimpleNamespace(isChecked=lambda: False),
-            plan_ua_target=SimpleNamespace(value=lambda: 250.0),
-            plan_ug1_target=SimpleNamespace(value=lambda: -7.0),
-            plan_ug2_target=SimpleNamespace(value=lambda: 250.0),
-            plan_delta_ua=SimpleNamespace(value=lambda: 25.0),
-            plan_delta_ug1=SimpleNamespace(value=lambda: 0.84),
-            plan_delta_ug2=SimpleNamespace(value=lambda: 12.0),
-            plan_points=SimpleNamespace(value=lambda: 5),
-            plan_repeats=SimpleNamespace(value=lambda: 3),
-            plan_emission_ratio=SimpleNamespace(value=lambda: 0.8),
-            plan_emission_mode=SimpleNamespace(currentData=lambda: EMISSION_MODE_SWEEP),
-            plan_bias_servo=SimpleNamespace(isChecked=lambda: True),
-            ug2_offset=SimpleNamespace(value=lambda: 0.0),
-            tube_combo=SimpleNamespace(currentText=lambda: "EL84"),
-            get_lamps=lambda: [_lamp(TOPOLOGY_PENTODE)],
-        )
-        plan = HealthTab._collect_measurement_plan(stub)
+        box = plan_box()
+        box.emission_mode.setCurrentIndex(box.emission_mode.findData(EMISSION_MODE_SWEEP))
+        box.bias_servo.setChecked(True)
+        plan = box.measurement_plan(health_lamp(TOPOLOGY_PENTODE), an=1)
         assert plan["emission"]["mode"] == EMISSION_MODE_SWEEP
         assert plan["bias_servo"]["enabled"] is True
 
@@ -981,7 +1201,7 @@ class TestBiasServoOrchestratorDefaults:
 
     def _run(self, cfg, plan):
         return run_health_test(
-            client=_FakeClient(), lamp=_lamp(TOPOLOGY_PENTODE), cfg=cfg,
+            client=_TiredClient(), lamp=health_lamp(TOPOLOGY_PENTODE), cfg=cfg,
             calibration=CalibrationData(), lamp_id="L1", name="default",
             reference_mode="type",
             reference={"reference": {"ia": 40.0, "s": 11.0, "r": 40.0, "k": 19.0}},
@@ -994,12 +1214,12 @@ class TestBiasServoOrchestratorDefaults:
     }
 
     def test_config_default_reaches_the_run(self):
-        m = self._run(_cfg(health_bias_servo_enabled_default=True),
+        m = self._run(health_config(health_bias_servo_enabled_default=True),
                       self._PLAN_NO_SERVO)
         assert m["health"]["bias_servo"]["status"] != BIAS_SERVO_DISABLED
 
     def test_config_off_keeps_the_servo_off(self):
-        m = self._run(_cfg(health_bias_servo_enabled_default=False),
+        m = self._run(health_config(health_bias_servo_enabled_default=False),
                       self._PLAN_NO_SERVO)
         assert m["health"]["bias_servo"]["status"] == BIAS_SERVO_DISABLED
 
@@ -1009,7 +1229,7 @@ class TestBiasServoUnreachableRecording:
         # Two probes touch the tube on the unreachable path: the
         # excursion edge and the restore. Both are real measurements at
         # real biases, so both belong in the saved point list.
-        client = _FakeClient()
+        client = _TiredClient()
         client.state["Ua"] = 250
         client.state["Ug2"] = 250
         target_ug1 = -7.0
@@ -1017,8 +1237,8 @@ class TestBiasServoUnreachableRecording:
         points = []
         res = _servo(client, ref_ia=ia_at_target + 500.0, target_ug1=target_ug1,
                      ia_at_target=ia_at_target, points=points,
-                     cfg=_cfg(health_bias_servo_max_shift_v=1.0))
-        assert res["status"] == BIAS_SERVO_UNREACHABLE
+                     cfg=health_config(health_bias_servo_max_shift_v=1.0))
+        assert res.status == BIAS_SERVO_UNREACHABLE
         servo_points = [p for p in points if str(p["step"]).startswith("bias_servo")]
         # 1.0 V of headroom at 0.5 V steps = two walk probes, then the
         # restore probe back at the plan bias.
@@ -1026,8 +1246,8 @@ class TestBiasServoUnreachableRecording:
         assert servo_points[-1]["ug1"] == pytest.approx(target_ug1, abs=0.3)
 
 
-class _WornClient(_FakeClient):
-    """Same tube model scaled down - a worn twin of _FakeClient."""
+class _WornClient(_TiredClient):
+    """Same tube model scaled down - a worn twin of _TiredClient."""
 
     GAIN = 0.75
 
@@ -1051,7 +1271,7 @@ class TestServoMatchingCompatibility:
 
     def _run(self, client, *, servo=True):
         return run_health_test(
-            client=client, lamp=_lamp_with(s=6.0), cfg=_cfg(),
+            client=client, lamp=_lamp_with(s=6.0), cfg=health_config(),
             calibration=CalibrationData(), lamp_id="L1", name="match",
             reference_mode="type",
             reference={"reference": {"ia": self.REF_IA, "s": 11.0,
@@ -1065,7 +1285,7 @@ class TestServoMatchingCompatibility:
         )
 
     def test_conditions_carry_plan_bias_not_servo_outcome(self):
-        m = self._run(_FakeClient())
+        m = self._run(_TiredClient())
         assert m["health"]["bias_servo"]["status"] == BIAS_SERVO_OK
         servo_ug1 = m["health"]["bias_servo"]["ug1"]
         assert servo_ug1 != pytest.approx(-7.0, abs=0.05)
@@ -1074,7 +1294,7 @@ class TestServoMatchingCompatibility:
 
     def test_two_worn_differently_tubes_share_a_key(self):
         from lm19.tube_matching import _conditions_key
-        m_fresh = self._run(_FakeClient())
+        m_fresh = self._run(_TiredClient())
         m_worn = self._run(_WornClient())
         assert m_fresh["health"]["bias_servo"]["status"] == BIAS_SERVO_OK
         assert m_worn["health"]["bias_servo"]["status"] == BIAS_SERVO_OK
@@ -1084,17 +1304,17 @@ class TestServoMatchingCompatibility:
 
     def test_servo_and_fixed_bias_runs_never_share_a_key(self):
         from lm19.tube_matching import _conditions_key
-        m_servo = self._run(_FakeClient(), servo=True)
-        m_fixed = self._run(_FakeClient(), servo=False)
+        m_servo = self._run(_TiredClient(), servo=True)
+        m_fixed = self._run(_TiredClient(), servo=False)
         assert _conditions_key(m_servo) != _conditions_key(m_fixed)
 
     def test_failed_servo_counts_as_fixed_bias(self):
         # Unreachable -> the tube was measured at the plan bias, so the
         # run IS a fixed-bias run for matching purposes.
         from lm19.tube_matching import _conditions_key
-        client = _FakeClient()
+        client = _TiredClient()
         m_failed = run_health_test(
-            client=client, lamp=_lamp(TOPOLOGY_PENTODE), cfg=_cfg(),
+            client=client, lamp=health_lamp(TOPOLOGY_PENTODE), cfg=health_config(),
             calibration=CalibrationData(), lamp_id="L1", name="match",
             reference_mode="type",
             reference={"reference": {"ia": 500.0, "s": 11.0, "r": 40.0, "k": 19.0}},
@@ -1106,7 +1326,7 @@ class TestServoMatchingCompatibility:
             },
         )
         assert m_failed["health"]["bias_servo"]["status"] == BIAS_SERVO_UNREACHABLE
-        m_fixed = self._run(_FakeClient(), servo=False)
+        m_fixed = self._run(_TiredClient(), servo=False)
         assert _conditions_key(m_failed) == _conditions_key(m_fixed)
 
     def test_ui_conditions_tuple_matches_core_key(self):
@@ -1114,8 +1334,8 @@ class TestServoMatchingCompatibility:
         # _conditions_key with == : the shapes must never drift.
         from app.health_history import build_matching_conditions
         from lm19.tube_matching import _conditions_key
-        m = self._run(_FakeClient())
-        assert build_matching_conditions([m], "pentode") == _conditions_key(m)
+        m = self._run(_TiredClient())
+        assert build_matching_conditions([m], TOPOLOGY_PENTODE) == _conditions_key(m)
 
     def test_real_dicts_feed_the_shared_protocol(self):
         # Producer→consumer key round-trip: _extract_record reads the
@@ -1125,7 +1345,7 @@ class TestServoMatchingCompatibility:
         # silently empties every shared-protocol pool on real data.
         from lm19.tube_matching import (
             _extract_record, match_tubes, MATCHING_PROTOCOL_SHARED)
-        m_fresh = self._run(_FakeClient())
+        m_fresh = self._run(_TiredClient())
         m_worn = self._run(_WornClient())
         m_worn["lamp_id"] = "L2"
 
@@ -1151,7 +1371,7 @@ class TestServoMatchingCompatibility:
     def test_real_dicts_feed_the_individual_protocol(self):
         from lm19.tube_matching import (
             match_tubes, MATCHING_PROTOCOL_INDIVIDUAL)
-        m_fresh = self._run(_FakeClient())
+        m_fresh = self._run(_TiredClient())
         m_worn = self._run(_WornClient())
         m_worn["lamp_id"] = "L2"
         result = match_tubes([m_fresh, m_worn], group_size=2,
@@ -1161,79 +1381,72 @@ class TestServoMatchingCompatibility:
 
 
 class TestServoNonConvergenceRestore:
-    def test_bracketed_non_convergence_restores_plan_bias(self):
-        # Bracket exists but the budget is too small to converge: the tube
-        # must be left at the PLAN bias (same contract as the unbracketed
-        # branch), and no shift reported - none was applied.
-        client = _FakeClient()
+    def test_a_walk_out_of_probes_restores_plan_bias(self):
+        # The reference is further off than the walk may go: the tube must be
+        # left at the PLAN bias, and no shift reported - none was applied.
+        client = _TiredClient()
         client.state["Ua"] = 250
         client.state["Ug2"] = 250
         target_ug1 = -7.0
         ia_at_target = _ia_of(client, 250.0, target_ug1)
-        # ref lands strictly between two walk steps, so convergence needs
-        # bisection — which the 2-probe budget does not leave room for.
-        res = _servo(client, ref_ia=ia_at_target + 4.5, target_ug1=target_ug1,
+        res = _servo(client, ref_ia=ia_at_target + 15.0, target_ug1=target_ug1,
                      ia_at_target=ia_at_target,
-                     cfg=_cfg(health_bias_servo_max_iter=2,
-                              health_bias_servo_tol_ma=0.1))
-        assert res["status"] == BIAS_SERVO_UNREACHABLE
-        assert res["bias_shift_v"] is None
+                     cfg=health_config(health_bias_servo_max_iter=2,
+                                       health_bias_servo_tol_ma=0.1))
+        assert res.status == BIAS_SERVO_UNREACHABLE
+        assert res.bias_shift_v is None
         assert decode_ug1(client.state["Ug1"]) == pytest.approx(target_ug1, abs=0.3)
-        assert res["ug1"] == pytest.approx(target_ug1, abs=0.3)
+        assert res.ug1 == pytest.approx(target_ug1, abs=0.3)
+
+    def test_the_last_step_is_halved_whatever_the_walk_has_taken(self):
+        # The reference is between the two last steps of the walk, and they
+        # were all its probes: called out of reach, it was 1 % away.
+        client = _TiredClient()
+        client.state["Ua"] = 250
+        client.state["Ug2"] = 250
+        ia_at_target = _ia_of(client, 250.0, -7.0)
+        res = _servo(client, ref_ia=ia_at_target + 4.5, target_ug1=-7.0, ia_at_target=ia_at_target,
+                     cfg=health_config(health_bias_servo_max_iter=2, health_bias_servo_tol_ma=0.1))
+        assert res.status == BIAS_SERVO_OK and res.iterations > 2
 
 
+@pytest.mark.usefixtures("no_waiting")
 class TestSweepUnityRatio:
     def test_sweep_with_ratio_one_still_reports_a_ratio(self):
         # uh_ratio=1.0 means "no reduction" - the plateau point is the
         # reference point. The sweep grid excludes 1.0, so without the
         # seed the ratio silently came back None in sweep mode only.
-        client = _KneeClient()
-        res = _run_emission(
-            client, _cfg(), CalibrationData(), _hw(client), _lamp(TOPOLOGY_PENTODE),
-            {"uh": 6.3, "ih": 0.0}, {"uh_ratio": 1.0, "mode": EMISSION_MODE_SWEEP},
-            1, [], None, None,
-        )
-        assert res["ia80"] == pytest.approx(res["ia100"])
-        assert res["uh_knee"] is not None  # sweep itself still ran
+        res = _emission(_KneeClient(), health_config(), uh_ratio=1.0, mode=EMISSION_MODE_SWEEP)
+        assert res.ia80 == pytest.approx(res.ia100)
+        assert res.knee.uh_knee is not None  # sweep itself still ran
 
 
 class TestProgressEventConsumers:
-    """Every emitted event needs a UI consumer (project rule): these are
-    call-site spies on the _on_progress branches."""
+    """What a test says of its servo and of its sweep stands on the tab."""
 
-    def _stub(self):
-        from app.health_tab import HealthTab
+    @pytest.fixture
+    def run(self, qapp):
+        tab = make_health_tab()
+        tab.run.goes_on = True      # progress is shown only in a test
+        yield tab.run
+        tab.close()
 
-        class _Stub:
-            _on_progress = HealthTab._on_progress
+    def test_a_probe_of_the_servo(self, run):
+        run._on_progress({"event": HEALTH_EVENT_BIAS_SERVO, "iteration": 3,
+                          "max_iterations": 8, "ug1": -6.5, "ia_ma": 41.0,
+                          "ref_ia_ma": 40.0, "target_ug1": -7.0})
+        assert run.progress_label.text() == t("health.Progress_bias_servo", i=3, max=8)
 
-        stub = _Stub()
-        stub.progress_label = MagicMock()
-        stub.progress = MagicMock()
-        stub.live_panel = MagicMock()
-        return stub
-
-    def test_bias_servo_event_updates_the_label(self):
-        stub = self._stub()
-        stub._on_progress({"event": "bias_servo", "iteration": 3,
-                           "max_iterations": 8, "ug1": -6.5, "ia_ma": 41.0,
-                           "ref_ia_ma": 40.0, "target_ug1": -7.0})
-        text = stub.progress_label.setText.call_args[0][0]
-        assert "3" in text and "8" in text
-
-    def test_emission_sweep_event_updates_the_label(self):
-        stub = self._stub()
-        stub._on_progress({"event": "emission_sweep", "step_idx": 2,
-                           "total_steps": 6, "uh": 5.8, "ratio": 0.925,
-                           "ia_ma": 50.0, "ia100_ma": 50.0})
-        text = stub.progress_label.setText.call_args[0][0]
-        # 0.925 * 100 -> banker's rounding gives 92.
-        assert "2" in text and "6" in text and "92" in text
+    def test_a_level_of_the_sweep(self, run):
+        run._on_progress({"event": HEALTH_EVENT_EMISSION_SWEEP, "step_idx": 2,
+                          "total_steps": 6, "uh": 5.8, "ratio": 0.95,
+                          "ia_ma": 50.0, "ia100_ma": 50.0})
+        assert run.progress_label.text() == t("health.Progress_em_sweep", i=2, max=6, pct=95)
 
     def test_servo_probe_emits_live_point(self):
         # The live panel is fed by live_point events - the servo probes
         # must emit one each, like every other measuring phase.
-        client = _FakeClient()
+        client = _TiredClient()
         client.state["Ua"] = 250
         client.state["Ug2"] = 250
         target_ug1 = -7.0
@@ -1241,8 +1454,8 @@ class TestProgressEventConsumers:
         events = []
         _servo(client, ref_ia=ia_at_target + 6.0, target_ug1=target_ug1,
                ia_at_target=ia_at_target, progress=events.append)
-        servo_events = [e for e in events if e.get("event") == "bias_servo"]
-        live_events = [e for e in events if e.get("event") == "live_point"]
+        servo_events = [e for e in events if e.get("event") == HEALTH_EVENT_BIAS_SERVO]
+        live_events = [e for e in events if e.get("event") == HEALTH_EVENT_LIVE_POINT]
         assert servo_events
         assert len(live_events) >= len(servo_events)
 
@@ -1253,9 +1466,9 @@ class TestPlanRoundTrip:
     def test_saved_plan_carries_mode_and_servo(self):
         client = _KneeClient()
         m = run_health_test(
-            client=client, lamp=_lamp(TOPOLOGY_PENTODE), cfg=_cfg(),
+            client=client, lamp=health_lamp(TOPOLOGY_PENTODE), cfg=health_config(),
             calibration=CalibrationData(), lamp_id="L1", name="rt",
-            reference_mode="datasheet", emission_enabled=False, warmup_s=1,
+            reference_mode=REFERENCE_SOURCE_DATASHEET, emission_enabled=False, warmup_s=1,
             measurement_plan={
                 "op": {"ua": 250.0, "ug1": -7.0, "ug2": 250.0, "uh": 6.3, "ih": 0.0},
                 "srk": {"delta_ua": 25, "delta_ug1": 0.84, "points": 5, "repeats": 1},
@@ -1269,34 +1482,17 @@ class TestPlanRoundTrip:
         assert plan["bias_servo"]["enabled"] is True
 
     def test_load_plan_restores_mode_and_servo(self):
-        from app.health_tab import HealthTab
-        stub = MagicMock()
-        stub.plan_emission_mode.findData.return_value = 1
-        HealthTab._load_plan_from_measurement(stub, {
-            "measurement_plan": {
-                "op": {"ua": 250.0, "ug1": -7.0, "ug2": 250.0},
-                "srk": {},
-                "emission": {"uh_ratio": 0.8, "enabled": True,
-                             "mode": EMISSION_MODE_SWEEP},
-                "bias_servo": {"enabled": True},
-            },
-        })
-        stub.plan_emission_mode.findData.assert_called_once_with(EMISSION_MODE_SWEEP)
-        stub.plan_emission_mode.setCurrentIndex.assert_called_once_with(1)
-        stub.plan_bias_servo.setChecked.assert_called_once_with(True)
-
-    def test_plan_for_reference_carries_both(self):
-        # _plan_for_reference reads only its argument; a MagicMock self
-        # avoids constructing a QWidget.
-        from app.health_tab import HealthTab
-        out = HealthTab._plan_for_reference(MagicMock(), {
-            "op": {}, "srk": {},
-            "emission": {"enabled": True, "uh_ratio": 0.8,
+        box = plan_box()
+        assert box.emission_mode.currentData() != EMISSION_MODE_SWEEP and not box.bias_servo.isChecked()
+        box.load({
+            "op": {"ua": 250.0, "ug1": -7.0, "ug2": 250.0},
+            "srk": {},
+            "emission": {"uh_ratio": 0.8, "enabled": True,
                          "mode": EMISSION_MODE_SWEEP},
             "bias_servo": {"enabled": True},
         })
-        assert out["emission"]["mode"] == EMISSION_MODE_SWEEP
-        assert out["bias_servo"]["enabled"] is True
+        assert box.emission_mode.currentData() == EMISSION_MODE_SWEEP
+        assert box.bias_servo.isChecked()
 
 
 class TestServoSteppedApproach:
@@ -1305,7 +1501,7 @@ class TestServoSteppedApproach:
     probe over the full excursion drives a steep tube into the trip."""
 
     def _prepared(self):
-        client = _FakeClient()
+        client = _TiredClient()
         client.state["Ua"] = 250
         client.state["Ug2"] = 250
         return client
@@ -1320,19 +1516,26 @@ class TestServoSteppedApproach:
         points = []
         res = _servo(client, ref_ia=ia_at_target + 6.0, target_ug1=target_ug1,
                      ia_at_target=ia_at_target, points=points)
-        assert res["status"] == BIAS_SERVO_OK
+        assert res.status == BIAS_SERVO_OK
         max_probe_ug1 = max(p["ug1"] for p in points if str(p["step"]).startswith("bias_servo"))
         assert max_probe_ug1 <= target_ug1 + 1.0 + 0.5 + 0.05
 
     def test_walk_is_monotonic_until_crossing(self):
+        # The third step finds more than the reference: up to it the bias
+        # goes one way, a step at a time, and what is left is looked for
+        # between it and the step before.
         client = self._prepared()
         target_ug1 = -7.0
         ia_at_target = _ia_of(client, 250.0, target_ug1)
+        ref_ia = ia_at_target + 7.8
         points = []
-        _servo(client, ref_ia=ia_at_target + 6.0, target_ug1=target_ug1,
+        _servo(client, ref_ia=ref_ia, target_ug1=target_ug1,
                ia_at_target=ia_at_target, points=points)
-        ug1s = [p["ug1"] for p in points if str(p["step"]).startswith("bias_servo")]
-        assert ug1s == sorted(ug1s), "walk must not jump around"
+        crossed = next(i for i, p in enumerate(points) if p["ia"] > ref_ia)
+        ug1s = [p["ug1"] for p in points]
+        walked, looked_for = ug1s[:crossed + 1], ug1s[crossed + 1:]
+        assert walked[:2] == [-6.5, -6.0] and -6.0 < walked[2] <= -5.5 and len(walked) == 3
+        assert looked_for and all(walked[1] < ug1 < walked[2] for ug1 in looked_for)
 
     def test_step_size_comes_from_config(self):
         client = self._prepared()
@@ -1341,15 +1544,15 @@ class TestServoSteppedApproach:
         points = []
         _servo(client, ref_ia=ia_at_target + 6.0, target_ug1=target_ug1,
                ia_at_target=ia_at_target, points=points,
-               cfg=_cfg(health_bias_servo_step_v=0.25))
+               cfg=health_config(health_bias_servo_step_v=0.25))
         first = [p["ug1"] for p in points if str(p["step"]).startswith("bias_servo")][0]
         assert first == pytest.approx(target_ug1 + 0.25, abs=0.05)
 
     def test_pa_ceiling_stops_before_the_trip(self):
-        # pa_max=8 W, safety 120% -> trip at 9.6 W, ceiling 90% = 8.64 W.
-        # Walking up crosses the ceiling (9.25 W at -5.5 V) while still
-        # BELOW the trip limit: the servo must return unreachable and
-        # restore the plan bias - no HealthProtectionError, no trip.
+        # pa_max=8 W: the trip is at 10.8 W, the ceiling at 9.72 W. Walking
+        # up crosses the ceiling (10.0 W at -5 V) while still BELOW the
+        # trip: the servo must return unreachable and restore the plan
+        # bias - no HealthProtectionError, no trip.
         client = self._prepared()
         target_ug1 = -7.0
         ia_at_target = _ia_of(client, 250.0, target_ug1)
@@ -1357,18 +1560,34 @@ class TestServoSteppedApproach:
         res = _servo(client, ref_ia=ia_at_target + 500.0, target_ug1=target_ug1,
                      ia_at_target=ia_at_target, points=points,
                      lamp=_lamp_with(pa_max=8.0))
-        assert res["status"] == BIAS_SERVO_UNREACHABLE
+        assert res.status == BIAS_SERVO_UNREACHABLE
         assert decode_ug1(client.state["Ug1"]) == pytest.approx(target_ug1, abs=0.3)
         # Every probe stayed below the trip limit - protection never fired.
-        trip_w = 8.0 * 120.0 / 100.0
+        trip_w = 8.0 * AppConfig().health_pa_safety_pct / 100.0
         for p in points:
             if str(p["step"]).startswith("bias_servo"):
                 assert p["ua"] * p["ia"] / 1000.0 < trip_w
 
+    def test_the_next_step_goes_by_how_fast_the_power_has_grown(self):
+        """... and not by the slope of the card, a tenth of that of this tube:
+        by that one the third step was a whole one, and a trip. (4.75 W at the
+        plan, 0.75 W a step, the trip at 6.2 W, its ceiling at 5.6.)"""
+        client = self._prepared()
+        target_ug1, trip_w = -8.5, 6.2
+        ia_at_target = _ia_of(client, 250.0, target_ug1)
+        points = []
+        res = _servo(client, ref_ia=ia_at_target + 500.0, target_ug1=target_ug1,
+                     ia_at_target=ia_at_target, points=points,
+                     lamp=_lamp_with(s=0.6, pa_max=100.0 * trip_w / AppConfig().health_pa_safety_pct))
+        assert res.status == BIAS_SERVO_UNREACHABLE
+        walked = [p for p in points if p["step"] == "bias_servo"]
+        assert len(walked) == 2 and 0.05 < walked[1]["ug1"] - walked[0]["ug1"] < 0.4
+        assert all(p["ua"] * p["ia"] / 1000.0 < trip_w for p in walked)
+
     def test_ceiling_ignored_when_walking_down(self):
         # A hot tube that needs LESS current: walking down reduces Pa,
-        # so the ceiling must not abort it. pa_max=5.7 W, safety 120% ->
-        # trip 6.84 W, ceiling 90% = 6.156 W. The FIRST downward probe
+        # so the ceiling must not abort it. pa_max=5 W: the trip is at
+        # 6.75 W, the ceiling at 6.08 W. The FIRST downward probe
         # (-7.5 V -> 25 mA -> 6.25 W) is still above the ceiling but
         # below the trip: a ceiling applied in both directions kills the
         # servo right there, the correct one converges.
@@ -1377,9 +1596,9 @@ class TestServoSteppedApproach:
         ia_at_target = _ia_of(client, 250.0, target_ug1)  # 28 mA -> 7.0 W
         res = _servo(client, ref_ia=ia_at_target - 6.0, target_ug1=target_ug1,
                      ia_at_target=ia_at_target,
-                     lamp=_lamp_with(pa_max=5.7))
-        assert res["status"] == BIAS_SERVO_OK
-        assert res["bias_shift_v"] < 0.0
+                     lamp=_lamp_with(pa_max=5.0))
+        assert res.status == BIAS_SERVO_OK
+        assert res.bias_shift_v < 0.0
 
     def test_bisection_confined_to_the_last_step(self):
         # ref sits strictly inside the last walk step [-6.5, -6.0]; every
@@ -1392,7 +1611,7 @@ class TestServoSteppedApproach:
         points = []
         res = _servo(client, ref_ia=ia_at_target + 4.2, target_ug1=target_ug1,
                      ia_at_target=ia_at_target, points=points)
-        assert res["status"] == BIAS_SERVO_OK
+        assert res.status == BIAS_SERVO_OK
         for p in points:
             if str(p["step"]).startswith("bias_servo"):
                 assert -6.55 <= p["ug1"] <= -6.0 + 0.05
@@ -1408,16 +1627,16 @@ class TestServoSteppedApproach:
         points = []
         res = _servo(client, ref_ia=ia_at_target + 4.4, target_ug1=target_ug1,
                      ia_at_target=ia_at_target, points=points,
-                     cfg=_cfg(health_bias_servo_tol_ma=0.0001,
-                              health_bias_servo_ug1_floor_v=0.2,
-                              health_bias_servo_max_iter=12))
+                     cfg=health_config(health_bias_servo_tol_ma=0.0001,
+                                       health_bias_servo_ug1_floor_v=0.2,
+                                       health_bias_servo_max_iter=12))
         servo_probes = [p for p in points if str(p["step"]).startswith("bias_servo")]
         assert len(servo_probes) < 8, "must not burn the budget below the floor"
-        assert res["status"] == BIAS_SERVO_OK
+        assert res.status == BIAS_SERVO_OK
         # Residual bounded by the floor quantum: S_real (6 mA/V) x 0.2 V.
-        assert abs(res["ia"] - (ia_at_target + 4.4)) <= 6.0 * 0.2 + 0.1
+        assert abs(res.ia - (ia_at_target + 4.4)) <= 6.0 * 0.2 + 0.1
         # The tube actually sits at the accepted point.
-        assert decode_ug1(client.state["Ug1"]) == pytest.approx(res["ug1"], abs=0.05)
+        assert decode_ug1(client.state["Ug1"]) == pytest.approx(res.ug1, abs=0.05)
 
 
 class TestServoAutoExcursion:
@@ -1427,7 +1646,7 @@ class TestServoAutoExcursion:
     a 12AX7."""
 
     def _prepared(self):
-        client = _FakeClient()
+        client = _TiredClient()
         client.state["Ua"] = 250
         client.state["Ug2"] = 250
         return client
@@ -1444,7 +1663,7 @@ class TestServoAutoExcursion:
         res = _servo(client, ref_ia=ia_at_target + 6.0, target_ug1=target_ug1,
                      ia_at_target=ia_at_target, points=points,
                      lamp=_lamp_with(s=60.0))
-        assert res["status"] == BIAS_SERVO_UNREACHABLE
+        assert res.status == BIAS_SERVO_UNREACHABLE
         probes = [p["ug1"] for p in points if str(p["step"]).startswith("bias_servo")]
         assert max(probes) <= -6.5 + 0.05, "must not wander past its own limit"
         assert decode_ug1(client.state["Ug1"]) == pytest.approx(target_ug1, abs=0.3)
@@ -1458,8 +1677,8 @@ class TestServoAutoExcursion:
         ia_at_target = _ia_of(client, 250.0, target_ug1)
         res = _servo(client, ref_ia=ia_at_target + 6.0, target_ug1=target_ug1,
                      ia_at_target=ia_at_target)
-        assert res["status"] == BIAS_SERVO_OK
-        assert res["bias_shift_v"] == pytest.approx(1.0, abs=0.1)
+        assert res.status == BIAS_SERVO_OK
+        assert res.bias_shift_v == pytest.approx(1.0, abs=0.1)
 
     def test_result_carries_the_applied_limit(self):
         client = self._prepared()
@@ -1468,7 +1687,7 @@ class TestServoAutoExcursion:
         res = _servo(client, ref_ia=ia_at_target + 6.0, target_ug1=target_ug1,
                      ia_at_target=ia_at_target)
         # margin 2 x (6 mA / 11 mA/V) = 1.09 V
-        assert res["shift_limit_v"] == pytest.approx(2.0 * 6.0 / 11.0, abs=0.01)
+        assert res.shift_limit_v == pytest.approx(2.0 * 6.0 / 11.0, abs=0.01)
 
     def test_global_key_still_caps_the_auto_limit(self):
         client = self._prepared()
@@ -1476,9 +1695,9 @@ class TestServoAutoExcursion:
         ia_at_target = _ia_of(client, 250.0, target_ug1)
         res = _servo(client, ref_ia=ia_at_target + 6.0, target_ug1=target_ug1,
                      ia_at_target=ia_at_target,
-                     cfg=_cfg(health_bias_servo_max_shift_v=0.6))
-        assert res["shift_limit_v"] == pytest.approx(0.6)
-        assert res["status"] == BIAS_SERVO_UNREACHABLE
+                     cfg=health_config(health_bias_servo_max_shift_v=0.6))
+        assert res.shift_limit_v == pytest.approx(0.6)
+        assert res.status == BIAS_SERVO_UNREACHABLE
 
     def test_missing_s_falls_back_to_global_ceiling(self):
         # No datasheet S: the estimate is impossible, so the global
@@ -1491,13 +1710,14 @@ class TestServoAutoExcursion:
         res = _servo(client, ref_ia=ia_at_target + 6.0, target_ug1=target_ug1,
                      ia_at_target=ia_at_target,
                      lamp=_lamp_with(s=0.0),
-                     cfg=_cfg(health_bias_servo_max_shift_v=6.0))
-        assert res["status"] == BIAS_SERVO_OK
-        assert res["shift_limit_v"] == pytest.approx(6.0)
+                     cfg=health_config(health_bias_servo_max_shift_v=6.0))
+        assert res.status == BIAS_SERVO_OK
+        assert res.shift_limit_v == pytest.approx(6.0)
 
     def test_persisted_block_carries_the_limit(self):
+        """The record keeps the limit the servo had for this deficit."""
         m = run_health_test(
-            client=self._prepared(), lamp=_lamp(TOPOLOGY_PENTODE), cfg=_cfg(),
+            client=self._prepared(), lamp=health_lamp(TOPOLOGY_PENTODE), cfg=health_config(),
             calibration=CalibrationData(), lamp_id="L1", name="lim",
             reference_mode="type",
             reference={"reference": {"ia": 34.0, "s": 11.0, "r": 40.0, "k": 19.0}},
@@ -1508,10 +1728,16 @@ class TestServoAutoExcursion:
                 "bias_servo": {"enabled": True},
             },
         )
-        assert isinstance(m["health"]["bias_servo"]["shift_limit_v"], float)
+        client = self._prepared()
+        ia_at_target = _ia_of(client, 250.0, -7.0)
+        servo = _servo(client, ref_ia=34.0, target_ug1=-7.0,
+                       ia_at_target=ia_at_target)
+        kept = m["health"]["bias_servo"]["shift_limit_v"]
+        assert kept > 0.0
+        assert kept == pytest.approx(servo.shift_limit_v, rel=1e-9)
 
 
-class _DriftClient(_FakeClient):
+class _DriftClient(_TiredClient):
     """Fake tube that heats up: every Ia read adds a cumulative drift.
 
     Models the field behaviour where later probes read systematically
@@ -1546,18 +1772,18 @@ class TestServoBestNotLast:
         ia_plan = 28.0  # model value at the plan bias, drift-free
         res = _servo(client, ref_ia=ia_plan + 4.0, target_ug1=target_ug1,
                      ia_at_target=ia_plan,
-                     cfg=_cfg(health_ia_samples=1,
-                              health_bias_servo_tol_ma=0.05,
-                              health_bias_servo_ug1_floor_v=0.13))
-        assert res["status"] == BIAS_SERVO_OK
+                     cfg=health_config(health_ia_samples=1,
+                                       health_bias_servo_tol_ma=0.05,
+                                       health_bias_servo_ug1_floor_v=0.13))
+        assert res.status == BIAS_SERVO_OK
         # The first walk probe (plan + one step) was the closest — the
         # accepted bias must be that probe, not the last bisection one.
-        assert res["ug1"] == pytest.approx(target_ug1 + 0.5, abs=0.06)
+        assert res.ug1 == pytest.approx(target_ug1 + 0.5, abs=0.06)
         # And the tube is really sitting there.
-        assert decode_ug1(client.state["Ug1"]) == pytest.approx(res["ug1"], abs=0.05)
+        assert decode_ug1(client.state["Ug1"]) == pytest.approx(res.ug1, abs=0.05)
 
 
-class _KorenEl84Client(_FakeClient):
+class _KorenEl84Client(_TiredClient):
     """Fake serial backed by the production Koren EL84 model
     (config/tube_params.json, kvb=20 knee calibration) — real curvature
     and real local S (~10.8 mA/V at the datasheet OP), so the floor
@@ -1594,6 +1820,55 @@ class _WornKorenClient(_KorenEl84Client):
     WEAR = 0.73  # the PSVANE field case: ~35 mA where the sheet says 48
 
 
+class _ReadsDeeper(_TiredClient):
+    """Its grid is read a little more negative than it was told, as the one
+    of every tester is."""
+
+    def __init__(self):
+        super().__init__()
+        self.told = []
+
+    def set_param(self, name, value):
+        super().set_param(name, value)
+        if name == "Ug1":
+            self.told.append(decode_ug1(int(value)))
+
+    def get_param(self, name, real=False):
+        raw = super().get_param(name, real)
+        return raw + 8 if real and name == "Ug1" else raw
+
+
+class TestTheServoReckonsInWhatTheGridWasTold:
+    # (how far off the reference is: a step of the walk is 3 mA. Inside its last
+    # step, all but at the end of one, and just short of the end nearer to zero)
+    @pytest.mark.parametrize("off_by", [5.3, -5.3, 3.01, -3.01, 5.9, -3.1])
+    def test_the_point_it_accepts_is_the_best_it_has_seen(self, off_by):
+        """... and the grid stands there. Gone back to what was READ at the
+        best one, it stood 0.08 V deeper, where nobody had looked; closed in
+        on by the readings, the last step was never narrowed down at all."""
+        client = _ReadsDeeper()
+        client.state.update(Ua=250, Ug2=250)
+        target_ug1, points = -7.0, []
+        ref_ia = _ia_of(client, 250.0, target_ug1) + off_by
+        res = _servo(client, ref_ia=ref_ia, target_ug1=target_ug1, ia_at_target=ref_ia - off_by,
+                     cfg=health_config(health_bias_servo_tol_ma=0.001), points=points)
+        assert res.status == BIAS_SERVO_OK
+        assert abs(res.ia - ref_ia) == min(abs(point["ia"] - ref_ia) for point in points)
+        assert decode_ug1(client.state["Ug1"]) == pytest.approx(res.ug1, abs=0.005)
+        assert res.bias_shift_v == pytest.approx(res.ug1 - target_ug1)
+
+    @pytest.mark.parametrize("off_by", [5.3, -5.3])
+    def test_every_step_of_its_walk_is_a_whole_one(self, off_by):
+        """Taken from the reading, each lost those hundredths."""
+        client = _ReadsDeeper()
+        client.state.update(Ua=250, Ug2=250)
+        ref_ia, step = _ia_of(client, 250.0, -7.0) + off_by, 0.25
+        _servo(client, ref_ia=ref_ia, target_ug1=-7.0, ia_at_target=ref_ia - off_by,
+               cfg=health_config(health_bias_servo_step_v=step, health_bias_servo_max_iter=12))
+        walked = [-7.0 + step * (i + 1) * (1 if off_by > 0 else -1) for i in range(3)]
+        assert client.told[:3] == pytest.approx(walked)
+
+
 class TestServoOnKorenModel:
     """End-to-end servo behaviour on a physically honest EL84 —
     a physics-honest complement to the linear stub."""
@@ -1615,9 +1890,9 @@ class TestServoOnKorenModel:
         assert ia_at_target == pytest.approx(34.2, abs=0.5)  # worn state
         res = _servo(client, ref_ia=ref_ia, target_ug1=target_ug1,
                      ia_at_target=ia_at_target)
-        assert res["status"] == BIAS_SERVO_OK
-        assert abs(res["ia"] - ref_ia) <= 1.5  # ~S*floor + read quantum
-        assert 1.0 <= res["bias_shift_v"] <= 2.5  # ~deficit/S_worn ~ 1.6 V
+        assert res.status == BIAS_SERVO_OK
+        assert abs(res.ia - ref_ia) <= 1.5  # ~S*floor + read quantum
+        assert 1.0 <= res.bias_shift_v <= 2.5  # ~deficit/S_worn ~ 1.6 V
 
     def test_healthy_el84_needs_no_shift(self):
         client = self._prepared(_KorenEl84Client)
@@ -1627,8 +1902,8 @@ class TestServoOnKorenModel:
         client.set_param = MagicMock(side_effect=client.set_param)
         res = _servo(client, ref_ia=ref_ia, target_ug1=target_ug1,
                      ia_at_target=ia_at_target)
-        assert res["status"] == BIAS_SERVO_OK
-        assert res["bias_shift_v"] == pytest.approx(0.0)
+        assert res.status == BIAS_SERVO_OK
+        assert res.bias_shift_v == pytest.approx(0.0)
         assert client.set_param.call_count == 0
 
     def test_strict_tolerance_still_converges_at_the_floor(self):
@@ -1641,9 +1916,9 @@ class TestServoOnKorenModel:
         ia_at_target = _ia_of(client, 250.0, target_ug1)
         res = _servo(client, ref_ia=ref_ia, target_ug1=target_ug1,
                      ia_at_target=ia_at_target,
-                     cfg=_cfg(health_bias_servo_tol_ma=0.05))
-        assert res["status"] == BIAS_SERVO_OK
-        assert abs(res["ia"] - ref_ia) <= 1.5
+                     cfg=health_config(health_bias_servo_tol_ma=0.05))
+        assert res.status == BIAS_SERVO_OK
+        assert abs(res.ia - ref_ia) <= 1.5
 
     def test_pa_ceiling_respected_on_the_model(self):
         # Reference above what the Pa ceiling allows: the walk must stop
@@ -1652,11 +1927,11 @@ class TestServoOnKorenModel:
         target_ug1 = -7.3
         ia_at_target = _ia_of(client, 250.0, target_ug1)
         points = []
-        res = _servo(client, ref_ia=60.0, target_ug1=target_ug1,
+        res = _servo(client, ref_ia=70.0, target_ug1=target_ug1,
                      ia_at_target=ia_at_target, points=points,
                      lamp=_lamp_with(pa_max=12.0))
-        assert res["status"] == BIAS_SERVO_UNREACHABLE
-        trip_w = 12.0 * 120.0 / 100.0  # _cfg pa_safety_pct = 120
+        assert res.status == BIAS_SERVO_UNREACHABLE
+        trip_w = 12.0 * AppConfig().health_pa_safety_pct / 100.0
         for p in points:
             if str(p["step"]).startswith("bias_servo"):
                 assert p["ua"] * p["ia"] / 1000.0 < trip_w
@@ -1754,13 +2029,8 @@ class TestEmissionKneeOnModel:
         client.state["Ug2"] = 250
         from lm19.protocol import encode_ug1
         client.state["Ug1"] = encode_ug1(-7.3)
-        res = _run_emission(
-            client, _cfg(health_emission_stable_min_s=0), CalibrationData(),
-            _hw(client), _lamp(TOPOLOGY_PENTODE),
-            {"uh": 6.3, "ih": 0.0}, {"uh_ratio": 0.8, "mode": EMISSION_MODE_SWEEP},
-            1, [], None, None,
-        )
-        return client, res
+        return client, _emission(client, health_config(health_emission_stable_min_s=0),
+                                 mode=EMISSION_MODE_SWEEP)
 
     @staticmethod
     def _expected_corner(client):
@@ -1779,11 +2049,11 @@ class TestEmissionKneeOnModel:
 
     def test_knee_matches_the_client_physics(self):
         client, res = self._run_sweep(_MiramKorenClient)
-        assert res["uh_knee"] is not None
+        assert res.knee.uh_knee is not None
         expected = self._expected_corner(client)
         # Grid spacing is ~0.3-0.5 V and the saturation branch is steep;
         # the two-line intersection lands within a few tenths of a volt.
-        assert res["uh_knee"] == pytest.approx(expected, abs=0.35)
+        assert res.knee.uh_knee == pytest.approx(expected, abs=0.35)
 
     def test_tilted_healthy_plateau_is_not_a_knee(self):
         # THE regression case behind the Miram rework: ~10% sag at 80%
@@ -1792,15 +2062,15 @@ class TestEmissionKneeOnModel:
         # ride the tilted plateau to the floor and honestly say
         # "below range".
         client, res = self._run_sweep(_TiltedHealthyMiramClient)
-        assert res["uh_knee"] is None
-        assert res["knee_below_range"] is True
-        assert res["reserve_pct"] is not None and res["reserve_pct"] > 45.0
+        assert res.knee.uh_knee is None
+        assert res.knee.below_range is True
+        assert res.knee.reserve_pct is not None and res.knee.reserve_pct > 45.0
 
     def test_tilted_worn_knee_matches_the_corner(self):
         client, res = self._run_sweep(_TiltedWornMiramClient)
-        assert res["uh_knee"] is not None
+        assert res.knee.uh_knee is not None
         expected = self._expected_corner(client)
-        assert res["uh_knee"] == pytest.approx(expected, abs=0.35)
+        assert res.knee.uh_knee == pytest.approx(expected, abs=0.35)
 
     def test_descent_extends_but_never_below_the_floor(self):
         # Negative space of the adaptive descent: the healthy tilted
@@ -1818,22 +2088,22 @@ class TestEmissionKneeOnModel:
         # 2202.08247): less reserve -> the knee moves toward nominal.
         _, healthy = self._run_sweep(_MiramKorenClient)
         _, worn = self._run_sweep(_WornMiramClient)
-        assert healthy["uh_knee"] is not None
-        assert worn["uh_knee"] is not None
-        assert worn["uh_knee"] > healthy["uh_knee"] + 0.3
+        assert healthy.knee.uh_knee is not None
+        assert worn.knee.uh_knee is not None
+        assert worn.knee.uh_knee > healthy.knee.uh_knee + 0.3
 
     def test_reserve_shrinks_with_wear(self):
         _, healthy = self._run_sweep(_MiramKorenClient)
         _, worn = self._run_sweep(_WornMiramClient)
-        assert worn["reserve_pct"] < healthy["reserve_pct"]
+        assert worn.knee.reserve_pct < healthy.knee.reserve_pct
 
     def test_single_point_ratio_tracks_saturation(self):
         # The classic Ia80/Ia100 probe on the same physics: the worn
         # cathode drops far deeper at 80% heater than the healthy one.
         _, healthy = self._run_sweep(_MiramKorenClient)
         _, worn = self._run_sweep(_WornMiramClient)
-        r_healthy = healthy["ia80"] / healthy["ia100"]
-        r_worn = worn["ia80"] / worn["ia100"]
+        r_healthy = healthy.ia80 / healthy.ia100
+        r_worn = worn.ia80 / worn.ia100
         assert r_worn < r_healthy - 0.2
 
 
@@ -1843,7 +2113,7 @@ class TestServoStepTags:
     from intermediate probes and the restore row."""
 
     def _prepared(self):
-        client = _FakeClient()
+        client = _TiredClient()
         client.state["Ua"] = 250
         client.state["Ug2"] = 250
         return client
@@ -1865,7 +2135,7 @@ class TestServoStepTags:
         assert tags.count(STEP_BIAS_SERVO_OP) == 1
         assert tags[-1] == STEP_BIAS_SERVO_OP, "accepted point is the last row"
         op_row = [p for p in points if p["step"] == STEP_BIAS_SERVO_OP][0]
-        assert op_row["ug1"] == pytest.approx(res["ug1"], abs=0.05)
+        assert op_row["ug1"] == pytest.approx(res.ug1, abs=0.05)
 
     def test_floor_accept_marks_the_best_probe_as_op(self):
         from lm19.health import STEP_BIAS_SERVO_OP
@@ -1875,14 +2145,14 @@ class TestServoStepTags:
         points = []
         res = _servo(client, ref_ia=ia_at_target + 4.4, target_ug1=target_ug1,
                      ia_at_target=ia_at_target, points=points,
-                     cfg=_cfg(health_bias_servo_tol_ma=0.0001,
-                              health_bias_servo_ug1_floor_v=0.2,
-                              health_bias_servo_max_iter=12))
-        assert res["status"] == BIAS_SERVO_OK
+                     cfg=health_config(health_bias_servo_tol_ma=0.0001,
+                                       health_bias_servo_ug1_floor_v=0.2,
+                                       health_bias_servo_max_iter=12))
+        assert res.status == BIAS_SERVO_OK
         tags = self._tags(points)
         assert tags.count(STEP_BIAS_SERVO_OP) == 1
         op_row = [p for p in points if p["step"] == STEP_BIAS_SERVO_OP][0]
-        assert op_row["ug1"] == pytest.approx(res["ug1"], abs=0.05)
+        assert op_row["ug1"] == pytest.approx(res.ug1, abs=0.05)
 
     def test_floor_accept_tags_when_last_probe_is_the_best(self):
         # ref chosen so the bisection walks monotonically closer: the
@@ -1895,14 +2165,14 @@ class TestServoStepTags:
         points = []
         res = _servo(client, ref_ia=ia_at_target + 3.9, target_ug1=target_ug1,
                      ia_at_target=ia_at_target, points=points,
-                     cfg=_cfg(health_bias_servo_tol_ma=0.0001,
-                              health_bias_servo_ug1_floor_v=0.2,
-                              health_bias_servo_max_iter=12))
-        assert res["status"] == BIAS_SERVO_OK
+                     cfg=health_config(health_bias_servo_tol_ma=0.0001,
+                                       health_bias_servo_ug1_floor_v=0.2,
+                                       health_bias_servo_max_iter=12))
+        assert res.status == BIAS_SERVO_OK
         tags = self._tags(points)
         assert tags.count(STEP_BIAS_SERVO_OP) == 1
         op_row = [p for p in points if p["step"] == STEP_BIAS_SERVO_OP][0]
-        assert op_row["ug1"] == pytest.approx(res["ug1"], abs=0.05)
+        assert op_row["ug1"] == pytest.approx(res.ug1, abs=0.05)
         # No re-probe: the accepted row IS the last bisection probe.
         assert tags[-1] == STEP_BIAS_SERVO_OP
 
@@ -1914,8 +2184,8 @@ class TestServoStepTags:
         points = []
         res = _servo(client, ref_ia=ia_at_target + 500.0, target_ug1=target_ug1,
                      ia_at_target=ia_at_target, points=points,
-                     cfg=_cfg(health_bias_servo_max_shift_v=1.0))
-        assert res["status"] == BIAS_SERVO_UNREACHABLE
+                     cfg=health_config(health_bias_servo_max_shift_v=1.0))
+        assert res.status == BIAS_SERVO_UNREACHABLE
         tags = self._tags(points)
         assert STEP_BIAS_SERVO_OP not in tags
         assert tags[-1] == STEP_BIAS_SERVO_RESTORE
@@ -1935,10 +2205,10 @@ class TestServoStepTags:
         res = _servo(client, ref_ia=ia_at_target + 4.0, target_ug1=target_ug1,
                      ia_at_target=ia_at_target, points=points,
                      lamp=_lamp_with(s=6.0))
-        assert res["status"] == BIAS_SERVO_OK
-        assert res["iterations"] >= 3, "must have entered the bisection"
+        assert res.status == BIAS_SERVO_OK
+        assert res.iterations >= 3, "must have entered the bisection"
         op_row = [p for p in points if p["step"] == STEP_BIAS_SERVO_OP][0]
-        assert op_row["bias_shift_v"] == pytest.approx(res["bias_shift_v"])
+        assert op_row["bias_shift_v"] == pytest.approx(res.bias_shift_v)
 
     def test_accept_event_emitted_on_every_accept_path(self):
         # walk tol-hit / bisect tol-hit / floor-accept — each accept
@@ -1950,9 +2220,9 @@ class TestServoStepTags:
             ("bisect", dict(ref_delta=4.0, cfg=None,
                             lamp=_lamp_with(s=6.0))),
             ("floor", dict(ref_delta=4.4, lamp=None,
-                           cfg=_cfg(health_bias_servo_tol_ma=0.0001,
-                                    health_bias_servo_ug1_floor_v=0.2,
-                                    health_bias_servo_max_iter=12))),
+                           cfg=health_config(health_bias_servo_tol_ma=0.0001,
+                                             health_bias_servo_ug1_floor_v=0.2,
+                                             health_bias_servo_max_iter=12))),
         ]
         for name, sc in scenarios:
             client = self._prepared()
@@ -1963,13 +2233,13 @@ class TestServoStepTags:
                          target_ug1=target_ug1, ia_at_target=ia_at_target,
                          cfg=sc["cfg"], lamp=sc["lamp"],
                          progress=events.append)
-            assert res["status"] == BIAS_SERVO_OK, name
+            assert res.status == BIAS_SERVO_OK, name
             accepts = [e for e in events
-                       if e.get("event") == "bias_servo_accept"]
+                       if e.get("event") == HEALTH_EVENT_BIAS_SERVO_ACCEPT]
             assert len(accepts) == 1, name
             assert accepts[0]["bias_shift_v"] == pytest.approx(
-                res["bias_shift_v"]), name
-            assert accepts[0]["ug1"] == pytest.approx(res["ug1"]), name
+                res.bias_shift_v), name
+            assert accepts[0]["ug1"] == pytest.approx(res.ug1), name
 
     def test_probe_points_carry_the_reference_current(self):
         # Structured field for the Details column: every servo point
@@ -1998,27 +2268,27 @@ class TestServoStepTags:
         res = _servo(client, ref_ia=ia_at_target + 6.0, target_ug1=target_ug1,
                      ia_at_target=ia_at_target, points=points)
         op_row = [p for p in points if p["step"] == STEP_BIAS_SERVO_OP][0]
-        assert op_row["bias_shift_v"] == pytest.approx(res["bias_shift_v"])
+        assert op_row["bias_shift_v"] == pytest.approx(res.bias_shift_v)
         # ...and the floor-accept (closest achievable probe).
         client2 = self._prepared()
         points2 = []
         res2 = _servo(client2, ref_ia=ia_at_target + 4.4,
                       target_ug1=target_ug1,
                       ia_at_target=ia_at_target, points=points2,
-                      cfg=_cfg(health_bias_servo_tol_ma=0.0001,
-                               health_bias_servo_ug1_floor_v=0.2,
-                               health_bias_servo_max_iter=12))
+                      cfg=health_config(health_bias_servo_tol_ma=0.0001,
+                                        health_bias_servo_ug1_floor_v=0.2,
+                                        health_bias_servo_max_iter=12))
         op_row2 = [p for p in points2 if p["step"] == STEP_BIAS_SERVO_OP][0]
-        assert op_row2["bias_shift_v"] == pytest.approx(res2["bias_shift_v"])
+        assert op_row2["bias_shift_v"] == pytest.approx(res2.bias_shift_v)
 
     def test_steps_table_colors_only_the_accepted_point(self):
-        from app.health_tab import HealthTab
+        from app.health_steps import step_color
         from app.ui_theme import HEALTH_STEP_OP
         from lm19.health import (STEP_BIAS_SERVO, STEP_BIAS_SERVO_OP,
                                  STEP_BIAS_SERVO_RESTORE)
-        assert HealthTab._step_color(STEP_BIAS_SERVO_OP) == HEALTH_STEP_OP
-        assert HealthTab._step_color(STEP_BIAS_SERVO) is None
-        assert HealthTab._step_color(STEP_BIAS_SERVO_RESTORE) is None
+        assert step_color(STEP_BIAS_SERVO_OP) == HEALTH_STEP_OP
+        assert step_color(STEP_BIAS_SERVO) is None
+        assert step_color(STEP_BIAS_SERVO_RESTORE) is None
 
 
 class TestPlanPointDeficitMetric:
@@ -2028,7 +2298,7 @@ class TestPlanPointDeficitMetric:
 
     def _run(self, *, servo, ref_ia=40.0):
         return run_health_test(
-            client=_FakeClient(), lamp=_lamp(TOPOLOGY_PENTODE), cfg=_cfg(),
+            client=_TiredClient(), lamp=health_lamp(TOPOLOGY_PENTODE), cfg=health_config(),
             calibration=CalibrationData(), lamp_id="L1", name="plan",
             reference_mode="type",
             reference={"reference": {"ia": ref_ia, "s": 11.0, "r": 40.0, "k": 19.0}},
@@ -2056,28 +2326,114 @@ class TestPlanPointDeficitMetric:
         assert m["health"]["raw"]["ia_plan_ma"] is None
 
 
+class TestComputeScoresPlanCurrent:
+    """Unit: the Ia component of the index is the PLAN-bias current."""
+
+    @staticmethod
+    def _scores(**overrides):
+        from lm19.health import _compute_scores
+        # rh, screen and emission are absent, so only Ia (0.35) and S
+        # (0.40) weigh: the index is renormalised over 0.75.
+        found = Measured(ia_op=40.0, s=11.0, r=40.0, k=19.0,
+                         point_op={"ia": 40.0, "ig2": 4.0, "uh": 6.3, "ih": 0.0}, **overrides)
+        return _compute_scores(found, ReferenceValues(ia=40.0, s=11.0, r=40.0, k=19.0),
+                               health_lamp(TOPOLOGY_PENTODE), health_config(), emission_enabled=False)
+
+    def test_plan_current_is_scored_not_the_measuring_one(self):
+        s = self._scores(ia_plan=24.0)  # 60 % of the reference
+        assert s.ia_pct == pytest.approx(100.0)  # the measuring point
+        assert s.ia_plan_pct == pytest.approx(60.0)
+        assert s.index == pytest.approx((0.35 * 60.0 + 0.40 * 100.0) / 0.75)
+
+    def test_without_a_plan_current_the_measuring_one_is_scored(self):
+        s = self._scores()
+        assert s.ia_plan_pct is None
+        assert s.index == pytest.approx(100.0)
+
+    def test_plan_score_is_clamped_like_every_score(self):
+        from lm19.health import SCORE_CLAMP_MAX_PCT
+        s = self._scores(ia_plan=80.0)  # 200 % of the reference
+        assert s.ia_plan_pct == pytest.approx(200.0)  # recorded raw
+        assert s.index == pytest.approx(
+            (0.35 * SCORE_CLAMP_MAX_PCT + 0.40 * 100.0) / 0.75)
+
+
+class TestIndexScoresThePlanCurrent:
+    """End to end: a servo run's index carries the current deficit.
+
+    Plan-point Ia is ~70 % of the reference and the servo point ~100 %,
+    so scoring the servo point would lift the index by many points — the
+    scenario tells the two formulas apart.
+    """
+
+    def _run(self, *, servo, ref_ia=40.0):
+        return run_health_test(
+            client=_TiredClient(), lamp=health_lamp(TOPOLOGY_PENTODE), cfg=health_config(),
+            calibration=CalibrationData(), lamp_id="L1", name="index",
+            reference_mode="type",
+            reference={"reference": {"ia": ref_ia, "s": 11.0, "r": 40.0, "k": 19.0}},
+            emission_enabled=False, warmup_s=1,
+            measurement_plan={
+                "op": {"ua": 250.0, "ug1": -7.0, "ug2": 250.0, "uh": 6.3, "ih": 0.0},
+                "srk": {"delta_ua": 25, "delta_ug1": 0.84, "points": 5, "repeats": 1},
+                "bias_servo": {"enabled": servo},
+            },
+        )
+
+    @staticmethod
+    def _index_with(measurement, ia_score):
+        """The index the stored scores give with *ia_score* for Ia."""
+        from lm19.health_index import (
+            INDEX_COMPONENT_EMISSION, INDEX_COMPONENT_IA, INDEX_COMPONENT_RH,
+            INDEX_COMPONENT_S, INDEX_COMPONENT_SCREEN, _weighted_index,
+            index_weights)
+        cfg = health_config()
+        metrics = measurement["health"]["metrics"]
+        scores = {
+            INDEX_COMPONENT_IA: ia_score,
+            INDEX_COMPONENT_S: metrics["s_pct"],
+            INDEX_COMPONENT_RH: metrics["rh_score"],
+            INDEX_COMPONENT_SCREEN: metrics["screen_score"],
+            INDEX_COMPONENT_EMISSION: metrics["emission_score"],
+        }
+        weights = index_weights(cfg, is_triode=False, emission_enabled=False)
+        return _weighted_index(
+            scores, weights, cfg.health_renormalize_weights_if_metric_missing)
+
+    def test_servo_run_scores_the_plan_point_current(self):
+        m = self._run(servo=True)
+        h = m["health"]
+        assert h["bias_servo"]["status"] == BIAS_SERVO_OK
+        plan, at_ref = h["metrics"]["ia_plan_pct"], h["metrics"]["ia_pct"]
+        assert plan == pytest.approx(70.0, abs=3.0)
+        assert at_ref == pytest.approx(100.0, abs=3.0)
+        assert h["index"] == pytest.approx(self._index_with(m, plan))
+        assert self._index_with(m, at_ref) - h["index"] > 5.0
+
+    def test_fixed_bias_run_scores_its_measuring_point(self):
+        m = self._run(servo=False)
+        h = m["health"]
+        assert h["metrics"]["ia_plan_pct"] is None
+        assert h["index"] == pytest.approx(
+            self._index_with(m, h["metrics"]["ia_pct"]))
+
+    def test_failed_servo_scores_the_restored_plan_point(self):
+        m = self._run(servo=True, ref_ia=500.0)
+        h = m["health"]
+        assert h["bias_servo"]["status"] == BIAS_SERVO_UNREACHABLE
+        assert h["index"] == pytest.approx(
+            self._index_with(m, h["metrics"]["ia_pct"]))
+
+
 class TestPlanDeficitPanelAndTooltip:
     def _stub(self):
-        from app.health_tab import HealthTab
-
-        class _Stub:
-            _fmt_pct = HealthTab._fmt_pct
-            _fmt_err = HealthTab._fmt_err
-            _fmt_num = HealthTab._fmt_num
-            _update_result = HealthTab._update_result
-
-        stub = _Stub()
-        for name in ("result_index", "result_verdict", "result_delta",
-                     "result_pct", "result_ia_abs", "result_bias",
-                     "result_emission", "result_srk", "result_sg2"):
-            setattr(stub, name, MagicMock())
-        return stub
+        return result_panel()
 
     def _measurement(self, plan_pct=73.0):
         metrics = {"ia_pct": 100.0, "s_pct": 90.0, "r_pct": 95.0, "k_pct": 92.0,
                    "emission_ratio": None, "bias_shift_v": 1.6,
                    "ia_plan_pct": plan_pct}
-        return {"health": {"index": 89.0, "verdict": "Good", "metrics": metrics,
+        return {"health": {"index": 89.0, "verdict": VERDICT_GOOD, "metrics": metrics,
                            "raw": {"ia_op": 46.9},
                            "bias_servo": {"status": BIAS_SERVO_OK, "ug1": -5.7}},
                 "srk": {"s": 9.9, "r": 41.0, "k": 19.0, "sg2": None,
@@ -2085,8 +2441,8 @@ class TestPlanDeficitPanelAndTooltip:
 
     def test_result_line_carries_the_plan_deficit(self):
         stub = self._stub()
-        stub._update_result(self._measurement())
-        text = stub.result_bias.setText.call_args[0][0]
+        stub.show_test(self._measurement())
+        text = stub.bias.text()
         assert "73" in text
 
     def test_no_suffix_for_older_measurements(self):
@@ -2095,15 +2451,15 @@ class TestPlanDeficitPanelAndTooltip:
         stub = self._stub()
         m = self._measurement()
         del m["health"]["metrics"]["ia_plan_pct"]
-        stub._update_result(m)
-        text = stub.result_bias.setText.call_args[0][0]
+        stub.show_test(m)
+        text = stub.bias.text()
         assert "73" not in text and "None" not in text
 
     def test_tooltip_via_populate(self):
-        from PySide6.QtWidgets import QApplication, QTableWidget
+        from PySide6.QtWidgets import QTableWidget
+        from app.health_columns import HISTORY_COLUMNS
         from app.health_history import COL_DBIAS, populate_history_table
-        QApplication.instance() or QApplication([])
-        table = QTableWidget(0, 25)
+        table = QTableWidget(0, len(HISTORY_COLUMNS))
         entry = {
             "timestamp": "t", "lamp_id": "L", "name": "",
             "conditions": {"ua": 250.0, "ug1": -7.3, "ug2": 250.0,
@@ -2111,14 +2467,15 @@ class TestPlanDeficitPanelAndTooltip:
             "health": {"index": 89.0,
                        "metrics": {"bias_shift_v": 1.6, "ia_plan_pct": 73.0},
                        "raw": {"ia_op": 46.9, "ia_plan_ma": 35.0},
-                       "bias_servo": {"status": "ok", "ug1": -5.7}},
+                       "bias_servo": {"status": BIAS_SERVO_OK, "ug1": -5.7}},
             "srk": {},
         }
-        populate_history_table(table, [entry])
+        populate_history_table(table, [entry], reserve_tooltip="reserve")
         tip = table.item(0, COL_DBIAS).toolTip()
         assert "35.0" in tip and "73" in tip and "-5.70" in tip
 
 
+@pytest.mark.usefixtures("no_waiting")
 class TestLivePointsCarryStepNames:
     """Unplanned rows (servo probes, sweep points) have no pre-created
     row in the live steps table to take a name from — every live_point
@@ -2127,7 +2484,7 @@ class TestLivePointsCarryStepNames:
     def test_every_live_point_is_named(self):
         events = []
         run_health_test(
-            client=_KneeClient(), lamp=_lamp(TOPOLOGY_PENTODE), cfg=_cfg(),
+            client=_KneeClient(), lamp=health_lamp(TOPOLOGY_PENTODE), cfg=health_config(),
             calibration=CalibrationData(), lamp_id="L1", name="live",
             reference_mode="type",
             reference={"reference": {"ia": 34.0, "s": 11.0, "r": 40.0, "k": 19.0}},
@@ -2140,7 +2497,7 @@ class TestLivePointsCarryStepNames:
             },
             progress=events.append,
         )
-        live = [e for e in events if e.get("event") == "live_point"]
+        live = [e for e in events if e.get("event") == HEALTH_EVENT_LIVE_POINT]
         assert live, "no live points at all?"
         unnamed = [e for e in live if not str(e["point"].get("step", ""))]
         assert unnamed == [], f"{len(unnamed)} of {len(live)} live points unnamed"
@@ -2155,35 +2512,17 @@ class TestLivePointsCarryStepNames:
         # must render under its OWN step tag — a per-index writer that
         # keeps the PLANNED row name makes servo probes vanish from the
         # live table while they exist in the saved measurement.
-        from app.health_tab import HealthTab
-        from PySide6.QtWidgets import QApplication, QTableWidget
-        from unittest.mock import MagicMock
-        QApplication.instance() or QApplication([])
+        from app.health_steps import StepsBox, lone_step_name
 
-        class _Stub:
-            _render_live_steps = HealthTab._render_live_steps
-            _remaining_plan = HealthTab._remaining_plan
-            _consumes_plan_slot = staticmethod(HealthTab._consumes_plan_slot)
-            _point_row_vals = HealthTab._point_row_vals
-            _point_details = HealthTab._point_details
-            _point_float = HealthTab._point_float
-            _fill_row = HealthTab._fill_row
-            _fmt_cell = staticmethod(HealthTab._fmt_cell)
-            _step_color = staticmethod(HealthTab._step_color)
-            _plan_step_color = staticmethod(lambda name: None)
-
-        stub = _Stub()
-        stub.steps_table = QTableWidget(0, 11)
-        stub.steps_live_btn = MagicMock()
-        stub._planned_steps = [{"step": "OP", "ua": 250.0, "ug1": -7.3,
-                                "ug2": 250.0}]
-        stub._live_points = [{"ua": 250.0, "ug1": -6.5, "ug2": 250.0,
-                              "ia": 41.0, "ig2": 4.1, "step": "bias_servo"}]
-        stub._steps_view_live = True
-        stub._render_live_steps()
-        text = stub.steps_table.item(0, 0).text()
-        assert "bias_servo" in text, f"unplanned live row unnamed: {text!r}"
+        steps = StepsBox(lambda: True)
+        steps.show_the_plan([{"step": "OP", "ua": 250.0, "ug1": -7.3,
+                              "ug2": 250.0}])
+        steps.add({"ua": 250.0, "ug1": -6.5, "ug2": 250.0,
+                   "ia": 41.0, "ig2": 4.1, "step": "bias_servo"})
+        text = steps.table.item(0, 0).text()
+        assert lone_step_name({"step": "bias_servo"}, []) in text, f"unplanned live row unnamed: {text!r}"
+        assert "bias_servo" not in text, "the code of the step is not its name"
         # The servo probe must NOT consume the plan slot: the planned OP
         # row is still previewed below it.
-        assert stub.steps_table.rowCount() == 2
-        assert "OP" in stub.steps_table.item(1, 0).text()
+        assert steps.table.rowCount() == 2
+        assert "OP" in steps.table.item(1, 0).text()

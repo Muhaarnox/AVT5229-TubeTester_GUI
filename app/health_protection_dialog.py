@@ -13,7 +13,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QMessageBox, QWidget
 
 from i18n_setup import t
-from lm19.scan.exceptions import HealthProtectionPayload
+from lm19.scan.exceptions import HealthProtectionPayload, PROTECTION_OF_THE_ANODE
 from lm19.constants import (
     TOPOLOGY_PENTODE,
     TOPOLOGY_TRIODE,
@@ -42,7 +42,7 @@ def show_health_protection_dialog(
     user acknowledges; the caller is responsible for any cleanup before
     invoking this.
     """
-    if payload.kind == "pa":
+    if payload.kind == PROTECTION_OF_THE_ANODE:
         title_key = "health.Protect_title_pa"
         kind_label = t("health.Protect_kind_pa")
     else:
@@ -60,13 +60,17 @@ def show_health_protection_dialog(
         # The post-trip Ug1 safe-lock restore failed — the tube may still
         # be conducting. This must be the FIRST thing the operator reads.
         lines += [t("health.Protect_restore_failed"), ""]
+    if payload.held_s is None:
+        where = [t("health.Protect_intro", kind=kind_label), "",
+                 t("health.Protect_step_line",
+                   step=payload.step_idx, total=payload.total_steps,
+                   start=f"{payload.start_ug1:.1f}",
+                   target=f"{payload.target_ug1:.1f}")]
+    else:
+        where = [t("health.Protect_intro_hold", kind=kind_label), "",
+                 t("health.Protect_hold_line", seconds=f"{payload.held_s:.0f}", ug1=f"{payload.target_ug1:.1f}")]
     lines += [
-        t("health.Protect_intro", kind=kind_label),
-        "",
-        t("health.Protect_step_line",
-          step=payload.step_idx, total=payload.total_steps,
-          start=f"{payload.start_ug1:.1f}",
-          target=f"{payload.target_ug1:.1f}"),
+        *where,
         "",
         t("health.Protect_measured_header"),
         f"  Ua  = {payload.ua:.1f} V        Ia  = {payload.ia_ma:.2f} mA",
@@ -85,6 +89,7 @@ def show_health_protection_dialog(
           mode=_fmt_mode(payload)),
         "",
         t("health.Protect_causes_header"),
+        *([t("health.Protect_cause_runaway")] if payload.held_s is not None else []),
         t("health.Protect_cause_emission"),
         t("health.Protect_cause_datasheet"),
         t("health.Protect_cause_op_too_high"),

@@ -1,21 +1,17 @@
 """Tests for tools/refine_efficiency.py benchmark helper.
 
-Primary regression pin (#24): run_scan_benchmark must actually RUN — the old
-`patch("lm19.scan.time.sleep")` target crashed on entry (the lm19.scan package
-never imports time), so the whole benchmark died before producing a number.
+run_scan_benchmark must actually RUN: a patch of a name the lm19.scan package
+does not hold kills the whole benchmark before it gives a number.
 """
 
 from __future__ import annotations
 
 import importlib.util
-import sys
 from pathlib import Path
 
 import pytest
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(PROJECT_ROOT))
-sys.path.insert(0, str(PROJECT_ROOT / "tests"))
 
 
 def _load_module():

@@ -8,8 +8,8 @@ Measures, on a synthetic EL84 Koren pentode:
   - one refine_optimum run at the auto-refine method (DFT when model given)
   - optimize_pp DFT grid at reduced steps (+ extrapolation)
 
-Usage:
-    cd d:\\work\\AVR\\AVT5229\\lm19_app && py tools/optimizer_benchmark.py [--json out.json]
+Usage, from the application folder:
+    py tools/optimizer_benchmark.py [--json out.json]
 
 UI-default grid: ub 8 x ug2 4 x ra 20 x ug1 20 = 12800 points. The
 benchmark runs a reduced grid and reports the extrapolation factor so
@@ -43,6 +43,14 @@ from lm19.optimizer import (
 )
 from lm19.io_utils import write_json
 from lm19.tube_sim import quick_pentode
+from lm19.amplifier.constants import (
+    CIRCUIT_PP,
+    HD_METHOD_AUTO,
+    HD_METHOD_CHEBYSHEV,
+    HD_METHOD_DFT,
+    OPT_TARGET_MIN_THD,
+    TAP_SWEEP_PRESETS,
+)
 
 # ── module local constants ──
 # Reduced grid for the timed runs; extrapolation factor maps to UI defaults.
@@ -69,7 +77,7 @@ def _timeit(fn, reps: int = _MICRO_REPS) -> float:
 
 def _constraints(**over) -> OptimizerConstraints:
     base = dict(
-        target="min_thd",
+        target=OPT_TARGET_MIN_THD,
         pa_max_w=12.0,
         ug1_range=(-12.0, -2.0),
         ra_range=(2.0, 10.0),
@@ -119,7 +127,7 @@ def main() -> None:
     print(f"compute_distortion_chebyshev (K=11):  {t*1e3:8.3f} ms")
 
     # ── optimize_model grid (auto -> chebyshev grid) ──────────────────
-    c = _constraints(hd_method="auto")
+    c = _constraints(hd_method=HD_METHOD_AUTO)
     t0 = time.perf_counter()
     res = optimize_model(model, c, ug1_values=list(_UG1_CURVES))
     t_grid = time.perf_counter() - t0
@@ -141,7 +149,7 @@ def main() -> None:
           f"-> 8 pareto pts ~{t_ref*8:6.1f} s   (refined={'ok' if refined else 'None'})")
 
     # ── optimize_measurements (no model, chebyshev) ──────────────────
-    c_m = _constraints(hd_method="chebyshev", ug2_range=None)
+    c_m = _constraints(hd_method=HD_METHOD_CHEBYSHEV, ug2_range=None)
     t0 = time.perf_counter()
     res_m = optimize_measurements(points, ub=300.0, constraints=c_m,
                                   ug2_values=[250.0])
@@ -153,9 +161,9 @@ def main() -> None:
 
     # ── optimize_pp DFT + 2 UL taps ──────────────────────────────────
     c_pp = _constraints(
-        hd_method="dft", circuit="pp", ug2_range=None,
+        hd_method=HD_METHOD_DFT, circuit=CIRCUIT_PP, ug2_range=None,
         ra_range=(4.0, 12.0),
-        ul_tap_mode="presets",
+        ul_tap_mode=TAP_SWEEP_PRESETS,
         ul_tap_presets=(0.0, 0.43),
         ul_tap_presets_enabled=(True, True),
     )

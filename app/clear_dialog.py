@@ -1,14 +1,19 @@
 """Dialog for selective series removal from plots."""
 from __future__ import annotations
 
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QCheckBox, QDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLayout,
+    QCheckBox, QDialog, QHBoxLayout, QLabel, QPushButton, QScrollArea, QVBoxLayout, QWidget,
 )
 
 from i18n_setup import t
+
+# ── module local constants ──
+# More series than this are listed in a part of the window that scrolls: with
+# thirty its buttons were below the edge of the screen.
+_SERIES_IN_SIGHT = 15
 
 
 class ClearSeriesDialog(QDialog):
@@ -21,7 +26,7 @@ class ClearSeriesDialog(QDialog):
     parent : QWidget, optional
     """
 
-    def __init__(self, series_info: List[Dict], parent=None) -> None:
+    def __init__(self, series_info: List[Dict], parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self.setWindowTitle(t('clear_dlg.Title'))
         self.setMinimumWidth(340)
@@ -33,14 +38,19 @@ class ClearSeriesDialog(QDialog):
         layout.addWidget(QLabel(t('clear_dlg.Prompt')))
 
         # One checkbox per series — unchecked by default
+        listed = QWidget()
+        rows = QVBoxLayout(listed)
+        rows.setContentsMargins(0, 0, 0, 0)
         for info in series_info:
             sid = info["series_id"]
             label = info["label"]
             n_pts = info["n_points"]
             cb = QCheckBox(f"{label}  ({n_pts} {t('clear_dlg.Points')})")
             cb.setChecked(False)
-            layout.addWidget(cb)
+            cb.setToolTip(t('tip.Clear_series'))
+            rows.addWidget(cb)
             self._checks.append((cb, sid))
+        layout.addWidget(self._in_sight(listed, len(series_info)), 1)
 
         if not series_info:
             layout.addWidget(QLabel(t('clear_dlg.No_data')))
@@ -51,14 +61,17 @@ class ClearSeriesDialog(QDialog):
 
         self._remove_sel_btn = QPushButton(t('clear_dlg.Remove_selected'))
         self._remove_sel_btn.clicked.connect(self._on_remove_selected)
+        self._remove_sel_btn.setToolTip(t('tip.Clear_selected'))
         self._remove_sel_btn.setEnabled(False)
         btn_row.addWidget(self._remove_sel_btn)
 
         remove_all_btn = QPushButton(t('clear_dlg.Remove_all'))
+        remove_all_btn.setToolTip(t('tip.Clear_all'))
         remove_all_btn.clicked.connect(self._on_remove_all)
         btn_row.addWidget(remove_all_btn)
 
         cancel_btn = QPushButton(t('clear_dlg.Cancel'))
+        cancel_btn.setToolTip(t('tip.Clear_cancel'))
         cancel_btn.clicked.connect(self.reject)
         btn_row.addWidget(cancel_btn)
 
@@ -67,6 +80,21 @@ class ClearSeriesDialog(QDialog):
         # Enable "Remove selected" only when something is checked
         for cb, _ in self._checks:
             cb.toggled.connect(self._update_remove_btn)
+
+    @staticmethod
+    def _in_sight(listed: QWidget, count: int) -> QWidget:
+        """The list as it is, or the part of a long one that scrolls."""
+        if count <= _SERIES_IN_SIGHT:
+            return listed
+        area = QScrollArea()
+        area.setWidgetResizable(True)
+        area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        area.setWidget(listed)
+        whole = listed.sizeHint()
+        area.setMinimumSize(
+            whole.width() + area.verticalScrollBar().sizeHint().width() + 2 * area.frameWidth(),
+            whole.height() * _SERIES_IN_SIGHT // count)
+        return area
 
     # ── Results ─────────────────────────────────────────────────────
 

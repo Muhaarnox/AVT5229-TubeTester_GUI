@@ -1,0 +1,2834 @@
+{
+  "_schema_version": 1,
+  "_comment": "Reference data about physical tubes for the tube reference: kind, how the electrodes reach the pins (a basing, one per family wired alike, bottom view), heater options, every name a tube is sold under, typical operating modes from the datasheets, the tester entries a tube serves and the reference model it uses. Sources cite the original URL and page; the link to a local copy lives in external_sources/LAMP_DATASHEETS.md. Read by lm19/tube_catalog.py; format in docs/TUBE_REFERENCE.md.",
+  "search": {
+    "transliteration": {
+      "а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e", "ё": "e",
+      "ж": "zh", "з": "z", "и": "i", "й": "i", "к": "k", "л": "l", "м": "m",
+      "н": "n", "о": "o", "п": "p", "р": "r", "с": "s", "т": "t", "у": "u",
+      "ф": "f", "х": "kh", "ц": "ts", "ч": "ch", "ш": "sh", "щ": "shch",
+      "ы": "y", "э": "e", "ю": "yu", "я": "ya"
+    },
+    "lookalike": {
+      "а": "a", "в": "b", "е": "e", "к": "k", "м": "m", "н": "h", "о": "o",
+      "р": "p", "с": "c", "т": "t", "у": "y", "х": "x"
+    }
+  },
+  "basings": {
+    "9CV": {
+      "base": "noval",
+      "pins": {
+        "1": ["ic"], "2": ["g1"], "3": ["k", "g3"], "4": ["h"], "5": ["h"],
+        "6": ["ic"], "7": ["a"], "8": ["ic"], "9": ["g2"]
+      },
+      "source": {"url": "https://frank.pocnet.net/sheets/010/e/EL84.pdf", "page": 1, "doc": "Philips EL84 (1969)"},
+      "cross_check": {"url": "https://www.jj-electronic.com/images/stories/product/power_tubes/pdf/el84.pdf", "page": 1, "doc": "JJ Electronic EL84"}
+    },
+    "8BD": {
+      "base": "octal",
+      "pins": {
+        "1": ["g1:1"], "2": ["a:1"], "3": ["k:1"], "4": ["g1:2"], "5": ["a:2"],
+        "6": ["k:2"], "7": ["h"], "8": ["h"]
+      },
+      "source": {"url": "https://frank.pocnet.net/sheets/127/6/6SN7GT.pdf", "page": 1, "doc": "Tung-Sol 6SN7GT (1945)"},
+      "cross_check": {"url": "https://eandc.ru/pdf/lampa/6n9s.pdf", "page": 1, "doc": "Soviet handbook page 6N9S (eandc.ru reprint)"}
+    },
+    "9A": {
+      "base": "noval",
+      "pins": {
+        "1": ["a:1"], "2": ["g1:1"], "3": ["k:1"], "4": ["h"], "5": ["h"],
+        "6": ["a:2"], "7": ["g1:2"], "8": ["k:2"], "9": ["hct"]
+      },
+      "source": {"url": "https://frank.pocnet.net/sheets/010/e/ECC82.pdf", "page": 1, "doc": "Philips ECC82 (1969)"},
+      "cross_check": {"url": "https://frank.pocnet.net/sheets/127/1/12AU7.pdf", "page": 1, "doc": "Tung-Sol 12AU7 (1962)"}
+    },
+    "7BZ": {
+      "base": "b7g",
+      "pins": {
+        "1": ["g1"], "2": ["k", "bp"], "3": ["h"], "4": ["h"], "5": ["a"],
+        "6": ["g2"], "7": ["g1"]
+      },
+      "source": {"url": "https://frank.pocnet.net/sheets/127/6/6AQ5.pdf", "page": 1, "doc": "Tung-Sol 6AQ5/6AQ5A (1959)"}
+    },
+    "8S": {
+      "base": "octal",
+      "pins": {
+        "1": ["nc"], "2": ["a:1"], "3": ["g1:1"], "4": ["g1:2"], "5": ["a:2"],
+        "6": ["k"], "7": ["h"], "8": ["h"]
+      },
+      "source": {"url": "https://frank.pocnet.net/sheets/127/6/6SC7.pdf", "page": 1, "doc": "Tung-Sol 6SC7 (1943)"},
+      "cross_check": {"url": "https://frank.pocnet.net/sheets/093/6/6SC7.pdf", "page": 1, "doc": "General Electric ET-T1370 6SC7/12SC7 (1956)"}
+    },
+    "7S": {
+      "base": "octal",
+      "pins": {
+        "1": ["s"], "2": ["h"], "3": ["a"], "4": ["g2"], "5": ["g1"], "6": ["nc"],
+        "7": ["h"], "8": ["k", "g3"]
+      },
+      "source": {"url": "https://frank.pocnet.net/sheets/127/6/6F6.pdf", "page": 2, "doc": "Tung-Sol 6F6, 6F6GT/G (1943)"},
+      "cross_check": {"url": "https://frank.pocnet.net/sheets/049/6/6F6.pdf", "page": 1, "doc": "RCA 6F6 (1956)"}
+    },
+    "7AC": {
+      "base": "octal",
+      "pins": {
+        "1": ["nc"], "2": ["h"], "3": ["a"], "4": ["g2"], "5": ["g1"], "6": ["nc"],
+        "7": ["h"], "8": ["k", "bp"]
+      },
+      "source": {"url": "https://frank.pocnet.net/sheets/127/6/6L6GC.pdf", "page": 1, "doc": "Tung-Sol 6L6GC (1960)"},
+      "cross_check": {"url": "https://frank.pocnet.net/sheets/093/6/6L6GC.pdf", "page": 1, "doc": "General Electric 6L6-GC ET-T1515A (1959)"}
+    },
+    "8ET": {
+      "base": "octal",
+      "pins": {
+        "1": ["g3"], "2": ["h"], "3": ["a"], "4": ["g2"], "5": ["g1"], "6": ["nc"],
+        "7": ["h"], "8": ["k"]
+      },
+      "source": {"url": "https://frank.pocnet.net/sheets/010/e/EL34.pdf", "page": 1, "doc": "Philips EL34 (1969)"},
+      "cross_check": {"url": "https://frank.pocnet.net/sheets/127/6/6CA7.pdf", "page": 1, "doc": "Tung-Sol 6CA7 (1960)"}
+    },
+    "KT66_basing": {
+      "base": "octal",
+      "pins": {
+        "1": ["ic"], "2": ["h"], "3": ["a"], "4": ["g2"], "5": ["g1"], "6": ["nc"],
+        "7": ["h"], "8": ["k"]
+      },
+      "source": {"url": "https://frank.pocnet.net/sheets/086/k/KT66.pdf", "page": 5, "doc": "GEC (M-O Valve Co.) KT66 issue 5 (1977)"},
+      "cross_check": {"url": "https://www.jj-electronic.com/images/stories/product/power_tubes/pdf/kt66.pdf", "page": 1, "doc": "JJ Electronic KT66"}
+    },
+    "KT88_basing": {
+      "base": "octal",
+      "pins": {
+        "1": ["s"], "2": ["h"], "3": ["a"], "4": ["g2"], "5": ["g1"], "6": ["nc"],
+        "7": ["h"], "8": ["k", "bp"]
+      },
+      "source": {"url": "https://frank.pocnet.net/sheets/084/k/KT88_GEC.pdf", "page": 1, "doc": "GEC (M-O Valve Co.) KT88 issue 3 (1961)"},
+      "cross_check": {"url": "not recorded", "page": 1, "doc": "Genalex Gold Lion KT88 draft spec sheet (2002)"}
+    },
+    "8N": {
+      "base": "octal",
+      "pins": {
+        "1": ["s"], "2": ["h"], "3": ["g3"], "4": ["g1"], "5": ["k"], "6": ["g2"],
+        "7": ["h"], "8": ["a"]
+      },
+      "source": {"url": "https://frank.pocnet.net/sheets/093/6/6AC7.pdf", "page": 1, "doc": "General Electric 6AC7 ET-T263A (1952)"},
+      "cross_check": {"url": "https://frank.pocnet.net/sheets/127/6/6AC7.pdf", "page": 1, "doc": "Tung-Sol 6AC7/1852 (1947)"}
+    },
+    "6AS7_basing": {
+      "base": "octal",
+      "pins": {
+        "1": ["g1:2"], "2": ["a:2"], "3": ["k:2"], "4": ["g1:1"], "5": ["a:1"], "6": ["k:1"],
+        "7": ["h"], "8": ["h"]
+      },
+      "source": {"url": "https://frank.pocnet.net/sheets/127/6/6AS7G.pdf", "page": 1, "doc": "Tung-Sol 6AS7G (1961)"},
+      "cross_check": {"url": "https://eandc.ru/pdf/lampa/6n13s.pdf", "page": 1, "doc": "Soviet handbook page 6N13S (eandc.ru reprint)"}
+    },
+    "EF86_basing": {
+      "base": "noval",
+      "pins": {
+        "1": ["g2"], "2": ["s"], "3": ["k"], "4": ["h"], "5": ["h"], "6": ["a"], "7": ["s"],
+        "8": ["g3"], "9": ["g1"]
+      },
+      "source": {"url": "https://frank.pocnet.net/sheets/030/e/EF86.pdf", "page": 1, "doc": "Philips EF86 (1956)"},
+      "cross_check": {"url": "https://frank.pocnet.net/sheets/010/e/EF86.pdf", "page": 1, "doc": "Philips EF86 (1970)"}
+    },
+    "EL95_basing": {
+      "base": "b7g",
+      "pins": {
+        "1": ["g1"], "2": ["k", "g3"], "3": ["h"], "4": ["h"], "5": ["a"], "6": ["g2"],
+        "7": ["g1"]
+      },
+      "source": {"url": "https://frank.pocnet.net/sheets/030/e/EL95.pdf", "page": 1, "doc": "Philips EL95 (1957)"}
+    },
+    "6P1P_basing": {
+      "base": "noval",
+      "pins": {
+        "1": ["a"], "2": ["g2"], "3": ["k", "bp"], "4": ["h"], "5": ["h"], "6": ["a"],
+        "7": ["g1"], "8": ["k", "bp"], "9": ["g2"]
+      },
+      "source": {"url": "https://eandc.ru/pdf/lampa/6p1p.pdf", "page": 1, "doc": "Soviet handbook page 6P1P, 6P1P-EV (eandc.ru reprint)"}
+    },
+    "6N30P_basing": {
+      "base": "noval",
+      "pins": {
+        "1": ["a:2"], "2": ["g1:2"], "3": ["k:2"], "4": ["h"], "5": ["h"], "6": ["a:1"],
+        "7": ["g1:1"], "8": ["k:1"], "9": ["s"]
+      },
+      "source": {"url": "https://eandc.ru/pdf/lampa/6n30p.pdf", "page": 1, "doc": "Soviet handbook page 6N30P-DR (eandc.ru reprint)"}
+    },
+    "ECC85_basing": {
+      "base": "noval",
+      "pins": {
+        "1": ["a:1"], "2": ["g1:1"], "3": ["k:1"], "4": ["h"], "5": ["h"], "6": ["a:2"],
+        "7": ["g1:2"], "8": ["k:2"], "9": ["s"]
+      },
+      "source": {"url": "https://frank.pocnet.net/sheets/010/e/ECC85.pdf", "page": 1, "doc": "Philips ECC85 (1969)"},
+      "cross_check": {"url": "https://eandc.ru/pdf/lampa/6n6p.pdf", "page": 1, "doc": "Soviet handbook page 6N6P (eandc.ru reprint)"}
+    },
+    "PCC84_basing": {
+      "base": "noval",
+      "pins": {
+        "1": ["k:1"], "2": ["g1:1", "s"], "3": ["a:1"], "4": ["h"], "5": ["h"],
+        "6": ["g1:2"], "7": ["k:2"], "8": ["k:2"], "9": ["a:2"]
+      },
+      "source": {"url": "https://frank.pocnet.net/sheets/030/p/PCC84.pdf", "page": 1, "doc": "Philips PCC84 (1954-57)"},
+      "cross_check": {"url": "https://frank.pocnet.net/sheets/050/p/PCC84.pdf", "page": 2, "doc": "La Radiotechnique PCC84 (1956)"}
+    },
+    "6S19P_basing": {
+      "base": "noval",
+      "pins": {
+        "1": ["a"], "2": ["g1"], "3": ["a"], "4": ["h"], "5": ["h"], "6": ["a"], "7": ["g1"],
+        "8": ["a"], "9": ["k"]
+      },
+      "source": {"url": "https://eandc.ru/pdf/lampa/6s19p.pdf", "page": 1, "doc": "Soviet handbook page 6S19P (eandc.ru reprint)"}
+    },
+    "8CJ": {
+      "base": "noval",
+      "pins": {
+        "1": ["h"], "2": ["k:1"], "3": ["g1:1"], "4": ["a:1"], "5": ["s"], "6": ["a:2"],
+        "7": ["g1:2"], "8": ["k:2"], "9": ["h"]
+      },
+      "source": {"url": "https://eandc.ru/pdf/lampa/6n3p.pdf", "page": 1, "doc": "Soviet handbook page 6N3P (eandc.ru reprint)"},
+      "cross_check": {"url": "https://frank.pocnet.net/sheets/127/5/5670.pdf", "page": 1, "doc": "Tung-Sol 5670 (1962)"}
+    },
+    "6N7S_basing": {
+      "base": "octal",
+      "pins": {
+        "1": ["nc"], "2": ["h"], "3": ["a:1"], "4": ["g1:1"], "5": ["g1:2"], "6": ["a:2"],
+        "7": ["h"], "8": ["k"]
+      },
+      "source": {"url": "https://eandc.ru/pdf/lampa/6n7s.pdf", "page": 1, "doc": "Soviet handbook page 6N7S (eandc.ru reprint)"}
+    },
+    "E182CC_basing": {
+      "base": "noval",
+      "pins": {
+        "1": ["a:1"], "2": ["g1:1"], "3": ["k:1"], "4": ["h"], "5": ["h"], "6": ["k:2"],
+        "7": ["g1:2"], "8": ["hct"], "9": ["a:2"]
+      },
+      "source": {"url": "https://frank.pocnet.net/sheets/009/e/E182CC.pdf", "page": 1, "doc": "Philips E182CC (1968)"}
+    },
+    "ECC40_basing": {
+      "base": "rimlock",
+      "pins": {
+        "1": ["h"], "2": ["a:1"], "3": ["g1:1"], "4": ["k:1"], "5": ["a:2"], "6": ["g1:2"],
+        "7": ["k:2"], "8": ["h"]
+      },
+      "source": {"url": "https://frank.pocnet.net/sheets/046/e/ECC40.pdf", "page": 3, "doc": "Philips ECC40, valve book pages 320-333 (undated)"}
+    },
+    "7BF": {
+      "base": "b7g",
+      "pins": {
+        "1": ["a:1"], "2": ["a:2"], "3": ["h"], "4": ["h"], "5": ["g1:2"], "6": ["g1:1"],
+        "7": ["k"]
+      },
+      "source": {"url": "https://frank.pocnet.net/sheets/127/6/6J6.pdf", "page": 1, "doc": "Tung-Sol 6J6, 6J6A (1956)"},
+      "cross_check": {"url": "https://frank.pocnet.net/sheets/030/e/ECC91.pdf", "page": 1, "doc": "Philips ECC91 (1954)"}
+    },
+    "ECL82_basing": {
+      "base": "noval",
+      "pins": {
+        "1": ["g1:t"], "2": ["k:p", "g3:p", "s"], "3": ["g1:p"], "4": ["h"], "5": ["h"],
+        "6": ["a:p"], "7": ["g2:p"], "8": ["k:t"], "9": ["a:t"]
+      },
+      "source": {"url": "https://frank.pocnet.net/sheets/010/e/ECL82.pdf", "page": 1, "doc": "Philips ECL82 (1969)"}
+    },
+    "ECL86_basing": {
+      "base": "noval",
+      "pins": {
+        "1": ["g1:t"], "2": ["k:t"], "3": ["g2:p"], "4": ["h"], "5": ["h"], "6": ["a:p"],
+        "7": ["k:p", "g3:p", "s"], "8": ["g1:p"], "9": ["a:t"]
+      },
+      "source": {"url": "https://frank.pocnet.net/sheets/010/e/ECL86.pdf", "page": 1, "doc": "Philips ECL86 (1970)"}
+    },
+    "4D": {
+      "base": "ux4",
+      "pins": {
+        "1": ["f"], "2": ["a"], "3": ["g1"], "4": ["f"]
+      },
+      "source": {"url": "https://frank.pocnet.net/sheets/049/2/2A3.pdf", "page": 1, "doc": "RCA 2A3 (1947)"},
+      "cross_check": {"url": "https://frank.pocnet.net/sheets/127/2/2A3.pdf", "page": 1, "doc": "Tung-Sol 2A3 (1945)"}
+    },
+    "4AZ": {
+      "base": "jumbo4",
+      "pins": {
+        "1": ["g1"], "2": ["f"], "3": ["a"], "4": ["f"]
+      },
+      "source": {"url": "https://frank.pocnet.net/sheets/049/2/211.pdf", "page": 1, "doc": "RCA 211 (1950)"},
+      "layout": {"turn": 0}
+    },
+    "EL82_basing": {
+      "base": "noval",
+      "pins": {
+        "1": ["nc"], "2": ["g1"], "3": ["k", "g3"], "4": ["h"], "5": ["h"], "6": ["ic"],
+        "7": ["a"], "8": ["ic"], "9": ["g2"]
+      },
+      "source": {"url": "https://frank.pocnet.net/sheets/030/e/EL82.pdf", "page": 3, "doc": "Philips EL82, Electronic Tube Handbook sheets (1956-62)"},
+      "cross_check": {"url": "https://frank.pocnet.net/sheets/183/e/EL82.pdf", "page": 4, "doc": "Tesla EL82 (1959)"}
+    },
+    "6P18P_basing": {
+      "base": "noval",
+      "pins": {
+        "1": ["nc"], "2": ["g1"], "3": ["k", "g3"], "4": ["h"], "5": ["h"], "6": ["nc"],
+        "7": ["a"], "8": ["nc"], "9": ["g2"]
+      },
+      "source": {"url": "https://eandc.ru/pdf/lampa/6p18p.pdf", "page": 1, "doc": "Soviet handbook page 6P18P (eandc.ru reprint)"},
+      "cross_check": {"url": "https://frank.pocnet.net/sheets/113/6/6P18P.pdf", "page": 2, "doc": "Soviet bilingual catalogue 6P18P, pp. 85-86 (publisher not printed)"}
+    },
+    "ECC832_basing": {
+      "base": "noval",
+      "pins": {
+        "1": ["a:2"], "2": ["g1:2"], "3": ["k:2"], "4": ["h"], "5": ["h"], "6": ["a:1"],
+        "7": ["g1:1"], "8": ["k:1"], "9": ["hct"]
+      },
+      "source": {"url": "https://frank.pocnet.net/sheets/163/e/ECC832.pdf", "page": 1, "doc": "JJ Electronic ECC832, catalogue pages 10-11"},
+      "cross_check": {"url": "https://frank.pocnet.net/sheets/106/1/12DW7.pdf", "page": 1, "doc": "Sylvania 12DW7 (1961)"}
+    },
+    "6S2S_basing": {
+      "base": "octal",
+      "pins": {
+        "1": ["nc"], "2": ["h"], "3": ["a"], "4": ["nc"], "5": ["g1"], "6": ["nc"],
+        "7": ["h"], "8": ["k"]
+      },
+      "source": {"url": "https://frank.pocnet.net/sheets/113/6/6S2S.pdf", "page": 2, "doc": "Soviet bilingual catalogue 6S2S, pp. 104-105 (publisher not printed)"},
+      "cross_check": {"url": "https://frank.pocnet.net/sheets/084/6/6S2S.pdf", "page": 2, "doc": "Soviet export leaflet, radio tube type 6C2C 6J5GT (undated)"}
+    },
+    "8HY": {
+      "base": "octal",
+      "pins": {
+        "1": ["g2"], "2": ["h"], "3": ["a"], "4": ["g2"], "5": ["g1"], "6": ["g1"],
+        "7": ["h"], "8": ["k", "g3"]
+      },
+      "source": {"url": "https://frank.pocnet.net/sheets/049/7/7027.pdf", "page": 1, "doc": "RCA 7027, tentative data (1958)"},
+      "cross_check": {"url": "https://frank.pocnet.net/sheets/049/7/7027A.pdf", "page": 1, "doc": "RCA 7027-A (1959)"}
+    },
+    "GU-29_basing": {
+      "base": "septar",
+      "pins": {
+        "1": ["h"], "2": ["g1:2"], "3": ["g2"], "4": ["k", "bp"], "5": ["hct"],
+        "6": ["g1:1"], "7": ["h"]
+      },
+      "top_caps": [["a:1"], ["a:2"]],
+      "source": {"url": "https://frank.pocnet.net/sheets/018/g/GU29.pdf", "page": 1, "doc": "Soviet bilingual catalogue GU-29, pp. 85-86 (publisher and year not printed)"}
+    }
+  },
+  "tubes": {
+    "EL84": {
+      "kind": "pentode",
+      "basing": "9CV",
+      "heater": [{"uh": 6.3, "ih": 0.76, "between": [[4], [5]]}],
+      "names": [
+        {"name": "6BQ5", "relation": "equivalent", "origin": "US"},
+        {"name": "6П14П", "relation": "equivalent", "origin": "SU"},
+        {"name": "6P14P", "relation": "equivalent", "origin": "SU"},
+        {"name": "6П14П-ЕВ", "relation": "variant", "origin": "SU"},
+        {"name": "N709", "relation": "equivalent", "origin": "GB"},
+        {"name": "CV2975", "relation": "equivalent", "origin": "GB"},
+        {"name": "7189", "relation": "variant", "origin": "US"},
+        {"name": "E84L", "relation": "variant", "origin": "EU"},
+        {"name": "EL84M", "relation": "variant", "origin": "SU"},
+        {"name": "6П14П-ЕР", "relation": "variant", "origin": "SU"},
+        {"name": "6P14P-ER", "relation": "variant", "origin": "SU"}
+      ],
+      "modes": [
+        {"class": "A", "circuit": "single", "connection": "pentode",
+         "ua": 250, "ug2": 250, "ug1": -7.3, "rk": 135, "ia": 48, "ig2": 5.5,
+         "s": 11.3, "ri": 38, "mu": 19, "ra": 5200, "pout": 5.7, "thd": 10,
+         "source": {"url": "https://frank.pocnet.net/sheets/010/e/EL84.pdf", "page": 2, "doc": "Philips EL84 (1969)"},
+         "note": "mu is the g1-g2 amplification factor"},
+        {"class": "A", "circuit": "single", "connection": "pentode",
+         "ua": 250, "ug2": 250, "ug1": -7.3, "rk": 135, "ia": 48, "ig2": 5.5,
+         "ra": 4500, "pout": 5.7, "thd": 10,
+         "source": {"url": "https://frank.pocnet.net/sheets/010/e/EL84.pdf", "page": 2, "doc": "Philips EL84 (1969)"}},
+        {"class": "A", "circuit": "single", "connection": "pentode",
+         "ua": 250, "ug2": 250, "ug1": -8.4, "rk": 210, "ia": 36, "ig2": 4.1,
+         "s": 10, "ri": 40, "mu": 19, "ra": 7000, "pout": 4.2, "thd": 10,
+         "source": {"url": "https://frank.pocnet.net/sheets/010/e/EL84.pdf", "page": 3, "doc": "Philips EL84 (1969)"}},
+        {"class": "A", "circuit": "single", "connection": "pentode",
+         "ua": 250, "ug2": 210, "ug1": -6.4, "rk": 160, "ia": 36, "ig2": 3.9,
+         "s": 10.4, "ri": 40, "mu": 19, "ra": 7000, "pout": 4.3, "thd": 10,
+         "source": {"url": "https://frank.pocnet.net/sheets/010/e/EL84.pdf", "page": 3, "doc": "Philips EL84 (1969)"}},
+        {"class": "B", "circuit": "push_pull", "connection": "pentode",
+         "ua": 250, "ug2": 250, "ug1": -11.6, "ia": 10, "ig2": 1.1,
+         "ra": 8000, "pout": 11, "thd": 3,
+         "source": {"url": "https://frank.pocnet.net/sheets/010/e/EL84.pdf", "page": 4, "doc": "Philips EL84 (1969)"},
+         "note": "ia and ig2 per tube without signal"},
+        {"class": "B", "circuit": "push_pull", "connection": "pentode",
+         "ua": 300, "ug2": 300, "ug1": -14.7, "ia": 7.5, "ig2": 0.8,
+         "ra": 8000, "pout": 17, "thd": 4,
+         "source": {"url": "https://frank.pocnet.net/sheets/010/e/EL84.pdf", "page": 4, "doc": "Philips EL84 (1969)"},
+         "note": "ia and ig2 per tube without signal"},
+        {"class": "AB", "circuit": "push_pull", "connection": "pentode",
+         "ua": 250, "ug2": 250, "rk": 130, "ia": 31, "ig2": 3.5,
+         "ra": 8000, "pout": 11, "thd": 3,
+         "source": {"url": "https://frank.pocnet.net/sheets/010/e/EL84.pdf", "page": 4, "doc": "Philips EL84 (1969)"},
+         "note": "common cathode resistor; ia and ig2 per tube without signal"},
+        {"class": "AB", "circuit": "push_pull", "connection": "pentode",
+         "ua": 300, "ug2": 300, "rk": 130, "ia": 36, "ig2": 4,
+         "ra": 8000, "pout": 17, "thd": 4,
+         "source": {"url": "https://frank.pocnet.net/sheets/010/e/EL84.pdf", "page": 4, "doc": "Philips EL84 (1969)"},
+         "note": "common cathode resistor; ia and ig2 per tube without signal"},
+        {"class": "A", "circuit": "single", "connection": "triode_connected",
+         "ua": 250, "ug1": -9.2, "rk": 270, "ia": 34, "ra": 3500, "pout": 1.95, "thd": 9,
+         "computed": ["ug1"],
+         "source": {"url": "https://frank.pocnet.net/sheets/010/e/EL84.pdf", "page": 5, "doc": "Philips EL84 (1969)"},
+         "note": "g2 tied to the anode; the bias is not printed: ug1 = -rk * ia"},
+        {"class": "AB", "circuit": "push_pull", "connection": "triode_connected",
+         "ua": 250, "rk": 270, "ia": 20, "ra": 10000, "pout": 3.4, "thd": 2.5,
+         "source": {"url": "https://frank.pocnet.net/sheets/010/e/EL84.pdf", "page": 5, "doc": "Philips EL84 (1969)"},
+         "note": "g2 tied to the anode; common cathode resistor; ia per tube without signal"},
+        {"class": "AB", "circuit": "push_pull", "connection": "triode_connected",
+         "ua": 300, "rk": 270, "ia": 24, "ra": 10000, "pout": 5.2, "thd": 2.5,
+         "source": {"url": "https://frank.pocnet.net/sheets/010/e/EL84.pdf", "page": 5, "doc": "Philips EL84 (1969)"},
+         "note": "g2 tied to the anode; common cathode resistor; ia per tube without signal"}
+      ],
+      "tester": {"EL84": null},
+      "model": "EL84"
+    },
+    "6SN7": {
+      "kind": "dual_triode",
+      "basing": "8BD",
+      "heater": [{"uh": 6.3, "ih": 0.6, "between": [[7], [8]]}],
+      "names": [
+        {"name": "6SN7GT", "relation": "variant", "origin": "US"},
+        {"name": "6SN7GTA", "relation": "variant", "origin": "US"},
+        {"name": "6SN7GTB", "relation": "variant", "origin": "US"},
+        {"name": "6Н8С", "relation": "equivalent", "origin": "SU"},
+        {"name": "6N8S", "relation": "equivalent", "origin": "SU"},
+        {"name": "6N8P", "relation": "equivalent", "origin": "CN"},
+        {"name": "CV1988", "relation": "equivalent", "origin": "GB"},
+        {"name": "VT-231", "relation": "equivalent", "origin": "US"},
+        {"name": "B65", "relation": "equivalent", "origin": "GB"}
+      ],
+      "modes": [
+        {"class": "A1", "circuit": "single", "connection": "triode",
+         "ua": 90, "ug1": 0, "ia": 10, "s": 3.0, "ri": 6.7, "mu": 20,
+         "source": {"url": "https://frank.pocnet.net/sheets/127/6/6SN7GT.pdf", "page": 1, "doc": "Tung-Sol 6SN7GT (1945)"},
+         "note": "each unit"},
+        {"class": "A1", "circuit": "single", "connection": "triode",
+         "ua": 250, "ug1": -8, "ia": 9, "s": 2.6, "ri": 7.7, "mu": 20,
+         "source": {"url": "https://frank.pocnet.net/sheets/127/6/6SN7GT.pdf", "page": 1, "doc": "Tung-Sol 6SN7GT (1945)"},
+         "note": "each unit"}
+      ],
+      "tester": {"6SN7": null},
+      "model": "6SN7"
+    },
+    "12AU7": {
+      "kind": "dual_triode",
+      "basing": "9A",
+      "heater": [
+        {"uh": 6.3, "ih": 0.3, "between": [[9], [4, 5]]},
+        {"uh": 12.6, "ih": 0.15, "between": [[4], [5]]}
+      ],
+      "names": [
+        {"name": "ECC82", "relation": "equivalent", "origin": "EU"},
+        {"name": "ECC802", "relation": "variant", "origin": "EU"},
+        {"name": "5814", "relation": "variant", "origin": "US"},
+        {"name": "CV4003", "relation": "variant", "origin": "GB"},
+        {"name": "B329", "relation": "equivalent", "origin": "GB"},
+        {"name": "12AU7A", "relation": "variant", "origin": "US"},
+        {"name": "12AU7WA", "relation": "variant", "origin": "US"},
+        {"name": "5814A", "relation": "variant", "origin": "US"},
+        {"name": "E82CC", "relation": "variant", "origin": "EU"},
+        {"name": "6067", "relation": "variant", "origin": "US"},
+        {"name": "6189", "relation": "variant", "origin": "US"}
+      ],
+      "modes": [
+        {"class": null, "circuit": "single", "connection": "triode",
+         "ua": 100, "ug1": 0, "ia": 11.8, "s": 3.1, "ri": 6.25, "mu": 19.5,
+         "source": {"url": "https://frank.pocnet.net/sheets/010/e/ECC82.pdf", "page": 2, "doc": "Philips ECC82 (1969)"},
+         "note": "each unit; characteristic point, no amplifier class given"},
+        {"class": null, "circuit": "single", "connection": "triode",
+         "ua": 250, "ug1": -8.5, "ia": 10.5, "s": 2.2, "ri": 7.7, "mu": 17,
+         "source": {"url": "https://frank.pocnet.net/sheets/010/e/ECC82.pdf", "page": 2, "doc": "Philips ECC82 (1969)"},
+         "note": "each unit; characteristic point, no amplifier class given"},
+        {"class": "A1", "circuit": "single", "connection": "triode",
+         "ua": 100, "ug1": 0, "ia": 11.8, "s": 3.1, "ri": 6.5, "mu": 20,
+         "source": {"url": "https://frank.pocnet.net/sheets/127/1/12AU7.pdf", "page": 2, "doc": "Tung-Sol 12AU7 (1962)"},
+         "note": "each unit"},
+        {"class": "A1", "circuit": "single", "connection": "triode",
+         "ua": 250, "ug1": -8.5, "ia": 10.5, "s": 2.2, "ri": 7.7, "mu": 17,
+         "source": {"url": "https://frank.pocnet.net/sheets/127/1/12AU7.pdf", "page": 2, "doc": "Tung-Sol 12AU7 (1962)"},
+         "note": "each unit"}
+      ],
+      "tester": {"ECC82": null, "ECC802": null},
+      "model": "12AU7"
+    },
+    "EL90": {
+      "kind": "beam_tetrode",
+      "basing": "7BZ",
+      "heater": [{"uh": 6.3, "ih": 0.45, "between": [[3], [4]]}],
+      "names": [
+        {"name": "6AQ5", "relation": "equivalent", "origin": "US"},
+        {"name": "6AQ5A", "relation": "variant", "origin": "US"},
+        {"name": "6005", "relation": "variant", "origin": "US"}
+      ],
+      "modes": [
+        {"class": "A1", "circuit": "single", "connection": "pentode",
+         "ua": 180, "ug2": 180, "ug1": -8.5, "ia": 29, "ig2": 3,
+         "s": 3.7, "ri": 58, "ra": 5500, "pout": 2.0, "thd": 8,
+         "source": {"url": "https://frank.pocnet.net/sheets/127/6/6AQ5.pdf", "page": 2, "doc": "Tung-Sol 6AQ5/6AQ5A (1959)"}},
+        {"class": "A1", "circuit": "single", "connection": "pentode",
+         "ua": 250, "ug2": 250, "ug1": -12.5, "ia": 45, "ig2": 4.5,
+         "s": 4.1, "ri": 52, "ra": 5000, "pout": 4.5, "thd": 8,
+         "source": {"url": "https://frank.pocnet.net/sheets/127/6/6AQ5.pdf", "page": 2, "doc": "Tung-Sol 6AQ5/6AQ5A (1959)"}},
+        {"class": null, "circuit": "single", "connection": "triode_connected",
+         "ua": 250, "ug1": -12.5, "ia": 49.5, "s": 4.8, "ri": 1.97, "mu": 9.5,
+         "source": {"url": "https://frank.pocnet.net/sheets/127/6/6AQ5.pdf", "page": 2, "doc": "Tung-Sol 6AQ5/6AQ5A (1959)"},
+         "note": "average characteristics in triode connection"}
+      ],
+      "tester": {"EL90": null},
+      "model": "EL90"
+    },
+    "6SC7": {
+      "kind": "dual_triode",
+      "basing": "8S",
+      "heater": [{"uh": 6.3, "ih": 0.3, "between": [[7], [8]]}],
+      "names": [
+        {"name": "6SC7GT", "relation": "variant", "origin": "US"},
+        {"name": "6Н10С", "relation": "equivalent", "origin": "SU"},
+        {"name": "6N10S", "relation": "equivalent", "origin": "SU"}
+      ],
+      "modes": [
+        {"class": "A1", "circuit": "single", "connection": "triode",
+         "ua": 250, "ug1": -2, "ia": 2, "s": 1.325, "ri": 53, "mu": 70,
+         "source": {"url": "https://frank.pocnet.net/sheets/127/6/6SC7.pdf", "page": 1, "doc": "Tung-Sol 6SC7 (1943)"},
+         "note": "each unit; General Electric ET-T1370 gives the same point"}
+      ],
+      "tester": {"6SC7": null},
+      "model": "6SC7"
+    },
+    "6F6": {
+      "kind": "pentode",
+      "basing": "7S",
+      "heater": [
+        {"uh": 6.3, "ih": 0.7, "between": [[2], [7]]}
+      ],
+      "names": [
+        {"name": "6F6G", "relation": "variant", "origin": "US"},
+        {"name": "6F6GT", "relation": "variant", "origin": "US"},
+        {"name": "6Ф6С", "relation": "equivalent", "origin": "SU"},
+        {"name": "6F6S", "relation": "equivalent", "origin": "SU"}
+      ],
+      "related": [],
+      "modes": [
+        {"class": "A1", "circuit": "single", "connection": "pentode",
+         "ua": 250, "ug2": 250, "ug1": -16.5, "ia": 34, "ig2": 6.5, "s": 2.5, "ri": 80,
+         "ra": 7000, "thd": 8, "pout": 3.2,
+         "source": {"url": "https://frank.pocnet.net/sheets/127/6/6F6.pdf", "page": 1, "doc": "Tung-Sol 6F6, 6F6GT/G (1943)"},
+         "note": "fixed bias; RCA 6F6 (1956) gives the same point"},
+        {"class": "A1", "circuit": "single", "connection": "pentode",
+         "ua": 285, "ug2": 285, "ug1": -20, "ia": 38, "ig2": 7, "s": 2.55, "ri": 78,
+         "ra": 7000, "thd": 9, "pout": 4.8,
+         "source": {"url": "https://frank.pocnet.net/sheets/127/6/6F6.pdf", "page": 1, "doc": "Tung-Sol 6F6, 6F6GT/G (1943)"},
+         "note": "fixed bias; RCA 6F6 (1956) gives the same point"},
+        {"class": "A1", "circuit": "single", "connection": "triode_connected",
+         "ua": 250, "ug1": -20, "ia": 31, "s": 2.6, "ri": 2.6, "mu": 6.8, "ra": 4000,
+         "thd": 6.5, "pout": 0.85,
+         "source": {"url": "https://frank.pocnet.net/sheets/127/6/6F6.pdf", "page": 1, "doc": "Tung-Sol 6F6, 6F6GT/G (1943)"},
+         "note": "g2 tied to the anode; fixed bias; RCA 6F6 (1956) gives the same point"},
+        {"class": "A1", "circuit": "push_pull", "connection": "pentode",
+         "ua": 315, "ug2": 285, "ug1": -24, "ia": 31, "ig2": 6, "ra": 10000, "thd": 4,
+         "pout": 11,
+         "computed": ["ia", "ig2"],
+         "source": {"url": "https://frank.pocnet.net/sheets/127/6/6F6.pdf", "page": 1, "doc": "Tung-Sol 6F6, 6F6GT/G (1943)"},
+         "note": "fixed bias; ia and ig2 per tube without signal, halved from the two-tube 62 and 12 mA"},
+        {"class": "AB2", "circuit": "push_pull", "connection": "pentode",
+         "ua": 375, "ug2": 250, "ug1": -26, "ia": 17, "ig2": 2.5, "ra": 10000, "thd": 3.5,
+         "pout": 18.5,
+         "computed": ["ia", "ig2"],
+         "source": {"url": "https://frank.pocnet.net/sheets/127/6/6F6.pdf", "page": 1, "doc": "Tung-Sol 6F6, 6F6GT/G (1943)"},
+         "note": "fixed bias; ia and ig2 per tube without signal, halved from 34 and 5 mA"},
+        {"class": "AB2", "circuit": "push_pull", "connection": "triode_connected",
+         "ua": 350, "ug1": -38, "ia": 24, "ra": 6000, "thd": 2, "pout": 13,
+         "computed": ["ia"],
+         "source": {"url": "https://frank.pocnet.net/sheets/127/6/6F6.pdf", "page": 1, "doc": "Tung-Sol 6F6, 6F6GT/G (1943)"},
+         "note": "g2 tied to the anode; fixed bias; ia per tube without signal, halved from 48 mA"},
+        {"class": "A1", "circuit": "single", "connection": "pentode",
+         "ua": 250, "ug2": 250, "rk": 410, "ia": 34, "ig2": 6.5, "ra": 7000, "thd": 8.5,
+         "pout": 3.1,
+         "source": {"url": "https://frank.pocnet.net/sheets/127/6/6F6.pdf", "page": 2, "doc": "Tung-Sol 6F6, 6F6GT/G (1943)"},
+         "note": "cathode bias, bias not printed; RCA 6F6 (1956) gives the same point"},
+        {"class": "A1", "circuit": "single", "connection": "pentode",
+         "ua": 285, "ug2": 285, "rk": 440, "ia": 38, "ig2": 7, "ra": 7000, "thd": 9,
+         "pout": 4.5,
+         "source": {"url": "https://frank.pocnet.net/sheets/049/6/6F6.pdf", "page": 1, "doc": "RCA 6F6 (1956)"},
+         "note": "cathode bias, bias not printed; Tung-Sol 1943 gives the same point but leaves the resistor blank"},
+        {"class": "A1", "circuit": "single", "connection": "triode_connected",
+         "ua": 250, "rk": 650, "ia": 31, "ra": 4000, "thd": 6.5, "pout": 0.8,
+         "source": {"url": "https://frank.pocnet.net/sheets/127/6/6F6.pdf", "page": 2, "doc": "Tung-Sol 6F6, 6F6GT/G (1943)"},
+         "note": "g2 tied to the anode; cathode bias, bias not printed; RCA 6F6 (1956) gives the same point"},
+        {"class": "A1", "circuit": "push_pull", "connection": "pentode",
+         "ua": 315, "ug2": 285, "rk": 320, "ia": 31, "ig2": 6, "ra": 10000, "thd": 3,
+         "pout": 10.5,
+         "computed": ["ia", "ig2"],
+         "source": {"url": "https://frank.pocnet.net/sheets/127/6/6F6.pdf", "page": 2, "doc": "Tung-Sol 6F6, 6F6GT/G (1943)"},
+         "note": "cathode bias, common cathode resistor; ia and ig2 per tube without signal, halved from 62 and 12 mA"},
+        {"class": "AB2", "circuit": "push_pull", "connection": "pentode",
+         "ua": 375, "ug2": 250, "ug1": -21, "rk": 340, "ia": 27, "ig2": 4, "ra": 10000,
+         "thd": 5, "pout": 19,
+         "computed": ["ia", "ig2"],
+         "source": {"url": "https://frank.pocnet.net/sheets/127/6/6F6.pdf", "page": 2, "doc": "Tung-Sol 6F6, 6F6GT/G (1943)"},
+         "note": "cathode bias, common resistor set for -21 V (sheet footnote); ia and ig2 per tube without signal, halved from 54 and 8 mA"},
+        {"class": "AB2", "circuit": "push_pull", "connection": "triode_connected",
+         "ua": 350, "ug1": -36.5, "rk": 730, "ia": 25, "ra": 10000, "thd": 3, "pout": 9,
+         "computed": ["ia"],
+         "source": {"url": "https://frank.pocnet.net/sheets/127/6/6F6.pdf", "page": 2, "doc": "Tung-Sol 6F6, 6F6GT/G (1943)"},
+         "note": "g2 tied to the anode; cathode bias, common resistor set for -36.5 V (sheet footnote); ia per tube without signal, halved from 50 mA"},
+        {"class": "A", "circuit": "single", "connection": "pentode",
+         "ua": 250, "ug2": 250, "ug1": -16.5, "ia": 34, "ig2": 6.5, "s": 2.5, "ri": 80,
+         "mu": 200, "ra": 7000, "thd": 7, "pout": 3,
+         "source": {"url": "not recorded", "page": 1, "doc": "RCA Cunningham Radiotron RCA-6F6 (undated, tentative data)"},
+         "note": "tentative characteristics; ri and mu approx."},
+        {"class": "A", "circuit": "single", "connection": "pentode",
+         "ua": 315, "ug2": 315, "ug1": -22, "ia": 42, "ig2": 8, "s": 2.65, "ri": 75,
+         "mu": 200, "ra": 7000, "thd": 7, "pout": 5,
+         "source": {"url": "not recorded", "page": 1, "doc": "RCA Cunningham Radiotron RCA-6F6 (undated, tentative data)"},
+         "note": "tentative characteristics, maximum plate and screen voltage; ri and mu approx."},
+        {"class": "A", "circuit": "single", "connection": "triode_connected",
+         "ua": 250, "ug1": -20, "ia": 31, "s": 2.7, "ri": 2.6, "mu": 7, "ra": 4000, "thd": 5,
+         "pout": 0.85,
+         "source": {"url": "not recorded", "page": 1, "doc": "RCA Cunningham Radiotron RCA-6F6 (undated, tentative data)"},
+         "note": "screen tied to plate; tentative characteristics"},
+        {"class": "AB", "circuit": "push_pull", "connection": "pentode",
+         "ua": 375, "ug2": 250, "ug1": -26, "ia": 17, "ig2": 2.5, "ra": 10000, "thd": 5,
+         "pout": 19,
+         "source": {"url": "not recorded", "page": 1, "doc": "RCA Cunningham Radiotron RCA-6F6 (undated, tentative data)"},
+         "note": "fixed bias; ia and ig2 per tube without signal; Pout approx."},
+        {"class": "AB", "circuit": "push_pull", "connection": "pentode",
+         "ua": 375, "ug2": 250, "ug1": -21, "rk": 340, "ia": 27, "ig2": 4, "ra": 10000,
+         "thd": 5, "pout": 19,
+         "source": {"url": "not recorded", "page": 1, "doc": "RCA Cunningham Radiotron RCA-6F6 (undated, tentative data)"},
+         "note": "self-bias, minimum common resistor set for -21 V (footnote on page 2); ia and ig2 per tube without signal; Pout approx."},
+        {"class": "AB", "circuit": "push_pull", "connection": "triode_connected",
+         "ua": 350, "ug1": -38, "ia": 22.5, "ra": 6000, "thd": 7, "pout": 18,
+         "source": {"url": "not recorded", "page": 2, "doc": "RCA Cunningham Radiotron RCA-6F6 (undated, tentative data)"},
+         "note": "screen tied to plate; fixed bias; ia per tube without signal; Pout approx."},
+        {"class": "AB", "circuit": "push_pull", "connection": "triode_connected",
+         "ua": 350, "ug1": -36.5, "rk": 730, "ia": 25, "ra": 10000, "thd": 7, "pout": 14,
+         "source": {"url": "not recorded", "page": 2, "doc": "RCA Cunningham Radiotron RCA-6F6 (undated, tentative data)"},
+         "note": "screen tied to plate; self-bias, minimum common resistor set for -36.5 V (footnote); ia per tube without signal; Pout approx."}
+      ],
+      "tester": {"6F6S": null},
+      "model": "6F6"
+    },
+    "6L6": {
+      "kind": "beam_tetrode",
+      "basing": "7AC",
+      "heater": [
+        {"uh": 6.3, "ih": 0.9, "between": [[2], [7]]}
+      ],
+      "names": [
+        {"name": "6L6G", "relation": "variant", "origin": "US"},
+        {"name": "6L6GA", "relation": "variant", "origin": "US"},
+        {"name": "6L6GB", "relation": "variant", "origin": "US"},
+        {"name": "6L6GC", "relation": "variant", "origin": "US"},
+        {"name": "5881", "relation": "variant", "origin": "US"},
+        {"name": "6П3С", "relation": "equivalent", "origin": "SU"},
+        {"name": "6P3S", "relation": "equivalent", "origin": "SU"},
+        {"name": "6L6WGC", "relation": "variant", "origin": "US"},
+        {"name": "7581", "relation": "variant", "origin": "US"},
+        {"name": "6П3С-Е", "relation": "variant", "origin": "SU"},
+        {"name": "6P3S-E", "relation": "variant", "origin": "SU"}
+      ],
+      "related": [],
+      "modes": [
+        {"class": "A1", "circuit": "single", "connection": "triode_connected",
+         "ua": 250, "ug1": -20, "ia": 40, "s": 4.7, "ri": 1.7, "mu": 8, "ra": 5000, "thd": 5,
+         "pout": 1.4,
+         "source": {"url": "https://frank.pocnet.net/sheets/127/6/6L6GC.pdf", "page": 2, "doc": "Tung-Sol 6L6GC (1960)"},
+         "note": "g2 tied to the anode; GE 6L6-GC ET-T1515A (1959) gives the same point"},
+        {"class": "A1", "circuit": "single", "connection": "pentode",
+         "ua": 250, "ug2": 250, "ug1": -14, "ia": 72, "ig2": 5, "s": 6, "ri": 22.5,
+         "ra": 2500, "thd": 10, "pout": 6.5,
+         "source": {"url": "https://frank.pocnet.net/sheets/127/6/6L6GC.pdf", "page": 2, "doc": "Tung-Sol 6L6GC (1960)"},
+         "note": "GE ET-T1515A gives the same point; so does JJ 6L6GC, whose Ra = 22.5 kohm is this plate resistance"},
+        {"class": "A1", "circuit": "single", "connection": "pentode",
+         "ua": 300, "ug2": 200, "ug1": -12.5, "ia": 48, "ig2": 2.5, "s": 5.3, "ri": 35,
+         "ra": 4500, "thd": 11, "pout": 6.5,
+         "source": {"url": "https://frank.pocnet.net/sheets/127/6/6L6GC.pdf", "page": 2, "doc": "Tung-Sol 6L6GC (1960)"},
+         "note": "GE ET-T1515A gives the same point"},
+        {"class": "A1", "circuit": "single", "connection": "pentode",
+         "ua": 350, "ug2": 250, "ug1": -18, "ia": 54, "ig2": 2.5, "s": 5.2, "ri": 33,
+         "ra": 4200, "thd": 15, "pout": 10.8,
+         "source": {"url": "https://frank.pocnet.net/sheets/127/6/6L6GC.pdf", "page": 2, "doc": "Tung-Sol 6L6GC (1960)"},
+         "note": "GE ET-T1515A gives the same point"},
+        {"class": "A1", "circuit": "push_pull", "connection": "pentode",
+         "ua": 250, "ug2": 250, "ug1": -16, "ia": 60, "ig2": 5, "ra": 5000, "thd": 2,
+         "pout": 14.5,
+         "computed": ["ia", "ig2"],
+         "source": {"url": "https://frank.pocnet.net/sheets/127/6/6L6GC.pdf", "page": 2, "doc": "Tung-Sol 6L6GC (1960)"},
+         "note": "ia and ig2 per tube without signal, halved from 120 and 10 mA; GE gives the same point"},
+        {"class": "A1", "circuit": "push_pull", "connection": "pentode",
+         "ua": 270, "ug2": 270, "ug1": -17.5, "ia": 67, "ig2": 5.5, "ra": 5000, "thd": 2,
+         "pout": 17.5,
+         "computed": ["ia", "ig2"],
+         "source": {"url": "https://frank.pocnet.net/sheets/127/6/6L6GC.pdf", "page": 2, "doc": "Tung-Sol 6L6GC (1960)"},
+         "note": "ia and ig2 per tube without signal, halved from 134 and 11 mA; GE and JJ 6L6GC give the same point"},
+        {"class": "AB1", "circuit": "push_pull", "connection": "pentode",
+         "ua": 360, "ug2": 270, "ug1": -22.5, "ia": 44, "ig2": 2.5, "ra": 6600, "thd": 2,
+         "pout": 26.5,
+         "computed": ["ia", "ig2"],
+         "source": {"url": "https://frank.pocnet.net/sheets/127/6/6L6GC.pdf", "page": 2, "doc": "Tung-Sol 6L6GC (1960)"},
+         "note": "table continues on page 3; ia and ig2 per tube without signal, halved from 88 and 5 mA; GE gives the same point"},
+        {"class": "AB1", "circuit": "push_pull", "connection": "pentode",
+         "ua": 360, "ug2": 270, "ug1": -22.5, "ia": 44, "ig2": 2.5, "ra": 3800, "thd": 2,
+         "pout": 18,
+         "computed": ["ia", "ig2"],
+         "source": {"url": "https://frank.pocnet.net/sheets/127/6/6L6GC.pdf", "page": 2, "doc": "Tung-Sol 6L6GC (1960)"},
+         "note": "table continues on page 3; ia and ig2 per tube without signal, halved from 88 and 5 mA; GE gives the same point"},
+        {"class": "AB1", "circuit": "push_pull", "connection": "pentode",
+         "ua": 450, "ug2": 400, "ug1": -37, "ia": 58, "ig2": 2.8, "ra": 5600, "thd": 1.8,
+         "pout": 55,
+         "computed": ["ia", "ig2"],
+         "source": {"url": "https://frank.pocnet.net/sheets/127/6/6L6GC.pdf", "page": 2, "doc": "Tung-Sol 6L6GC (1960)"},
+         "note": "table continues on page 3; ia and ig2 per tube without signal, halved from 116 and 5.6 mA; GE gives the same point"},
+        {"class": "AB2", "circuit": "push_pull", "connection": "pentode",
+         "ua": 360, "ug2": 225, "ug1": -18, "ia": 39, "ig2": 1.75, "ra": 6000, "thd": 2,
+         "pout": 31,
+         "computed": ["ia", "ig2"],
+         "source": {"url": "https://frank.pocnet.net/sheets/127/6/6L6GC.pdf", "page": 3, "doc": "Tung-Sol 6L6GC (1960)"},
+         "note": "ia and ig2 per tube without signal, halved from 78 and 3.5 mA; GE gives the same point"},
+        {"class": "AB2", "circuit": "push_pull", "connection": "pentode",
+         "ua": 360, "ug2": 270, "ug1": -22.5, "ia": 44, "ig2": 2.5, "ra": 3800, "thd": 2,
+         "pout": 47,
+         "computed": ["ia", "ig2"],
+         "source": {"url": "https://frank.pocnet.net/sheets/127/6/6L6GC.pdf", "page": 3, "doc": "Tung-Sol 6L6GC (1960)"},
+         "note": "ia and ig2 per tube without signal, halved from 88 and 5 mA; GE gives the same point"}
+      ],
+      "tester": {"6L6G": null},
+      "model": "6L6"
+    },
+    "6V6": {
+      "kind": "beam_tetrode",
+      "basing": "7AC",
+      "heater": [
+        {"uh": 6.3, "ih": 0.45, "between": [[2], [7]]}
+      ],
+      "names": [
+        {"name": "6V6G", "relation": "variant", "origin": "US"},
+        {"name": "6V6GT", "relation": "variant", "origin": "US"},
+        {"name": "6V6GTA", "relation": "variant", "origin": "US"},
+        {"name": "6V6GTY", "relation": "variant", "origin": "US"},
+        {"name": "7184", "relation": "variant", "origin": "US"},
+        {"name": "6П6С", "relation": "equivalent", "origin": "SU"},
+        {"name": "6P6S", "relation": "equivalent", "origin": "SU"}
+      ],
+      "related": [
+        {"tube": "EL90", "relation": "similar"}
+      ],
+      "modes": [
+        {"class": "A1", "circuit": "single", "connection": "pentode",
+         "ua": 180, "ug2": 180, "ug1": -8.5, "ia": 29, "ig2": 3, "s": 3.7, "ri": 58,
+         "ra": 5500, "thd": 8, "pout": 2,
+         "source": {"url": "https://frank.pocnet.net/sheets/127/6/6V6.pdf", "page": 1, "doc": "Tung-Sol 6V6, 6V6GT/G (1941)"}},
+        {"class": "A1", "circuit": "single", "connection": "pentode",
+         "ua": 250, "ug2": 250, "ug1": -12.5, "ia": 45, "ig2": 4.5, "s": 4.1, "ri": 52,
+         "ra": 5000, "thd": 8, "pout": 4.5,
+         "source": {"url": "https://frank.pocnet.net/sheets/127/6/6V6.pdf", "page": 1, "doc": "Tung-Sol 6V6, 6V6GT/G (1941)"}},
+        {"class": "A1", "circuit": "single", "connection": "pentode",
+         "ua": 315, "ug2": 225, "ug1": -13, "ia": 34, "ig2": 2.2, "s": 3.75, "ri": 77,
+         "ra": 8500, "thd": 12, "pout": 5.5,
+         "source": {"url": "https://frank.pocnet.net/sheets/127/6/6V6.pdf", "page": 1, "doc": "Tung-Sol 6V6, 6V6GT/G (1941)"}},
+        {"class": "AB1", "circuit": "push_pull", "connection": "pentode",
+         "ua": 250, "ug2": 250, "ug1": -15, "ia": 35, "ig2": 2.5, "s": 3.75, "ri": 66,
+         "ra": 10000, "thd": 5, "pout": 10,
+         "computed": ["ia", "ig2"],
+         "source": {"url": "https://frank.pocnet.net/sheets/127/6/6V6.pdf", "page": 2, "doc": "Tung-Sol 6V6, 6V6GT/G (1941)"},
+         "note": "ia and ig2 per tube without signal, halved from 70 and 5 mA; GE 6V6-GT (1955) gives the same point without s and ri"},
+        {"class": "AB1", "circuit": "push_pull", "connection": "pentode",
+         "ua": 285, "ug2": 285, "ug1": -19, "ia": 35, "ig2": 2, "s": 3.6, "ri": 65,
+         "ra": 8000, "thd": 3.5, "pout": 14,
+         "computed": ["ia", "ig2"],
+         "source": {"url": "https://frank.pocnet.net/sheets/127/6/6V6.pdf", "page": 2, "doc": "Tung-Sol 6V6, 6V6GT/G (1941)"},
+         "note": "ia and ig2 per tube without signal, halved from 70 and 4 mA; GE 6V6-GT (1955) gives the same point without s and ri"},
+        {"class": "A1", "circuit": "single", "connection": "pentode",
+         "ua": 180, "ug2": 180, "ug1": -8.5, "ia": 29, "ig2": 3, "s": 3.7, "ri": 50,
+         "ra": 5500, "thd": 8, "pout": 2,
+         "source": {"url": "https://frank.pocnet.net/sheets/093/6/6V6GT.pdf", "page": 2, "doc": "General Electric 6V6-GT/5V6-GT ET-T914 (1955)"},
+         "note": "as Tung-Sol 1941 except the plate resistance"},
+        {"class": "A1", "circuit": "single", "connection": "pentode",
+         "ua": 250, "ug2": 250, "ug1": -12.5, "ia": 45, "ig2": 4.5, "s": 4.1, "ri": 50,
+         "ra": 5000, "thd": 8, "pout": 4.5,
+         "source": {"url": "https://frank.pocnet.net/sheets/093/6/6V6GT.pdf", "page": 2, "doc": "General Electric 6V6-GT/5V6-GT ET-T914 (1955)"},
+         "note": "as Tung-Sol 1941 except the plate resistance"},
+        {"class": "A1", "circuit": "single", "connection": "pentode",
+         "ua": 315, "ug2": 225, "ug1": -13, "ia": 34, "ig2": 2.2, "s": 3.75, "ri": 80,
+         "ra": 8500, "thd": 12, "pout": 5.5,
+         "source": {"url": "https://frank.pocnet.net/sheets/093/6/6V6GT.pdf", "page": 2, "doc": "General Electric 6V6-GT/5V6-GT ET-T914 (1955)"},
+         "note": "as Tung-Sol 1941 except the plate resistance"},
+        {"class": null, "circuit": "single", "connection": "triode_connected",
+         "ua": 250, "ug1": -12.5, "ia": 49.5, "s": 5, "ri": 1.96, "mu": 9.8,
+         "source": {"url": "https://frank.pocnet.net/sheets/093/6/6V6GT.pdf", "page": 2, "doc": "General Electric 6V6-GT/5V6-GT ET-T914 (1955)"},
+         "note": "average characteristics in triode connection"}
+      ],
+      "tester": {"6V6S": null},
+      "model": "6V6"
+    },
+    "EL34": {
+      "kind": "pentode",
+      "basing": "8ET",
+      "heater": [
+        {"uh": 6.3, "ih": 1.5, "between": [[2], [7]]}
+      ],
+      "names": [
+        {"name": "6CA7", "relation": "equivalent", "origin": "US"},
+        {"name": "E34L", "relation": "variant", "origin": "EU"},
+        {"name": "EL34 II", "relation": "variant", "origin": "EU"},
+        {"name": "7D11", "relation": "variant"},
+        {"name": "6П27С", "relation": "equivalent", "origin": "SU"},
+        {"name": "6P27S", "relation": "equivalent", "origin": "SU"}
+      ],
+      "related": [
+        {"tube": "KT77", "relation": "pin_compatible"}
+      ],
+      "modes": [
+        {"class": "A", "circuit": "single", "connection": "pentode",
+         "ua": 250, "ug2": 245, "ug1": -14.5, "ia": 70, "ig2": 10, "s": 11, "ri": 20,
+         "mu": 11, "ra": 3000, "thd": 10, "pout": 8,
+         "computed": ["ug2"],
+         "source": {"url": "https://frank.pocnet.net/sheets/010/e/EL34.pdf", "page": 2, "doc": "Philips EL34 (1969)"},
+         "note": "screen fed from the 265 V supply through 2 kohm: ug2 = 265 - 2 kohm x 10 mA; mu is the g2-g1 factor"},
+        {"class": "A", "circuit": "single", "connection": "pentode",
+         "ua": 250, "ug2": 265, "ug1": -13.5, "ia": 100, "ig2": 14.9, "s": 12.5, "ri": 17,
+         "mu": 11, "ra": 2000, "thd": 10, "pout": 11,
+         "computed": ["ug2"],
+         "source": {"url": "https://frank.pocnet.net/sheets/010/e/EL34.pdf", "page": 2, "doc": "Philips EL34 (1969)"},
+         "note": "screen on the 265 V supply (Rg2 = 0); mu is the g2-g1 factor"},
+        {"class": "B", "circuit": "push_pull", "connection": "pentode",
+         "ua": 420, "ug2": 416.2, "ug1": -38, "ia": 30, "ig2": 4.4, "ra": 3400, "thd": 5,
+         "pout": 55,
+         "computed": ["ug2"],
+         "source": {"url": "https://frank.pocnet.net/sheets/010/e/EL34.pdf", "page": 3, "doc": "Philips EL34 (1969)"},
+         "note": "425 V supply, common unbypassed 1000 ohm screen resistor: ug2 = 425 - 1000 ohm x 2 x 4.4 mA; ia, ig2 per tube without signal; Tung-Sol 6CA7 gives the same"},
+        {"class": "B", "circuit": "push_pull", "connection": "pentode",
+         "ua": 370, "ug2": 370.6, "ug1": -32, "ia": 35, "ig2": 4.7, "ra": 2800, "thd": 5,
+         "pout": 44,
+         "computed": ["ug2"],
+         "source": {"url": "https://frank.pocnet.net/sheets/010/e/EL34.pdf", "page": 3, "doc": "Philips EL34 (1969)"},
+         "note": "375 V supply, common unbypassed 470 ohm screen resistor: ug2 = 375 - 470 ohm x 2 x 4.7 mA; ia, ig2 per tube without signal; Tung-Sol 6CA7 gives the same"},
+        {"class": "B", "circuit": "push_pull", "connection": "pentode",
+         "ua": 495, "ug2": 394, "ug1": -36, "ia": 30, "ig2": 4, "ra": 4000, "thd": 5,
+         "pout": 70,
+         "computed": ["ug2"],
+         "source": {"url": "https://frank.pocnet.net/sheets/010/e/EL34.pdf", "page": 3, "doc": "Philips EL34 (1969)"},
+         "note": "anode supply 500 V, screen supply 400 V through common 750 ohm: ug2 = 400 - 750 ohm x 2 x 4 mA; ia, ig2 per tube without signal; Tung-Sol 6CA7 gives the same"},
+        {"class": "B", "circuit": "push_pull", "connection": "pentode",
+         "ua": 795, "ug2": 395.5, "ug1": -39, "ia": 25, "ig2": 3, "ra": 11000, "thd": 5,
+         "pout": 100,
+         "computed": ["ug2"],
+         "source": {"url": "https://frank.pocnet.net/sheets/010/e/EL34.pdf", "page": 3, "doc": "Philips EL34 (1969)"},
+         "note": "anode supply 800 V, screen supply 400 V through common 750 ohm: ug2 = 400 - 750 ohm x 2 x 3 mA; ia, ig2 per tube without signal; Tung-Sol 6CA7 gives the same"},
+        {"class": "AB", "circuit": "push_pull", "connection": "pentode",
+         "ua": 355, "ug2": 364.2, "rk": 130, "ia": 75, "ig2": 11.5, "ra": 3400, "thd": 5,
+         "pout": 35,
+         "computed": ["ug2"],
+         "source": {"url": "https://frank.pocnet.net/sheets/010/e/EL34.pdf", "page": 4, "doc": "Philips EL34 (1969)"},
+         "note": "375 V supply; voltages to earth; common cathode resistor and common 470 ohm screen resistor: ug2 = 375 - 470 ohm x 2 x 11.5 mA; ia, ig2 per tube without signal; Tung-Sol 6CA7 gives the same"},
+        {"class": "A", "circuit": "single", "connection": "triode_connected",
+         "ua": 375, "rk": 370, "ia": 70, "ra": 3000, "thd": 8, "pout": 6,
+         "source": {"url": "https://frank.pocnet.net/sheets/030/e/EL34.pdf", "page": 8, "doc": "Philips EL34 (1959)"},
+         "note": "g2 tied to the anode; ua is the printed supply voltage; cathode bias, bias not printed; Tung-Sol 6CA7 (1960) gives the same"},
+        {"class": "AB", "circuit": "push_pull", "connection": "triode_connected",
+         "ua": 400, "rk": 220, "ia": 65, "ra": 5000, "thd": 3, "pout": 16.5,
+         "source": {"url": "https://frank.pocnet.net/sheets/030/e/EL34.pdf", "page": 8, "doc": "Philips EL34 (1959)"},
+         "note": "g2 tied to the anode; ua is the printed supply voltage; rk as printed; ia per tube without signal; Tung-Sol 6CA7 (1960) gives the same"},
+        {"class": "A", "circuit": "single", "connection": "pentode",
+         "ua": 250, "ug2": 245, "ug1": -14.5, "ia": 70, "ig2": 10, "s": 9, "ri": 18,
+         "mu": 11, "ra": 3000, "thd": 10, "pout": 8,
+         "computed": ["ug2"],
+         "source": {"url": "https://frank.pocnet.net/sheets/127/6/6CA7.pdf", "page": 2, "doc": "Tung-Sol 6CA7 (1960)"},
+         "note": "screen through 2000 ohm from the 265 V supply; same values as the 1958 Philips edition"},
+        {"class": "A", "circuit": "single", "connection": "pentode",
+         "ua": 250, "ug2": 265, "ug1": -13.5, "ia": 100, "ig2": 15, "s": 11, "ri": 15,
+         "mu": 11, "ra": 2000, "thd": 10, "pout": 11,
+         "computed": ["ug2"],
+         "source": {"url": "https://frank.pocnet.net/sheets/127/6/6CA7.pdf", "page": 2, "doc": "Tung-Sol 6CA7 (1960)"},
+         "note": "screen on the 265 V supply; same values as the 1958 Philips edition"},
+        {"class": null, "circuit": "single", "connection": "pentode",
+         "ua": 250, "ug2": 265, "ug1": -13.5, "ia": 100, "ig2": 14.9, "s": 11, "ri": 15,
+         "mu": 11,
+         "source": {"url": "https://www.jj-electronic.com/images/stories/product/power_tubes/pdf/el34II.pdf", "page": 1, "doc": "JJ Electronic EL34 II"},
+         "note": "typical characteristics; mu is the g2-g1 factor; the JJ EL34/E34L sheet gives the same with ug1 -10 to -13.5 V (E34L -13.5 to -16.5 V)"}
+      ],
+      "tester": {"EL34": null},
+      "model": "EL34"
+    },
+    "KT66": {
+      "kind": "beam_tetrode",
+      "basing": "KT66_basing",
+      "heater": [
+        {"uh": 6.3, "ih": 1.3, "between": [[2], [7]]}
+      ],
+      "names": [
+        {"name": "CV1075", "relation": "equivalent", "origin": "GB"},
+        {"name": "Genalex KT66", "relation": "equivalent", "origin": "GB"}
+      ],
+      "related": [
+        {"tube": "6L6", "relation": "pin_compatible"}
+      ],
+      "modes": [
+        {"class": null, "circuit": "single", "connection": "pentode",
+         "ua": 250, "ug2": 250, "ug1": -15, "s": 7, "ri": 22.5,
+         "source": {"url": "https://frank.pocnet.net/sheets/086/k/KT66.pdf", "page": 2, "doc": "GEC (M-O Valve Co.) KT66 issue 5 (1977)"},
+         "note": "tetrode connection characteristics; anode current not printed"},
+        {"class": null, "circuit": "single", "connection": "triode_connected",
+         "ua": 250, "ug1": -15, "s": 7.3, "ri": 1.3,
+         "source": {"url": "https://frank.pocnet.net/sheets/086/k/KT66.pdf", "page": 2, "doc": "GEC (M-O Valve Co.) KT66 issue 5 (1977)"},
+         "note": "triode connection characteristics; JJ KT66 gives the same ri"},
+        {"class": "A", "circuit": "single", "connection": "triode_connected",
+         "ua": 250, "ug1": -20, "rk": 330, "ia": 60, "ra": 2750, "thd": 6, "pout": 2.2,
+         "source": {"url": "https://frank.pocnet.net/sheets/086/k/KT66.pdf", "page": 2, "doc": "GEC (M-O Valve Co.) KT66 issue 5 (1977)"},
+         "note": "g2 tied to the anode; cathode bias, 270 V supply; ia is Ia+g2; ug1 approx."},
+        {"class": "A", "circuit": "single", "connection": "triode_connected",
+         "ua": 400, "ug1": -38, "rk": 600, "ia": 63, "ra": 4500, "thd": 7, "pout": 5.8,
+         "source": {"url": "https://frank.pocnet.net/sheets/086/k/KT66.pdf", "page": 2, "doc": "GEC (M-O Valve Co.) KT66 issue 5 (1977)"},
+         "note": "g2 tied to the anode; cathode bias, 440 V supply; ia is Ia+g2; ug1 approx."},
+        {"class": "AB1", "circuit": "push_pull", "connection": "triode_connected",
+         "ua": 250, "ug1": -19, "rk": 345, "ia": 55, "ra": 2500, "thd": 2, "pout": 4.5,
+         "source": {"url": "https://frank.pocnet.net/sheets/086/k/KT66.pdf", "page": 2, "doc": "GEC (M-O Valve Co.) KT66 issue 5 (1977)"},
+         "note": "g2 tied to the anode; separate cathode resistor per tube, 270 V supply; ia is Ia+g2 per tube without signal; ug1 approx."},
+        {"class": "AB1", "circuit": "push_pull", "connection": "triode_connected",
+         "ua": 400, "ug1": -38, "rk": 615, "ia": 62, "ra": 4000, "thd": 3.5, "pout": 14.5,
+         "source": {"url": "https://frank.pocnet.net/sheets/086/k/KT66.pdf", "page": 2, "doc": "GEC (M-O Valve Co.) KT66 issue 5 (1977)"},
+         "note": "g2 tied to the anode; separate cathode resistor per tube, 440 V supply; ia is Ia+g2 per tube without signal; ug1 approx."},
+        {"class": "AB1", "circuit": "push_pull", "connection": "pentode",
+         "ua": 415, "ug2": 300, "ug1": -27, "rk": 500, "ia": 52, "ig2": 2.5, "ra": 8000,
+         "thd": 6, "pout": 30,
+         "source": {"url": "https://frank.pocnet.net/sheets/086/k/KT66.pdf", "page": 3, "doc": "GEC (M-O Valve Co.) KT66 issue 5 (1977)"},
+         "note": "tetrode connection; separate cathode resistor per tube, 450 V supply; ia, ig2 per tube without signal; ug1 approx."},
+        {"class": null, "circuit": "single", "connection": "pentode",
+         "ua": 250, "ug2": 250, "ug1": -15, "ia": 85, "s": 6, "ri": 22.5,
+         "source": {"url": "https://www.jj-electronic.com/images/stories/product/power_tubes/pdf/kt66.pdf", "page": 1, "doc": "JJ Electronic KT66"},
+         "note": "typical characteristics; Ig2 printed only as max. 7 mA"},
+        {"class": "AB1", "circuit": "push_pull", "connection": "ultralinear",
+         "tap": 40, "ua": 425, "ug1": -35, "rk": 560, "ia": 62.5, "ra": 7000, "pout": 32, "thd": 2,
+         "source": {"url": "https://frank.pocnet.net/sheets/086/k/KT66.pdf", "page": 3, "doc": "GEC (M-O Valve Co.) KT66 issue 5 (1977)"},
+         "note": "separate cathode resistor per tube, 450 V supply; ua is Va,g2; ia is Ia+g2 per tube without signal; ug1 approx."},
+        {"class": "AB1", "circuit": "push_pull", "connection": "ultralinear",
+         "tap": 40, "ua": 525, "ug1": -67, "ia": 35, "ra": 8000, "pout": 50, "thd": 3,
+         "source": {"url": "https://frank.pocnet.net/sheets/086/k/KT66.pdf", "page": 4, "doc": "GEC (M-O Valve Co.) KT66 issue 5 (1977)"},
+         "note": "fixed bias; ua is Va,g2; ia is Ia+g2 per tube without signal; ug1 approx."}
+      ],
+      "tester": {"KT66": null},
+      "model": "KT66"
+    },
+    "KT88": {
+      "kind": "beam_tetrode",
+      "basing": "KT88_basing",
+      "heater": [
+        {"uh": 6.3, "ih": 1.6, "between": [[2], [7]]}
+      ],
+      "names": [
+        {"name": "CV5220", "relation": "equivalent", "origin": "GB"},
+        {"name": "KT90", "relation": "variant", "origin": "EU"}
+      ],
+      "related": [
+        {"tube": "6550", "relation": "pin_compatible"}
+      ],
+      "modes": [
+        {"class": null, "circuit": "single", "connection": "pentode",
+         "ua": 250, "ug2": 250, "ug1": -15, "ia": 140, "ig2": 3, "s": 11.5, "ri": 12,
+         "mu": 8,
+         "source": {"url": "https://frank.pocnet.net/sheets/084/k/KT88_GEC.pdf", "page": 3, "doc": "GEC (M-O Valve Co.) KT88 issue 3 (1961)"},
+         "note": "tetrode connection characteristics; ug1 and ig2 approx.; mu is the g1-g2 factor; M-O Valve 1974 and Genalex 2002 give the same"},
+        {"class": null, "circuit": "single", "connection": "triode_connected",
+         "ua": 250, "ug1": -15, "ia": 143, "s": 12, "ri": 0.67, "mu": 8,
+         "source": {"url": "https://frank.pocnet.net/sheets/084/k/KT88_GEC.pdf", "page": 3, "doc": "GEC (M-O Valve Co.) KT88 issue 3 (1961)"},
+         "note": "triode connection characteristics; ia is Ia+g2; ug1 approx."},
+        {"class": "AB1", "circuit": "push_pull", "connection": "pentode",
+         "ua": 521, "ug2": 300, "ug1": -30, "rk": 460, "ia": 64, "ig2": 1.7, "ra": 9000,
+         "thd": 3, "pout": 50,
+         "source": {"url": "https://frank.pocnet.net/sheets/084/k/KT88_GEC.pdf", "page": 3, "doc": "GEC (M-O Valve Co.) KT88 issue 3 (1961)"},
+         "note": "tetrode connection, separate cathode resistor per tube, 560 V supply; ia, ig2 per tube without signal; ug1 approx."},
+        {"class": "AB1", "circuit": "push_pull", "connection": "pentode",
+         "ua": 552, "ug2": 300, "ug1": -34, "ia": 60, "ig2": 1.7, "ra": 4500, "thd": 2.5,
+         "pout": 100,
+         "source": {"url": "https://frank.pocnet.net/sheets/084/k/KT88_GEC.pdf", "page": 3, "doc": "GEC (M-O Valve Co.) KT88 issue 3 (1961)"},
+         "note": "tetrode connection, fixed bias, 560 V supply; ia, ig2 per tube without signal; ug1 approx.; THD on page 4"},
+        {"class": "AB1", "circuit": "push_pull", "connection": "triode_connected",
+         "ua": 349, "ug1": -40, "rk": 525, "ia": 76, "ra": 4000, "thd": 1.5, "pout": 17,
+         "source": {"url": "https://frank.pocnet.net/sheets/084/k/KT88_GEC.pdf", "page": 5, "doc": "GEC (M-O Valve Co.) KT88 issue 3 (1961)"},
+         "note": "g2 tied to the anode; separate cathode resistor per tube, 400 V supply; ia is Ia+g2 per tube without signal; ug1 approx.; Genalex 2002 prints 5.6 % THD here"},
+        {"class": "AB1", "circuit": "push_pull", "connection": "triode_connected",
+         "ua": 422, "ug1": -50, "rk": 525, "ia": 94, "ra": 4000, "thd": 1.5, "pout": 31,
+         "source": {"url": "https://frank.pocnet.net/sheets/084/k/KT88_GEC.pdf", "page": 5, "doc": "GEC (M-O Valve Co.) KT88 issue 3 (1961)"},
+         "note": "g2 tied to the anode; separate cathode resistor per tube, 485 V supply; ia is Ia+g2 per tube without signal; ug1 approx.; Genalex 2002 prints 442 V here"},
+        {"class": null, "circuit": "single", "connection": "pentode",
+         "ua": 250, "ug2": 250, "ug1": -15, "ia": 140, "s": 11.5, "ri": 12, "mu": 8,
+         "source": {"url": "https://www.jj-electronic.com/images/stories/product/power_tubes/pdf/kt88.pdf", "page": 1, "doc": "JJ Electronic KT88"},
+         "note": "typical characteristics; Ig2 printed only as max. 7 mA; mu is the g1-g2 factor"},
+        {"class": null, "circuit": "single", "connection": "triode_connected",
+         "ua": 250, "ug1": -15, "ia": 147, "s": 12, "ri": 0.67, "mu": 8,
+         "source": {"url": "https://www.jj-electronic.com/images/stories/product/power_tubes/pdf/kt88.pdf", "page": 1, "doc": "JJ Electronic KT88"},
+         "note": "triode connected; ia is Ia+g2"},
+        {"class": "AB1", "circuit": "push_pull", "connection": "ultralinear",
+         "tap": 40, "ua": 436, "ug1": -52, "rk": 600, "ia": 87, "ra": 6000, "pout": 50, "thd": 1.5,
+         "source": {"url": "https://frank.pocnet.net/sheets/084/k/KT88_GEC.pdf", "page": 4, "doc": "GEC (M-O Valve Co.) KT88 issue 3 (1961)"},
+         "note": "separate cathode resistor per tube, 500 V supply; ua is Va,g2; ia is Ia+g2 per tube without signal; ug1 approx."},
+        {"class": "AB1", "circuit": "push_pull", "connection": "ultralinear",
+         "tap": 40, "ua": 328, "ug1": -35, "rk": 400, "ia": 87, "ra": 5000, "pout": 30, "thd": 1,
+         "source": {"url": "https://frank.pocnet.net/sheets/084/k/KT88_GEC.pdf", "page": 4, "doc": "GEC (M-O Valve Co.) KT88 issue 3 (1961)"},
+         "note": "separate cathode resistor per tube, 375 V supply; ua is Va,g2; ia is Ia+g2 per tube without signal; ug1 approx."},
+        {"class": "AB1", "circuit": "push_pull", "connection": "ultralinear",
+         "tap": 40, "ua": 553, "ug1": -75, "ia": 50, "ra": 4500, "pout": 100, "thd": 2,
+         "source": {"url": "https://frank.pocnet.net/sheets/084/k/KT88_GEC.pdf", "page": 4, "doc": "GEC (M-O Valve Co.) KT88 issue 3 (1961)"},
+         "note": "fixed bias, 560 V supply; ua is Va,g2; ia is Ia+g2 per tube without signal; ug1 approx."},
+        {"class": "AB1", "circuit": "push_pull", "connection": "ultralinear",
+         "tap": 40, "ua": 453, "ug1": -59, "ia": 50, "ra": 4000, "pout": 70, "thd": 2,
+         "source": {"url": "https://frank.pocnet.net/sheets/084/k/KT88_GEC.pdf", "page": 4, "doc": "GEC (M-O Valve Co.) KT88 issue 3 (1961)"},
+         "note": "fixed bias, 460 V supply; ua is Va,g2; ia is Ia+g2 per tube without signal; ug1 approx."}
+      ],
+      "tester": {"KT88": null},
+      "model": "KT88"
+    },
+    "6AC7": {
+      "kind": "pentode",
+      "basing": "8N",
+      "heater": [
+        {"uh": 6.3, "ih": 0.45, "between": [[2], [7]]}
+      ],
+      "names": [
+        {"name": "1852", "relation": "equivalent", "origin": "US"},
+        {"name": "6AC7GT", "relation": "variant", "origin": "US"},
+        {"name": "6Ж4", "relation": "equivalent", "origin": "SU"},
+        {"name": "6Zh4", "relation": "equivalent", "origin": "SU"},
+        {"name": "6J4", "relation": "equivalent", "origin": "SU"},
+        {"name": "6Ж4-В", "relation": "variant", "origin": "SU"},
+        {"name": "6Zh4-V", "relation": "variant", "origin": "SU"},
+        {"name": "6F10", "relation": "equivalent"},
+        {"name": "1511", "relation": "equivalent"},
+        {"name": "VR136", "relation": "equivalent", "origin": "GB"},
+        {"name": "6AC7W", "relation": "variant", "origin": "US"}
+      ],
+      "related": [],
+      "modes": [
+        {"class": "A1", "circuit": "single", "connection": "pentode",
+         "ua": 300, "ug2": 150, "rk": 160, "ia": 10, "ig2": 2.5, "s": 9, "ri": 1000,
+         "source": {"url": "https://frank.pocnet.net/sheets/093/6/6AC7.pdf", "page": 2, "doc": "General Electric 6AC7 ET-T263A (1952)"},
+         "note": "cathode bias, minimum Rk set for 10 mA, bias not printed; suppressor at 0 V; same values with the screen fed from 300 V through 60 kohm; Tung-Sol 1947 and RCA 1941 give the same"},
+        {"class": null, "circuit": "single", "connection": "pentode",
+         "ua": 300, "ug2": 150, "rk": 160, "ia": 10.25, "ig2": 2.2, "s": 9,
+         "source": {"url": "https://eandc.ru/pdf/lampa/6j4.pdf", "page": 1, "doc": "Soviet handbook page 6Zh4, 6Zh4-V (eandc.ru reprint)"},
+         "note": "6Zh4 main parameters with tolerances Ia +/-2.25 mA, Ig2 +/-1 mA, S +/-2 mA/V; suppressor at 0 V"}
+      ],
+      "tester": {"6AC7": null},
+      "model": "6AC7"
+    },
+    "6SJ7": {
+      "kind": "pentode",
+      "basing": "8N",
+      "heater": [
+        {"uh": 6.3, "ih": 0.3, "between": [[2], [7]]}
+      ],
+      "names": [
+        {"name": "6SJ7GT", "relation": "variant", "origin": "US"},
+        {"name": "6Ж8", "relation": "equivalent", "origin": "SU"},
+        {"name": "6Zh8", "relation": "equivalent", "origin": "SU"},
+        {"name": "5693", "relation": "variant", "origin": "US"}
+      ],
+      "related": [],
+      "modes": [
+        {"class": "A1", "circuit": "single", "connection": "pentode",
+         "ua": 100, "ug2": 100, "ug1": -3, "ia": 2.9, "ig2": 0.9, "s": 1.575, "ri": 700,
+         "source": {"url": "https://frank.pocnet.net/sheets/127/6/6SJ7.pdf", "page": 2, "doc": "Tung-Sol 6SJ7, 6SJ7GT (1944)"},
+         "note": "suppressor tied to cathode; RCA 1948 and GE 1956 give the same point"},
+        {"class": "A1", "circuit": "single", "connection": "pentode",
+         "ua": 250, "ug2": 100, "ug1": -3, "ia": 3, "ig2": 0.8, "s": 1.65, "ri": 1500,
+         "source": {"url": "https://frank.pocnet.net/sheets/127/6/6SJ7.pdf", "page": 2, "doc": "Tung-Sol 6SJ7, 6SJ7GT (1944)"},
+         "note": "suppressor tied to cathode; RCA 1948 gives the same with ri 'greater than 1 megohm'"},
+        {"class": "A1", "circuit": "single", "connection": "pentode",
+         "ua": 250, "ug2": 100, "ug1": -3, "ia": 3, "ig2": 0.8, "s": 1.65, "ri": 1000,
+         "source": {"url": "https://frank.pocnet.net/sheets/093/6/6SJ7.pdf", "page": 2, "doc": "General Electric 6SJ7/12SJ7 ET-T1400 (1956)"},
+         "note": "suppressor connected to cathode at the socket"},
+        {"class": "A1", "circuit": "single", "connection": "triode_connected",
+         "ua": 180, "ug1": -6, "ia": 6, "s": 2.3, "ri": 8.25, "mu": 19,
+         "source": {"url": "https://frank.pocnet.net/sheets/049/6/6SJ7.pdf", "page": 2, "doc": "RCA 6SJ7, 6SJ7-GT (1948)"},
+         "note": "grids 2 and 3 tied to the plate; GE 1956 gives the same point"},
+        {"class": "A1", "circuit": "single", "connection": "triode_connected",
+         "ua": 250, "ug1": -8.5, "ia": 9.2, "s": 2.5, "ri": 7.6, "mu": 19,
+         "source": {"url": "https://frank.pocnet.net/sheets/049/6/6SJ7.pdf", "page": 2, "doc": "RCA 6SJ7, 6SJ7-GT (1948)"},
+         "note": "grids 2 and 3 tied to the plate; GE 1956 gives the same point"}
+      ],
+      "tester": {"6SJ7": null},
+      "model": "6SJ7"
+    },
+    "6AS7": {
+      "kind": "dual_triode",
+      "basing": "6AS7_basing",
+      "heater": [
+        {"uh": 6.3, "ih": 2.5, "between": [[7], [8]]}
+      ],
+      "names": [
+        {"name": "6AS7G", "relation": "variant", "origin": "US"},
+        {"name": "6080", "relation": "variant", "origin": "US"},
+        {"name": "6080WC", "relation": "variant", "origin": "US"},
+        {"name": "6520", "relation": "variant", "origin": "US"},
+        {"name": "6Н13С", "relation": "equivalent", "origin": "SU"},
+        {"name": "6N13S", "relation": "equivalent", "origin": "SU"},
+        {"name": "ECC230", "relation": "variant", "origin": "EU"}
+      ],
+      "related": [
+        {"tube": "6N5S", "relation": "pin_compatible"}
+      ],
+      "modes": [
+        {"class": null, "circuit": "single", "connection": "triode",
+         "ua": 135, "rk": 250, "s": 7, "mu": 2,
+         "source": {"url": "https://frank.pocnet.net/sheets/127/6/6AS7G.pdf", "page": 1, "doc": "Tung-Sol 6AS7G (1961)"},
+         "note": "each section; nominal gm and mu from page 1 at the page 2 test conditions (135 V, 250 ohm per section), where Ia is 100-150 mA"},
+        {"class": null, "circuit": "single", "connection": "triode",
+         "ua": 90, "ug1": -30, "ia": 80, "s": 5.5,
+         "source": {"url": "https://eandc.ru/pdf/lampa/6n13s.pdf", "page": 1, "doc": "Soviet handbook page 6N13S (eandc.ru reprint)"},
+         "note": "6N13S nominal point, each triode; Ia +/-32 mA, S +/-1.6 mA/V, Ri not more than 460 ohm"}
+      ],
+      "tester": {"6AS7": null},
+      "model": "6AS7"
+    },
+    "6SL7": {
+      "kind": "dual_triode",
+      "basing": "8BD",
+      "heater": [
+        {"uh": 6.3, "ih": 0.3, "between": [[7], [8]]}
+      ],
+      "names": [
+        {"name": "6SL7GT", "relation": "variant", "origin": "US"},
+        {"name": "CV1985", "relation": "equivalent", "origin": "GB"},
+        {"name": "6Н9С", "relation": "equivalent", "origin": "SU"},
+        {"name": "6N9S", "relation": "equivalent", "origin": "SU"},
+        {"name": "VT-229", "relation": "equivalent", "origin": "US"}
+      ],
+      "related": [
+        {"tube": "6SN7", "relation": "pin_compatible"},
+        {"tube": "ECC35", "relation": "pin_compatible"}
+      ],
+      "modes": [
+        {"class": "A1", "circuit": "single", "connection": "triode",
+         "ua": 250, "ug1": -2, "ia": 2.3, "s": 1.6, "ri": 44, "mu": 70,
+         "source": {"url": "https://frank.pocnet.net/sheets/127/6/6SL7GT.pdf", "page": 1, "doc": "Tung-Sol 6SL7GT (1959)"},
+         "note": "each unit"},
+        {"class": null, "circuit": "single", "connection": "triode",
+         "ua": 250, "ug1": -2, "ia": 2.3, "s": 1.7, "mu": 70,
+         "source": {"url": "https://eandc.ru/pdf/lampa/6n9s.pdf", "page": 1, "doc": "Soviet handbook page 6N9S (eandc.ru reprint)"},
+         "note": "6N9S main parameters; Ia +/-1.3 mA, S +/-0.5 mA/V, mu +/-15"}
+      ],
+      "tester": {"6SL7": null},
+      "model": "6SL7"
+    },
+    "6550": {
+      "kind": "beam_tetrode",
+      "basing": "7AC",
+      "heater": [
+        {"uh": 6.3, "ih": 1.6, "between": [[2], [7]]}
+      ],
+      "names": [
+        {"name": "6550A", "relation": "variant", "origin": "US"},
+        {"name": "6550WA", "relation": "variant", "origin": "US"},
+        {"name": "6550C", "relation": "variant"}
+      ],
+      "related": [
+        {"tube": "KT88", "relation": "pin_compatible"}
+      ],
+      "modes": [
+        {"class": "A1", "circuit": "single", "connection": "pentode",
+         "ua": 250, "ug2": 250, "ug1": -14, "ia": 140, "ig2": 12, "s": 11, "ri": 15, "mu": 8,
+         "ra": 1500, "thd": 7, "pout": 12.5,
+         "source": {"url": "https://frank.pocnet.net/sheets/127/6/6550.pdf", "page": 2, "doc": "Tung-Sol 6550 (1963)"},
+         "note": "s, ri and mu (triode amplification factor) from the average characteristics of the same point"},
+        {"class": "AB1", "circuit": "push_pull", "connection": "pentode",
+         "ua": 400, "ug2": 310, "rk": 140, "ia": 85, "ig2": 5, "ra": 5000, "thd": 0.7,
+         "pout": 40,
+         "computed": ["ia", "ig2"],
+         "source": {"url": "https://frank.pocnet.net/sheets/127/6/6550.pdf", "page": 3, "doc": "Tung-Sol 6550 (1963)"},
+         "note": "self bias, common bypassed cathode resistor; ia and ig2 per tube without signal, halved from 170 and 10 mA"},
+        {"class": "AB1", "circuit": "push_pull", "connection": "pentode",
+         "ua": 400, "ug2": 270, "ug1": -23, "ia": 85, "ig2": 4.5, "ra": 3500, "thd": 0.6,
+         "pout": 60,
+         "computed": ["ia", "ig2"],
+         "source": {"url": "https://frank.pocnet.net/sheets/127/6/6550.pdf", "page": 3, "doc": "Tung-Sol 6550 (1963)"},
+         "note": "fixed bias; ia and ig2 per tube without signal, halved from 170 and 9 mA"},
+        {"class": "AB1", "circuit": "push_pull", "connection": "pentode",
+         "ua": 450, "ug2": 310, "ug1": -29.5, "ia": 75, "ig2": 4.5, "ra": 3500, "thd": 1.5,
+         "pout": 77,
+         "computed": ["ia", "ig2"],
+         "source": {"url": "https://frank.pocnet.net/sheets/127/6/6550.pdf", "page": 3, "doc": "Tung-Sol 6550 (1963)"},
+         "note": "fixed bias; ia and ig2 per tube without signal, halved from 150 and 9 mA"},
+        {"class": "AB1", "circuit": "push_pull", "connection": "pentode",
+         "ua": 600, "ug2": 300, "ug1": -32.5, "ia": 50, "ig2": 2.5, "ra": 5000, "thd": 3,
+         "pout": 100,
+         "computed": ["ia", "ig2"],
+         "source": {"url": "https://frank.pocnet.net/sheets/127/6/6550.pdf", "page": 3, "doc": "Tung-Sol 6550 (1963)"},
+         "note": "fixed bias; ia and ig2 per tube without signal, halved from 100 and 5 mA"},
+        {"class": "A1", "circuit": "single", "connection": "pentode",
+         "ua": 250, "ug2": 250, "ug1": -14, "ia": 140, "ig2": 12, "s": 11, "ri": 12, "mu": 8,
+         "ra": 1500, "thd": 7, "pout": 12.5,
+         "source": {"url": "https://frank.pocnet.net/sheets/049/6/6550.pdf", "page": 2, "doc": "RCA 6550 (1962)"},
+         "note": "mu from the characteristics table on page 1"},
+        {"class": "A1", "circuit": "single", "connection": "pentode",
+         "ua": 400, "ug2": 225, "ug1": -16.5, "ia": 87, "ig2": 4, "s": 9, "ri": 27,
+         "ra": 3000, "thd": 13.5, "pout": 20,
+         "source": {"url": "https://frank.pocnet.net/sheets/049/6/6550.pdf", "page": 2, "doc": "RCA 6550 (1962)"},
+         "note": "Tung-Sol 6550 (1963) gives the same point without s and ri"},
+        {"class": null, "circuit": "single", "connection": "triode_connected",
+         "ua": 450, "ug1": -46, "ia": 150, "mu": 7.5,
+         "source": {"url": "https://frank.pocnet.net/sheets/049/6/6550.pdf", "page": 1, "doc": "RCA 6550 (1962)"},
+         "note": "characteristics in triode connection (g2 tied to the plate)"},
+        {"class": "A1", "circuit": "push_pull", "connection": "pentode",
+         "ua": 400, "ug2": 275, "ug1": -23, "ia": 90, "ig2": 4.5, "ra": 3500, "thd": 3,
+         "pout": 55,
+         "computed": ["ia", "ig2"],
+         "source": {"url": "https://frank.pocnet.net/sheets/049/6/6550.pdf", "page": 2, "doc": "RCA 6550 (1962)"},
+         "note": "fixed bias; ua and ug2 are supply voltages; ia, ig2 per tube without signal, halved from 180 and 9 mA; THD and Pout on page 3"},
+        {"class": "A1", "circuit": "push_pull", "connection": "pentode",
+         "ua": 600, "ug2": 300, "ug1": -31, "ia": 57.5, "ig2": 2, "ra": 5000, "thd": 2.5,
+         "pout": 100,
+         "computed": ["ia", "ig2"],
+         "source": {"url": "https://frank.pocnet.net/sheets/049/6/6550.pdf", "page": 2, "doc": "RCA 6550 (1962)"},
+         "note": "fixed bias; ua and ug2 are supply voltages; ia, ig2 per tube without signal, halved from 115 and 4 mA; THD and Pout on page 3"},
+        {"class": "A1", "circuit": "push_pull", "connection": "pentode",
+         "ua": 400, "ug2": 300, "rk": 140, "ia": 83, "ig2": 3.75, "ra": 4500, "thd": 4,
+         "pout": 41,
+         "computed": ["ia", "ig2"],
+         "source": {"url": "https://frank.pocnet.net/sheets/049/6/6550.pdf", "page": 2, "doc": "RCA 6550 (1962)"},
+         "note": "cathode bias, one 140 ohm resistor for the pair; supply voltages; ia, ig2 per tube without signal, halved from 166 and 7.5 mA; THD and Pout on page 3"},
+        {"class": "A1", "circuit": "push_pull", "connection": "triode_connected",
+         "ua": 450, "ug1": -46, "ia": 75, "ra": 4000, "thd": 2.5, "pout": 28,
+         "computed": ["ia"],
+         "source": {"url": "https://frank.pocnet.net/sheets/049/6/6550.pdf", "page": 3, "doc": "RCA 6550 (1962)"},
+         "note": "g2 tied to the plate; ia per tube without signal, halved from 150 mA"},
+        {"class": null, "circuit": "single", "connection": "pentode",
+         "ua": 250, "ug2": 250, "ug1": -14, "ia": 140, "s": 11.8, "ri": 16,
+         "source": {"url": "https://www.jj-electronic.com/images/stories/product/power_tubes/pdf/6550.pdf", "page": 1, "doc": "JJ Electronic 6550"},
+         "note": "typical characteristics; Ig2 printed only as max. 12 mA"},
+        {"class": "A1", "circuit": "push_pull", "connection": "ultralinear",
+         "tap": 40, "ua": 395, "rk": 200, "ia": 85, "ig2": 6.25, "ra": 5600, "pout": 34, "thd": 1.5,
+         "computed": ["ia", "ig2"],
+         "source": {"url": "https://frank.pocnet.net/sheets/127/6/6550.pdf", "page": 3, "doc": "Tung-Sol 6550 (1963)"},
+         "note": "one 200 ohm resistor for the two tubes, bias not printed; ua is the voltage of plate and grid 2; ia, ig2 per tube without signal, halved from 170 and 12.5 mA"},
+        {"class": "AB1", "circuit": "push_pull", "connection": "ultralinear",
+         "tap": 40, "ua": 450, "ug1": -48, "ia": 75, "ig2": 6, "ra": 4000, "pout": 70, "thd": 2.4,
+         "computed": ["ia", "ig2"],
+         "source": {"url": "https://frank.pocnet.net/sheets/127/6/6550.pdf", "page": 3, "doc": "Tung-Sol 6550 (1963)"},
+         "note": "fixed bias; ua is the voltage of plate and grid 2; ia, ig2 per tube without signal, halved from 150 and 12 mA"}
+      ],
+      "tester": {},
+      "model": "6550"
+    },
+    "KT120": {
+      "kind": "beam_tetrode",
+      "basing": "7AC",
+      "heater": [
+        {"uh": 6.3, "between": [[2], [7]]}
+      ],
+      "names": [
+        {"name": "Tung-Sol KT120", "relation": "equivalent"}
+      ],
+      "related": [
+        {"tube": "KT88", "relation": "pin_compatible"},
+        {"tube": "6550", "relation": "pin_compatible"}
+      ],
+      "modes": [
+        {"class": "A1", "circuit": "single", "connection": "pentode",
+         "ua": 400, "ug2": 225, "ug1": -14, "ri": 3,
+         "source": {"url": "https://www.tungsol.com/specs/kt120-tung-sol-specs-curves.pdf", "page": 2, "doc": "Tung-Sol KT120 (undated)"},
+         "note": "average characteristics; Ia 135-165 mA, Ig2 max 14 mA, gm min 12.5 mA/V, Pout min 20 W, THD max 14 % are printed as limits and not entered"}
+      ],
+      "tester": {},
+      "model": "KT120"
+    },
+    "EF86": {
+      "kind": "pentode",
+      "basing": "EF86_basing",
+      "heater": [
+        {"uh": 6.3, "ih": 0.2, "between": [[4], [5]]}
+      ],
+      "names": [
+        {"name": "6267", "relation": "variant", "origin": "US"},
+        {"name": "6CF8", "relation": "equivalent", "origin": "US"},
+        {"name": "Z729", "relation": "equivalent", "origin": "GB"},
+        {"name": "CV4085", "relation": "variant", "origin": "GB"},
+        {"name": "EF806S", "relation": "variant", "origin": "EU"},
+        {"name": "6Ж32П", "relation": "equivalent", "origin": "SU"},
+        {"name": "6Zh32P", "relation": "equivalent", "origin": "SU"},
+        {"name": "6J32P", "relation": "equivalent", "origin": "SU"}
+      ],
+      "related": [],
+      "modes": [
+        {"class": null, "circuit": "single", "connection": "pentode",
+         "ua": 250, "ug2": 140, "ug1": -2, "ia": 3.0, "ig2": 0.6, "s": 2, "ri": 2500,
+         "mu": 38,
+         "source": {"url": "https://frank.pocnet.net/sheets/030/e/EF86.pdf", "page": 1, "doc": "Philips EF86 (1956)"},
+         "note": "characteristic point, no amplifier class given; suppressor at 0 V; mu is the g2-g1 amplification factor"},
+        {"class": null, "circuit": "single", "connection": "pentode",
+         "ua": 250, "ug2": 140, "ug1": -2.2, "ia": 3.0, "ig2": 0.6, "s": 2.2, "ri": 2500,
+         "mu": 38,
+         "source": {"url": "https://frank.pocnet.net/sheets/010/e/EF86.pdf", "page": 2, "doc": "Philips EF86 (1970)"},
+         "note": "characteristic point, no amplifier class given; suppressor at 0 V; mu is the g2-g1 amplification factor"}
+      ],
+      "tester": {"EF86": null},
+      "model": "EF86"
+    },
+    "EL95": {
+      "kind": "pentode",
+      "basing": "EL95_basing",
+      "heater": [
+        {"uh": 6.3, "ih": 0.2, "between": [[3], [4]]}
+      ],
+      "names": [
+        {"name": "6DL5", "relation": "equivalent", "origin": "US"}
+      ],
+      "related": [
+        {"tube": "EL90", "relation": "pin_compatible"}
+      ],
+      "modes": [
+        {"class": null, "circuit": "single", "connection": "pentode",
+         "ua": 250, "ug2": 250, "ug1": -9, "ia": 24, "ig2": 4.5, "s": 5, "ri": 80, "mu": 17,
+         "source": {"url": "https://frank.pocnet.net/sheets/030/e/EL95.pdf", "page": 1, "doc": "Philips EL95 (1957)"},
+         "note": "characteristic point, no amplifier class given; mu is the g2-g1 amplification factor"},
+        {"class": "A", "circuit": "single", "connection": "pentode",
+         "ua": 200, "ug2": 200, "rk": 230, "ia": 23, "ig2": 4.2, "ra": 8000, "pout": 2.3,
+         "thd": 12,
+         "source": {"url": "https://frank.pocnet.net/sheets/030/e/EL95.pdf", "page": 2, "doc": "Philips EL95 (1957)"},
+         "note": "cathode bias, bias not printed"},
+        {"class": "A", "circuit": "single", "connection": "pentode",
+         "ua": 250, "ug2": 250, "rk": 320, "ia": 24, "ig2": 4.5, "ra": 10000, "pout": 3.0,
+         "thd": 12,
+         "source": {"url": "https://frank.pocnet.net/sheets/030/e/EL95.pdf", "page": 2, "doc": "Philips EL95 (1957)"},
+         "note": "cathode bias, bias not printed"},
+        {"class": "AB", "circuit": "push_pull", "connection": "pentode",
+         "ua": 200, "ug2": 200, "rk": 180, "ia": 17.5, "ig2": 3.2, "ra": 10000, "pout": 4.1,
+         "thd": 4.5,
+         "source": {"url": "https://frank.pocnet.net/sheets/030/e/EL95.pdf", "page": 2, "doc": "Philips EL95 (1957)"},
+         "note": "cathode bias, Rk printed once for the two tubes (the currents fit one common resistor), bias not printed; ia and ig2 per tube without signal"},
+        {"class": "AB", "circuit": "push_pull", "connection": "pentode",
+         "ua": 250, "ug2": 250, "rk": 180, "ia": 22, "ig2": 4.0, "ra": 10000, "pout": 7,
+         "thd": 5,
+         "source": {"url": "https://frank.pocnet.net/sheets/030/e/EL95.pdf", "page": 2, "doc": "Philips EL95 (1957)"},
+         "note": "cathode bias, Rk printed once for the two tubes (the currents fit one common resistor), bias not printed; ia and ig2 per tube without signal"},
+        {"class": "B", "circuit": "push_pull", "connection": "pentode",
+         "ua": 200, "ug2": 200, "ug1": -10, "ia": 7.0, "ig2": 1.2, "ra": 10000, "pout": 4.0,
+         "thd": 3.5,
+         "source": {"url": "https://frank.pocnet.net/sheets/030/e/EL95.pdf", "page": 2, "doc": "Philips EL95 (1957)"},
+         "note": "fixed bias; ia and ig2 per tube without signal"},
+        {"class": "B", "circuit": "push_pull", "connection": "pentode",
+         "ua": 250, "ug2": 250, "ug1": -13, "ia": 8.0, "ig2": 1.2, "ra": 10000, "pout": 6.5,
+         "thd": 3.5,
+         "source": {"url": "https://frank.pocnet.net/sheets/030/e/EL95.pdf", "page": 2, "doc": "Philips EL95 (1957)"},
+         "note": "fixed bias; ia and ig2 per tube without signal"}
+      ],
+      "tester": {"EL95": null},
+      "model": "EL95"
+    },
+    "6P1P": {
+      "kind": "beam_tetrode",
+      "basing": "6P1P_basing",
+      "heater": [
+        {"uh": 6.3, "ih": 0.5, "between": [[4], [5]]}
+      ],
+      "names": [
+        {"name": "6П1П", "relation": "equivalent", "origin": "SU"},
+        {"name": "6П1П-ЕВ", "relation": "variant", "origin": "SU"},
+        {"name": "6P1P-EV", "relation": "variant", "origin": "SU"}
+      ],
+      "related": [
+        {"tube": "EL90", "relation": "similar"}
+      ],
+      "modes": [
+        {"class": null, "circuit": "single", "connection": "pentode",
+         "ua": 250, "ug2": 250, "ug1": -12.5, "ia": 45, "s": 4.9, "ri": 42.5, "ra": 5000,
+         "thd": 7,
+         "source": {"url": "https://eandc.ru/pdf/lampa/6p1p.pdf", "page": 1, "doc": "Soviet handbook page 6P1P, 6P1P-EV (eandc.ru reprint)"},
+         "note": "6P1P main parameters, no amplifier class given; tolerances Ia +/-13 mA, S +/-1.1 mA/V, ri +/-22.5 kohm; Ig2 max 7 mA and Pout min 3.5 W at Ra 5 kohm are limits and not entered; 6P1P-EV: Ia 44 +/-11 mA, same S and ri, thd max 14 %"}
+      ],
+      "tester": {"6P1P": null},
+      "model": "6P1P"
+    },
+    "6N30P": {
+      "kind": "dual_triode",
+      "basing": "6N30P_basing",
+      "heater": [
+        {"uh": 6.3, "ih": 0.825, "between": [[4], [5]]}
+      ],
+      "names": [
+        {"name": "6Н30П", "relation": "equivalent", "origin": "SU"},
+        {"name": "6Н30П-ДР", "relation": "variant", "origin": "SU"},
+        {"name": "6N30P-DR", "relation": "variant", "origin": "SU"},
+        {"name": "6H30Pi", "relation": "equivalent"},
+        {"name": "6H30", "relation": "equivalent"}
+      ],
+      "related": [],
+      "modes": [
+        {"class": null, "circuit": "single", "connection": "triode",
+         "ua": 80, "rk": 56, "ia": 40, "s": 18, "mu": 15,
+         "source": {"url": "https://eandc.ru/pdf/lampa/6n30p.pdf", "page": 1, "doc": "Soviet handbook page 6N30P-DR (eandc.ru reprint)"},
+         "note": "each triode; 6N30P-DR main parameters, cathode bias, bias not printed; tolerances Ia +/-10 mA, S +/-5 mA/V, mu +/-3"}
+      ],
+      "tester": {"6N30P": null},
+      "model": "6N30P"
+    },
+    "6N6P": {
+      "kind": "dual_triode",
+      "basing": "ECC85_basing",
+      "heater": [
+        {"uh": 6.3, "ih": 0.75, "between": [[4], [5]]}
+      ],
+      "names": [
+        {"name": "6Н6П", "relation": "equivalent", "origin": "SU"},
+        {"name": "6Н6П-И", "relation": "variant", "origin": "SU"},
+        {"name": "6N6P-I", "relation": "variant", "origin": "SU"}
+      ],
+      "related": [
+        {"tube": "E182CC", "relation": "similar"},
+        {"tube": "ECC99", "relation": "similar"}
+      ],
+      "modes": [
+        {"class": null, "circuit": "single", "connection": "triode",
+         "ua": 120, "ug1": -2, "ia": 30, "s": 11, "mu": 20,
+         "source": {"url": "https://eandc.ru/pdf/lampa/6n6p.pdf", "page": 1, "doc": "Soviet handbook page 6N6P (eandc.ru reprint)"},
+         "note": "each triode; nominal values; tolerances Ia +/-10 mA, S +/-2.9 mA/V, mu +/-4"}
+      ],
+      "tester": {"6N6P": null},
+      "model": "6N6P"
+    },
+    "E180CC": {
+      "kind": "dual_triode",
+      "basing": "9A",
+      "heater": [
+        {"uh": 6.3, "ih": 0.4, "between": [[9], [4, 5]]},
+        {"uh": 12.6, "ih": 0.2, "between": [[4], [5]]}
+      ],
+      "names": [
+        {"name": "7062", "relation": "equivalent", "origin": "US"}
+      ],
+      "related": [
+        {"tube": "12AU7", "relation": "pin_compatible"},
+        {"tube": "12AT7", "relation": "pin_compatible"}
+      ],
+      "modes": [
+        {"class": null, "circuit": "single", "connection": "triode",
+         "ua": 150, "ug1": -1.85, "ia": 8.5, "s": 6.4, "ri": 7.2, "mu": 46,
+         "source": {"url": "https://frank.pocnet.net/sheets/009/e/E180CC.pdf", "page": 2, "doc": "Philips E180CC (1968)"},
+         "note": "each section; nominal values; the same point is set with Rk 220 ohm (initial spread Ia 6.3-10.7 mA, S 5.3-8.1 mA/V); Philips E180CC (1958) gives the same"},
+        {"class": null, "circuit": "single", "connection": "triode",
+         "ua": 100, "ug1": -0.8, "ia": 8.5, "s": 7.8, "ri": 6.4, "mu": 50,
+         "source": {"url": "https://frank.pocnet.net/sheets/009/e/E180CC.pdf", "page": 3, "doc": "Philips E180CC (1968)"},
+         "note": "each section; nominal values; Philips E180CC (1958) gives the same"}
+      ],
+      "tester": {"E180CC": null},
+      "model": "E180CC"
+    },
+    "12AT7": {
+      "kind": "dual_triode",
+      "basing": "9A",
+      "heater": [
+        {"uh": 6.3, "ih": 0.3, "between": [[9], [4, 5]]},
+        {"uh": 12.6, "ih": 0.15, "between": [[4], [5]]}
+      ],
+      "names": [
+        {"name": "ECC81", "relation": "equivalent", "origin": "EU"},
+        {"name": "ECC801", "relation": "variant", "origin": "EU"},
+        {"name": "6201", "relation": "variant", "origin": "US"},
+        {"name": "CV4024", "relation": "variant", "origin": "GB"},
+        {"name": "B309", "relation": "equivalent", "origin": "GB"},
+        {"name": "12AT7WA", "relation": "variant", "origin": "US"},
+        {"name": "E81CC", "relation": "variant", "origin": "EU"},
+        {"name": "6060", "relation": "variant", "origin": "US"},
+        {"name": "6679", "relation": "variant", "origin": "US"}
+      ],
+      "related": [],
+      "modes": [
+        {"class": null, "circuit": "single", "connection": "triode",
+         "ua": 100, "ug1": -1, "ia": 3.0, "s": 3.75, "ri": 16.5, "mu": 62,
+         "source": {"url": "https://frank.pocnet.net/sheets/010/e/ECC81.pdf", "page": 2, "doc": "Philips ECC81 (1969)"},
+         "note": "each unit; characteristic point, no amplifier class given; Philips ECC81 (1955) gives the same"},
+        {"class": null, "circuit": "single", "connection": "triode",
+         "ua": 170, "ug1": -1, "ia": 8.5, "s": 5.9, "ri": 11, "mu": 66,
+         "source": {"url": "https://frank.pocnet.net/sheets/010/e/ECC81.pdf", "page": 2, "doc": "Philips ECC81 (1969)"},
+         "note": "each unit; characteristic point, no amplifier class given; Philips ECC81 (1955) gives the same"},
+        {"class": null, "circuit": "single", "connection": "triode",
+         "ua": 200, "ug1": -1, "ia": 11.5, "s": 6.7, "ri": 10.5, "mu": 70,
+         "source": {"url": "https://frank.pocnet.net/sheets/010/e/ECC81.pdf", "page": 2, "doc": "Philips ECC81 (1969)"},
+         "note": "each unit; characteristic point, no amplifier class given; Philips ECC81 (1955) gives the same"},
+        {"class": null, "circuit": "single", "connection": "triode",
+         "ua": 250, "ug1": -2, "ia": 10, "s": 5.5, "ri": 11, "mu": 60,
+         "source": {"url": "https://frank.pocnet.net/sheets/010/e/ECC81.pdf", "page": 2, "doc": "Philips ECC81 (1969)"},
+         "note": "each unit; characteristic point, no amplifier class given; Philips ECC81 (1955) and JJ Electronic ECC81 give the same"},
+        {"class": "A1", "circuit": "single", "connection": "triode",
+         "ua": 100, "rk": 270, "ia": 3.7, "s": 4.0, "ri": 15, "mu": 60,
+         "source": {"url": "https://frank.pocnet.net/sheets/127/1/12AT7.pdf", "page": 2, "doc": "Tung-Sol 12AT7 (1951)"},
+         "note": "each unit; cathode bias, bias not printed"},
+        {"class": "A1", "circuit": "single", "connection": "triode",
+         "ua": 250, "rk": 200, "ia": 10, "s": 5.5, "ri": 10.9, "mu": 60,
+         "source": {"url": "https://frank.pocnet.net/sheets/127/1/12AT7.pdf", "page": 2, "doc": "Tung-Sol 12AT7 (1951)"},
+         "note": "each unit; cathode bias, bias not printed"}
+      ],
+      "tester": {"ECC81": null, "ECC801": null},
+      "model": "12AT7"
+    },
+    "12AX7": {
+      "kind": "dual_triode",
+      "basing": "9A",
+      "heater": [
+        {"uh": 6.3, "ih": 0.3, "between": [[9], [4, 5]]},
+        {"uh": 12.6, "ih": 0.15, "between": [[4], [5]]}
+      ],
+      "names": [
+        {"name": "ECC83", "relation": "equivalent", "origin": "EU"},
+        {"name": "ECC803", "relation": "variant", "origin": "EU"},
+        {"name": "7025", "relation": "variant", "origin": "US"},
+        {"name": "5751", "relation": "variant", "origin": "US"},
+        {"name": "CV4004", "relation": "variant", "origin": "GB"},
+        {"name": "B339", "relation": "equivalent", "origin": "GB"},
+        {"name": "B759", "relation": "variant", "origin": "GB"},
+        {"name": "12AX7A", "relation": "variant", "origin": "US"},
+        {"name": "12AX7WA", "relation": "variant", "origin": "US"},
+        {"name": "E83CC", "relation": "variant", "origin": "EU"},
+        {"name": "6057", "relation": "variant", "origin": "US"},
+        {"name": "6681", "relation": "variant", "origin": "US"}
+      ],
+      "related": [
+        {"tube": "6SL7", "relation": "similar"},
+        {"tube": "6N2P", "relation": "similar"}
+      ],
+      "modes": [
+        {"class": null, "circuit": "single", "connection": "triode",
+         "ua": 100, "ug1": -1, "ia": 0.5, "s": 1.25, "ri": 80, "mu": 100,
+         "source": {"url": "https://frank.pocnet.net/sheets/010/e/ECC83.pdf", "page": 2, "doc": "Philips ECC83 (1970)"},
+         "note": "each unit; characteristic point, no amplifier class given; Philips ECC83 (1954-60) gives the same"},
+        {"class": null, "circuit": "single", "connection": "triode",
+         "ua": 250, "ug1": -2, "ia": 1.2, "s": 1.6, "ri": 62.5, "mu": 100,
+         "source": {"url": "https://frank.pocnet.net/sheets/010/e/ECC83.pdf", "page": 2, "doc": "Philips ECC83 (1970)"},
+         "note": "each unit; characteristic point, no amplifier class given; Philips ECC83 (1954-60) gives the same"},
+        {"class": "A1", "circuit": "single", "connection": "triode",
+         "ua": 100, "ug1": -1, "ia": 0.5, "s": 1.25, "ri": 80, "mu": 100,
+         "source": {"url": "https://frank.pocnet.net/sheets/127/1/12AX7.pdf", "page": 1, "doc": "Tung-Sol 12AX7 (1947)"},
+         "note": "each unit; tentative data"},
+        {"class": "A1", "circuit": "single", "connection": "triode",
+         "ua": 250, "ug1": -2, "ia": 1.2, "s": 1.6, "ri": 62.5, "mu": 100,
+         "source": {"url": "https://frank.pocnet.net/sheets/127/1/12AX7.pdf", "page": 1, "doc": "Tung-Sol 12AX7 (1947)"},
+         "note": "each unit; tentative data"}
+      ],
+      "tester": {"ECC83": null, "ECC803": null},
+      "model": "12AX7"
+    },
+    "ECC85": {
+      "kind": "dual_triode",
+      "basing": "ECC85_basing",
+      "heater": [
+        {"uh": 6.3, "ih": 0.435, "between": [[4], [5]]}
+      ],
+      "names": [
+        {"name": "6AQ8", "relation": "equivalent", "origin": "US"},
+        {"name": "B719", "relation": "equivalent", "origin": "GB"}
+      ],
+      "related": [
+        {"tube": "12AT7", "relation": "similar"},
+        {"tube": "6N1P", "relation": "similar"}
+      ],
+      "modes": [
+        {"class": null, "circuit": "single", "connection": "triode",
+         "ua": 250, "ug1": -2.7, "ia": 10, "s": 6.1, "mu": 55,
+         "source": {"url": "https://frank.pocnet.net/sheets/010/e/ECC85.pdf", "page": 2, "doc": "Philips ECC85 (1969)"},
+         "note": "each unit; characteristic point, no amplifier class given"},
+        {"class": null, "circuit": "single", "connection": "triode",
+         "ua": 230, "ug1": -2.2, "rk": 200, "ia": 10.8, "s": 6.8, "ri": 8.3,
+         "source": {"url": "https://frank.pocnet.net/sheets/010/e/ECC85.pdf", "page": 3, "doc": "Philips ECC85 (1969)"},
+         "note": "each unit; as R.F. amplifier, anode fed from 250 V through 1.8 kohm"},
+        {"class": null, "circuit": "single", "connection": "triode",
+         "ua": 250, "ug1": -2.3, "ia": 10, "s": 5.9, "mu": 57,
+         "source": {"url": "https://frank.pocnet.net/sheets/030/e/ECC85.pdf", "page": 2, "doc": "Philips ECC85 (1954)"},
+         "note": "characteristic point, no amplifier class given"},
+        {"class": null, "circuit": "single", "connection": "triode",
+         "ua": 230, "ug1": -2, "rk": 200, "ia": 10, "s": 6.0, "ri": 9.7,
+         "source": {"url": "https://frank.pocnet.net/sheets/030/e/ECC85.pdf", "page": 2, "doc": "Philips ECC85 (1954)"},
+         "note": "as R.F. amplifier in F.M./A.M. receivers, anode fed from 250 V through 1.8 kohm"}
+      ],
+      "tester": {"ECC85": null},
+      "model": "ECC85"
+    },
+    "6DJ8": {
+      "kind": "dual_triode",
+      "basing": "ECC85_basing",
+      "heater": [
+        {"uh": 6.3, "ih": 0.365, "between": [[4], [5]]}
+      ],
+      "names": [
+        {"name": "ECC88", "relation": "equivalent", "origin": "EU"},
+        {"name": "E88CC", "relation": "variant", "origin": "EU"},
+        {"name": "6922", "relation": "variant", "origin": "US"},
+        {"name": "7308", "relation": "variant", "origin": "US"},
+        {"name": "CV5358", "relation": "equivalent", "origin": "GB"},
+        {"name": "E188CC", "relation": "variant", "origin": "EU"},
+        {"name": "CCa", "relation": "variant", "origin": "EU"},
+        {"name": "6Н23П", "relation": "equivalent", "origin": "SU"},
+        {"name": "6N23P", "relation": "equivalent", "origin": "SU"},
+        {"name": "6Н23П-ЕВ", "relation": "variant", "origin": "SU"},
+        {"name": "6N23P-EV", "relation": "variant", "origin": "SU"}
+      ],
+      "related": [
+        {"tube": "PCC88", "relation": "pin_compatible"}
+      ],
+      "modes": [
+        {"class": null, "circuit": "single", "connection": "triode",
+         "ua": 90, "ug1": -1.3, "ia": 15, "s": 12.5, "mu": 33,
+         "source": {"url": "https://frank.pocnet.net/sheets/030/e/ECC88.pdf", "page": 2, "doc": "Philips ECC88 (1958)"},
+         "note": "each section; characteristic point, no amplifier class given"}
+      ],
+      "tester": {"ECC88": null},
+      "model": "6DJ8"
+    },
+    "ECC99": {
+      "kind": "dual_triode",
+      "basing": "9A",
+      "heater": [
+        {"uh": 6.3, "ih": 0.8, "between": [[9], [4, 5]]},
+        {"uh": 12.6, "ih": 0.4, "between": [[4], [5]]}
+      ],
+      "names": [],
+      "related": [
+        {"tube": "E182CC", "relation": "similar"},
+        {"tube": "6N6P", "relation": "similar"}
+      ],
+      "modes": [
+        {"class": null, "circuit": "single", "connection": "triode",
+         "ua": 150, "ug1": -4, "ia": 18, "s": 9.5, "ri": 2.3, "mu": 22,
+         "source": {"url": "https://www.jj-electronic.com/images/stories/product/preamplifying_tubes/pdf/ecc99.pdf", "page": 1, "doc": "JJ Electronic ECC99"},
+         "note": "each system; typical characteristics"}
+      ],
+      "tester": {"ECC99": null},
+      "model": "ECC99"
+    },
+    "PCC84": {
+      "kind": "dual_triode",
+      "basing": "PCC84_basing",
+      "heater": [
+        {"uh": 7, "ih": 0.3, "between": [[4], [5]]}
+      ],
+      "names": [
+        {"name": "7AN7", "relation": "equivalent", "origin": "US"}
+      ],
+      "related": [],
+      "modes": [
+        {"class": null, "circuit": "single", "connection": "triode",
+         "ua": 90, "ug1": -1.5, "ia": 12, "s": 6, "mu": 24,
+         "source": {"url": "https://frank.pocnet.net/sheets/030/p/PCC84.pdf", "page": 3, "doc": "Philips PCC84 (1954-57)"},
+         "note": "each system; characteristic point, no amplifier class given; the 1955 edition (page 4) gives the same"},
+        {"class": null, "circuit": "single", "connection": "triode",
+         "ua": 90, "ug1": -1.5, "ia": 12, "s": 6, "ri": 4, "mu": 24,
+         "source": {"url": "https://frank.pocnet.net/sheets/050/p/PCC84.pdf", "page": 1, "doc": "La Radiotechnique PCC84 (1956)"},
+         "note": "each triode; nominal operating conditions"}
+      ],
+      "tester": {"PCC84": null},
+      "model": "PCC84"
+    },
+    "PCC85": {
+      "kind": "dual_triode",
+      "basing": "ECC85_basing",
+      "heater": [
+        {"uh": 9, "ih": 0.3, "between": [[4], [5]]}
+      ],
+      "names": [
+        {"name": "9AQ8", "relation": "equivalent", "origin": "US"}
+      ],
+      "related": [
+        {"tube": "ECC85", "relation": "pin_compatible"}
+      ],
+      "modes": [
+        {"class": null, "circuit": "single", "connection": "triode",
+         "ua": 100, "ug1": -1.2, "ia": 4.5, "s": 4.8, "mu": 46,
+         "source": {"url": "https://frank.pocnet.net/sheets/010/p/PCC85.pdf", "page": 2, "doc": "Philips PCC85 (1969)"},
+         "note": "each unit; characteristic point, no amplifier class given; grid current may flow, the sheet advises -1.5 V where it must not"},
+        {"class": null, "circuit": "single", "connection": "triode",
+         "ua": 170, "ug1": -1.75, "ia": 10, "s": 6.7, "mu": 48,
+         "source": {"url": "https://frank.pocnet.net/sheets/010/p/PCC85.pdf", "page": 2, "doc": "Philips PCC85 (1969)"},
+         "note": "each unit; characteristic point, no amplifier class given"},
+        {"class": null, "circuit": "single", "connection": "triode",
+         "ua": 200, "ug1": -2.4, "ia": 10, "s": 6, "mu": 46,
+         "source": {"url": "https://frank.pocnet.net/sheets/010/p/PCC85.pdf", "page": 2, "doc": "Philips PCC85 (1969)"},
+         "note": "each unit; characteristic point, no amplifier class given"},
+        {"class": null, "circuit": "single", "connection": "triode",
+         "ua": 100, "ug1": -1.1, "ia": 4.5, "s": 4.6, "mu": 50,
+         "source": {"url": "https://frank.pocnet.net/sheets/030/p/PCC85.pdf", "page": 3, "doc": "Philips PCC85 (1955-57)"},
+         "note": "each system; characteristic point, no amplifier class given; grid current may flow, the sheet advises at least -1.5 V where it must not; the 1957 edition (page 4) gives the same"},
+        {"class": null, "circuit": "single", "connection": "triode",
+         "ua": 170, "ug1": -1.5, "ia": 10, "s": 6.2, "mu": 50,
+         "source": {"url": "https://frank.pocnet.net/sheets/030/p/PCC85.pdf", "page": 3, "doc": "Philips PCC85 (1955-57)"},
+         "note": "each system; characteristic point, no amplifier class given; the 1957 edition (page 4) gives the same"},
+        {"class": null, "circuit": "single", "connection": "triode",
+         "ua": 200, "ug1": -2.1, "ia": 10, "s": 5.8, "mu": 48,
+         "source": {"url": "https://frank.pocnet.net/sheets/030/p/PCC85.pdf", "page": 3, "doc": "Philips PCC85 (1955-57)"},
+         "note": "each system; characteristic point, no amplifier class given; the 1957 edition (page 4) gives the same"}
+      ],
+      "tester": {"PCC85": null},
+      "model": "PCC85"
+    },
+    "6S19P": {
+      "kind": "triode",
+      "basing": "6S19P_basing",
+      "heater": [
+        {"uh": 6.3, "ih": 1.0, "between": [[4], [5]]}
+      ],
+      "names": [
+        {"name": "6С19П", "relation": "equivalent", "origin": "SU"},
+        {"name": "6С19П-В", "relation": "variant", "origin": "SU"},
+        {"name": "6S19P-V", "relation": "variant", "origin": "SU"},
+        {"name": "6С19П-ВР", "relation": "variant", "origin": "SU"},
+        {"name": "6S19P-VR", "relation": "variant", "origin": "SU"}
+      ],
+      "related": [
+        {"tube": "6AS7", "relation": "similar"}
+      ],
+      "modes": [
+        {"class": null, "circuit": "single", "connection": "triode",
+         "ua": 97.65, "ug1": -19.35, "rk": 130, "ia": 95, "s": 7.5, "ri": 0.3,
+         "computed": ["ua", "ug1"],
+         "source": {"url": "https://eandc.ru/pdf/lampa/6s19p.pdf", "page": 1, "doc": "Soviet handbook page 6S19P (eandc.ru reprint)"},
+         "note": "nominal values; the sheet prints 110 V on the anode and -7 V on the grid, both to the ground, with 130 ohm in the cathode (footnote 1); to the cathode, as every other mode here, they are ua = 110 V - rk * ia and ug1 = -7 V - rk * ia; tolerances Ia +/-15 mA, S +/-1.5 mA/V; ri about 300 ohm"}
+      ],
+      "tester": {"6S19P": null},
+      "model": "6S19P"
+    },
+    "6N3P": {
+      "kind": "dual_triode",
+      "basing": "8CJ",
+      "heater": [
+        {"uh": 6.3, "ih": 0.35, "between": [[1], [9]]}
+      ],
+      "names": [
+        {"name": "6Н3П", "relation": "equivalent", "origin": "SU"},
+        {"name": "6Н3П-Е", "relation": "variant", "origin": "SU"},
+        {"name": "6N3P-E", "relation": "variant", "origin": "SU"},
+        {"name": "6Н3П-ЕВ", "relation": "variant", "origin": "SU"},
+        {"name": "6N3P-EV", "relation": "variant", "origin": "SU"},
+        {"name": "6Н3П-И", "relation": "variant", "origin": "SU"},
+        {"name": "6N3P-I", "relation": "variant", "origin": "SU"},
+        {"name": "6Н3П-ДР", "relation": "variant", "origin": "SU"},
+        {"name": "6N3P-DR", "relation": "variant", "origin": "SU"},
+        {"name": "2C51", "relation": "equivalent", "origin": "US"},
+        {"name": "5670", "relation": "variant", "origin": "US"},
+        {"name": "396A", "relation": "equivalent", "origin": "US"},
+        {"name": "6CC42", "relation": "equivalent"}
+      ],
+      "related": [],
+      "modes": [
+        {"class": null, "circuit": "single", "connection": "triode",
+         "ua": 150, "ug1": -2, "ia": 8.5, "s": 5.9, "mu": 36,
+         "source": {"url": "https://eandc.ru/pdf/lampa/6n3p.pdf", "page": 1, "doc": "Soviet handbook page 6N3P (eandc.ru reprint)"},
+         "note": "each triode; nominal values, ri not printed; tolerances printed (mu +/-8; the Ia and S tolerances are partly blurred in the scan)"},
+        {"class": "A1", "circuit": "single", "connection": "triode",
+         "ua": 150, "rk": 240, "ia": 8.2, "s": 5.5, "mu": 35,
+         "source": {"url": "https://frank.pocnet.net/sheets/127/5/5670.pdf", "page": 2, "doc": "Tung-Sol 5670 (1962)"},
+         "note": "5670 sheet; each section; cathode bias, bias not printed"},
+        {"class": "AB1", "circuit": "push_pull", "connection": "triode",
+         "ua": 300, "rk": 800, "ia": 4.9, "ra": 27000, "thd": 10, "pout": 1.0,
+         "source": {"url": "https://frank.pocnet.net/sheets/127/5/5670.pdf", "page": 2, "doc": "Tung-Sol 5670 (1962)"},
+         "note": "5670 sheet; the two sections in push-pull; cathode resistor 800 ohm as printed (not marked per section); ia per section without signal, 6.3 mA at full signal; 14 V rms grid to grid"},
+        {"class": "A1", "circuit": "single", "connection": "triode",
+         "ua": 150, "rk": 240, "ia": 8.2, "s": 5.5, "ri": 6.5, "mu": 35,
+         "source": {"url": "https://frank.pocnet.net/sheets/127/2/2C51.pdf", "page": 2, "doc": "Tung-Sol 2C51 (1962)"},
+         "note": "2C51 sheet; each section; cathode bias, bias not printed; ri approx."}
+      ],
+      "tester": {"6N3P": null},
+      "model": "6N3P"
+    },
+    "6N7S": {
+      "kind": "dual_triode",
+      "basing": "6N7S_basing",
+      "heater": [
+        {"uh": 6.3, "ih": 0.81, "between": [[2], [7]]}
+      ],
+      "names": [
+        {"name": "6Н7С", "relation": "equivalent", "origin": "SU"},
+        {"name": "6N7", "relation": "equivalent", "origin": "US"},
+        {"name": "6N7G", "relation": "variant", "origin": "US"},
+        {"name": "6N7GT", "relation": "variant", "origin": "US"},
+        {"name": "VT-96", "relation": "equivalent", "origin": "US"}
+      ],
+      "related": [],
+      "modes": [
+        {"class": null, "circuit": "single", "connection": "triode",
+         "ua": 300, "ug1": -6, "ia": 3.375, "s": 1.7, "ri": 22, "mu": 35,
+         "computed": ["ia", "s", "ri"],
+         "source": {"url": "https://eandc.ru/pdf/lampa/6n7s.pdf", "page": 1, "doc": "Soviet handbook page 6N7S (eandc.ru reprint)"},
+         "note": "each unit, derived from the main parameters printed for the two triodes in parallel (Ia 6.75 +/-2.25 mA, S 3.4 +0.6/-0.7 mA/V, Ri 11 kohm, mu 35); Pout >= 4.2 W at 35 V grid drive and Ra 2.5 kohm is a limit and not entered"}
+      ],
+      "tester": {"6N7S": null},
+      "model": "6N7S"
+    },
+    "E182CC": {
+      "kind": "dual_triode",
+      "basing": "E182CC_basing",
+      "heater": [
+        {"uh": 6.3, "ih": 0.64, "between": [[8], [4, 5]]},
+        {"uh": 12.6, "ih": 0.32, "between": [[4], [5]]}
+      ],
+      "names": [
+        {"name": "7119", "relation": "equivalent", "origin": "US"}
+      ],
+      "related": [
+        {"tube": "ECC99", "relation": "similar"},
+        {"tube": "6N6P", "relation": "similar"}
+      ],
+      "modes": [
+        {"class": null, "circuit": "single", "connection": "triode",
+         "ua": 120, "ug1": -2, "ia": 36, "s": 15, "mu": 24,
+         "source": {"url": "https://frank.pocnet.net/sheets/009/e/E182CC.pdf", "page": 2, "doc": "Philips E182CC (1968)"},
+         "note": "each section; nominal values (initial spread Ia 26-45 mA); S 15 mA/V is also given at Rk 55 ohm (spread 11.2-18.8 mA/V); the Philips 1958-61 handbook sheets give the same"}
+      ],
+      "tester": {"E182CC": null},
+      "model": "E182CC"
+    },
+    "ECC40": {
+      "kind": "dual_triode",
+      "basing": "ECC40_basing",
+      "heater": [
+        {"uh": 6.3, "ih": 0.6, "between": [[1], [8]]}
+      ],
+      "names": [],
+      "related": [
+        {"tube": "12AU7", "relation": "similar"},
+        {"tube": "12AT7", "relation": "similar"}
+      ],
+      "modes": [
+        {"class": null, "circuit": "single", "connection": "triode",
+         "ua": 250, "rk": 920, "ia": 6, "s": 2.9, "ri": 11, "mu": 32,
+         "source": {"url": "https://frank.pocnet.net/sheets/046/e/ECC40.pdf", "page": 4, "doc": "Philips ECC40, valve book pages 320-333 (undated)"},
+         "note": "each section; typical characteristics with cathode bias, bias not printed"},
+        {"class": "A", "circuit": "single", "connection": "triode",
+         "ua": 250, "ug1": -5.6, "ia": 6, "s": 2.9, "ri": 11, "mu": 32, "ra": 15000,
+         "pout": 0.28, "thd": 8.5,
+         "source": {"url": "https://frank.pocnet.net/sheets/030/e/ECC40.pdf", "page": 2, "doc": "Philips ECC40 (1953)"},
+         "note": "one system as output valve; the Philips valve book (pages 324-325) gives the same with Rk 920 ohm instead of the bias"},
+        {"class": "A", "circuit": "push_pull", "connection": "triode",
+         "ua": 250, "rk": 560, "ia": 5.2, "ra": 30000, "pout": 0.52, "thd": 1.0,
+         "source": {"url": "https://frank.pocnet.net/sheets/030/e/ECC40.pdf", "page": 2, "doc": "Philips ECC40 (1953)"},
+         "note": "both systems in push-pull, common cathode resistor; ia per system without signal (2 x 5.6 mA at full drive); the Philips valve book gives the same"}
+      ],
+      "tester": {"ECC40": null},
+      "model": "ECC40"
+    },
+    "ECC91": {
+      "kind": "dual_triode",
+      "basing": "7BF",
+      "heater": [
+        {"uh": 6.3, "ih": 0.45, "between": [[3], [4]]}
+      ],
+      "names": [
+        {"name": "6J6", "relation": "equivalent", "origin": "US"},
+        {"name": "6J6A", "relation": "variant", "origin": "US"},
+        {"name": "CV858", "relation": "equivalent", "origin": "GB"},
+        {"name": "6101", "relation": "variant", "origin": "US"},
+        {"name": "6Н15П", "relation": "equivalent", "origin": "SU"},
+        {"name": "6N15P", "relation": "equivalent", "origin": "SU"}
+      ],
+      "related": [],
+      "modes": [
+        {"class": "A1", "circuit": "single", "connection": "triode",
+         "ua": 100, "rk": 50, "ia": 8.5, "s": 5.3, "ri": 7.1, "mu": 38,
+         "source": {"url": "https://frank.pocnet.net/sheets/127/6/6J6.pdf", "page": 2, "doc": "Tung-Sol 6J6, 6J6A (1956)"},
+         "note": "6J6 sheet; each section; one 50 ohm cathode resistor for both sections (common cathode), bias not printed; fixed bias not recommended"}
+      ],
+      "tester": {"ECC91": null},
+      "model": "ECC91"
+    },
+    "ECL82": {
+      "kind": "triode_pentode",
+      "basing": "ECL82_basing",
+      "heater": [
+        {"uh": 6.3, "ih": 0.78, "between": [[4], [5]]}
+      ],
+      "names": [
+        {"name": "6BM8", "relation": "equivalent", "origin": "US"},
+        {"name": "6Ф3П", "relation": "equivalent", "origin": "SU"},
+        {"name": "6F3P", "relation": "equivalent", "origin": "SU"}
+      ],
+      "related": [
+        {"tube": "ECL86", "relation": "similar"},
+        {"tube": "PCL86", "relation": "similar"}
+      ],
+      "modes": [
+        {"class": null, "circuit": "single", "connection": "triode",
+         "ua": 100, "ug1": 0, "ia": 3.5, "s": 2.2, "mu": 70,
+         "source": {"url": "https://frank.pocnet.net/sheets/010/e/ECL82.pdf", "page": 2, "doc": "Philips ECL82 (1969)"},
+         "note": "triode system; characteristic point; the 1960 edition gives the same, the 1956 edition S 2.5 mA/V"},
+        {"class": null, "circuit": "single", "connection": "pentode",
+         "ua": 170, "ug2": 170, "ug1": -11.5, "ia": 41, "ig2": 9, "s": 7.5, "ri": 16,
+         "mu": 9.5,
+         "source": {"url": "https://frank.pocnet.net/sheets/010/e/ECL82.pdf", "page": 2, "doc": "Philips ECL82 (1969)"},
+         "note": "pentode system; characteristic point; mu is the g2-g1 factor; the 1960 edition gives the same, the 1956 edition Ig2 8 mA"},
+        {"class": "A", "circuit": "single", "connection": "pentode",
+         "ua": 200, "ug2": 200, "rk": 330, "ia": 35, "ig2": 7.8, "ra": 4500, "pout": 3.3,
+         "thd": 10,
+         "source": {"url": "https://frank.pocnet.net/sheets/010/e/ECL82.pdf", "page": 4, "doc": "Philips ECL82 (1969)"},
+         "note": "pentode system; ua and ug2 are the supply voltage, screen through 470 ohm not decoupled; measured with Vk constant; ia, ig2 without signal; the 1960 edition gives the same"},
+        {"class": "A", "circuit": "single", "connection": "pentode",
+         "ua": 272, "ug2": 272, "rk": 650, "ia": 28, "ig2": 6.5, "ra": 8000, "pout": 3.5,
+         "thd": 10,
+         "source": {"url": "https://frank.pocnet.net/sheets/010/e/ECL82.pdf", "page": 4, "doc": "Philips ECL82 (1969)"},
+         "note": "pentode system; ua and ug2 are the supply voltage, screen through 2200 ohm not decoupled; measured with Vk constant; ia, ig2 without signal; the 1960 edition gives the same"},
+        {"class": "AB", "circuit": "push_pull", "connection": "pentode",
+         "ua": 200, "ug2": 200, "rk": 170, "ia": 35, "ig2": 8, "ra": 4500, "pout": 9.3,
+         "thd": 6.3,
+         "source": {"url": "https://frank.pocnet.net/sheets/010/e/ECL82.pdf", "page": 4, "doc": "Philips ECL82 (1969)"},
+         "note": "pentode systems of two tubes; supply voltages; common cathode resistor; ia, ig2 per tube without signal; the 1960 edition gives the same"},
+        {"class": "AB", "circuit": "push_pull", "connection": "pentode",
+         "ua": 250, "ug2": 200, "rk": 220, "ia": 28, "ig2": 5.8, "ra": 10000, "pout": 10.5,
+         "thd": 4.8,
+         "source": {"url": "https://frank.pocnet.net/sheets/010/e/ECL82.pdf", "page": 4, "doc": "Philips ECL82 (1969)"},
+         "note": "pentode systems of two tubes; supply voltages; common cathode resistor; ia, ig2 per tube without signal; the 1960 edition gives the same"},
+        {"class": "A", "circuit": "single", "connection": "pentode",
+         "ua": 100, "ug2": 100, "ug1": -6.0, "ia": 26, "ig2": 5.0, "s": 6.8, "ri": 15,
+         "mu": 10, "ra": 3900, "pout": 1.05, "thd": 10,
+         "source": {"url": "https://frank.pocnet.net/sheets/030/e/ECL82.pdf", "page": 3, "doc": "Philips ECL82 (1956)"},
+         "note": "pentode system; 1956 edition, fixed bias; pout at 10 % distortion; mu is the g2-g1 factor"},
+        {"class": "A", "circuit": "single", "connection": "pentode",
+         "ua": 170, "ug2": 170, "ug1": -11.5, "ia": 41, "ig2": 8.0, "s": 7.5, "ri": 16,
+         "mu": 9.5, "ra": 3900, "pout": 3.3, "thd": 10,
+         "source": {"url": "https://frank.pocnet.net/sheets/030/e/ECL82.pdf", "page": 3, "doc": "Philips ECL82 (1956)"},
+         "note": "pentode system; 1956 edition, fixed bias; pout at 10 % distortion; mu is the g2-g1 factor"},
+        {"class": "A", "circuit": "single", "connection": "pentode",
+         "ua": 200, "ug2": 170, "ug1": -12.5, "ia": 35, "ig2": 6.5, "s": 6.8, "ri": 20.5,
+         "mu": 9.5, "ra": 5600, "pout": 3.4, "thd": 10,
+         "source": {"url": "https://frank.pocnet.net/sheets/030/e/ECL82.pdf", "page": 3, "doc": "Philips ECL82 (1956)"},
+         "note": "pentode system; 1956 edition, fixed bias; pout at 10 % distortion; mu is the g2-g1 factor"},
+        {"class": "A", "circuit": "single", "connection": "pentode",
+         "ua": 200, "ug2": 200, "ug1": -16, "ia": 35, "ig2": 7.0, "s": 6.4, "ri": 20,
+         "mu": 9.5, "ra": 5600, "pout": 3.5, "thd": 10,
+         "source": {"url": "https://frank.pocnet.net/sheets/030/e/ECL82.pdf", "page": 3, "doc": "Philips ECL82 (1956)"},
+         "note": "pentode system; 1956 edition, fixed bias; pout at 10 % distortion; mu is the g2-g1 factor"}
+      ],
+      "tester": {"ECL82P": {"section": "p", "model": "ECL82_pentode"}, "ECL82T": {"section": "t", "model": "ECL82_triode"}},
+      "model": null
+    },
+    "ECL86": {
+      "kind": "triode_pentode",
+      "basing": "ECL86_basing",
+      "heater": [
+        {"uh": 6.3, "ih": 0.66, "between": [[4], [5]]}
+      ],
+      "names": [
+        {"name": "6GW8", "relation": "equivalent", "origin": "US"}
+      ],
+      "related": [
+        {"tube": "PCL86", "relation": "pin_compatible"},
+        {"tube": "ECL82", "relation": "similar"}
+      ],
+      "modes": [
+        {"class": null, "circuit": "single", "connection": "triode",
+         "ua": 250, "ug1": -1.9, "ia": 1.2, "s": 1.6, "mu": 100,
+         "source": {"url": "https://frank.pocnet.net/sheets/010/e/ECL86.pdf", "page": 2, "doc": "Philips ECL86 (1970)"},
+         "note": "triode system; characteristic point; the 1962 tentative sheet gives the same"},
+        {"class": null, "circuit": "single", "connection": "pentode",
+         "ua": 250, "ug2": 250, "ug1": -7, "ia": 36, "ig2": 6, "s": 10, "ri": 48, "mu": 21,
+         "source": {"url": "https://frank.pocnet.net/sheets/010/e/ECL86.pdf", "page": 2, "doc": "Philips ECL86 (1970)"},
+         "note": "pentode system; characteristic point; mu is the g2-g1 factor; the 1962 tentative sheet gives the same"},
+        {"class": "A", "circuit": "single", "connection": "pentode",
+         "ua": 250, "ug2": 250, "rk": 170, "ia": 36, "ig2": 6, "ra": 7000, "pout": 4.0,
+         "thd": 10,
+         "source": {"url": "https://frank.pocnet.net/sheets/010/e/ECL86.pdf", "page": 4, "doc": "Philips ECL86 (1970)"},
+         "note": "pentode system; measured with Vk constant; ia, ig2 without signal; the 1961 tentative sheet gives the same"},
+        {"class": "A", "circuit": "single", "connection": "pentode",
+         "ua": 250, "ug2": 250, "rk": 270, "ia": 26, "ig2": 4.4, "ra": 10000, "pout": 2.8,
+         "thd": 10,
+         "source": {"url": "https://frank.pocnet.net/sheets/010/e/ECL86.pdf", "page": 4, "doc": "Philips ECL86 (1970)"},
+         "note": "pentode system; measured with Vk constant; ia, ig2 without signal; the 1961 tentative sheet gives the same"},
+        {"class": "AB", "circuit": "push_pull", "connection": "pentode",
+         "ua": 250, "ug2": 250, "rk": 90, "ia": 32.5, "ig2": 5.6, "ra": 8200, "pout": 10,
+         "thd": 5.0,
+         "source": {"url": "https://frank.pocnet.net/sheets/010/e/ECL86.pdf", "page": 4, "doc": "Philips ECL86 (1970)"},
+         "note": "pentode systems of two tubes; ua and ug2 are the one supply voltage printed; common cathode resistor; ia, ig2 per tube without signal"},
+        {"class": "AB", "circuit": "push_pull", "connection": "pentode",
+         "ua": 300, "ug2": 300, "rk": 130, "ia": 31, "ig2": 5.5, "ra": 9100, "pout": 13.6,
+         "thd": 4.0,
+         "source": {"url": "https://frank.pocnet.net/sheets/010/e/ECL86.pdf", "page": 4, "doc": "Philips ECL86 (1970)"},
+         "note": "pentode systems of two tubes; ua and ug2 are the one supply voltage printed; common cathode resistor; ia, ig2 per tube without signal"},
+        {"class": "AB", "circuit": "push_pull", "connection": "pentode",
+         "ua": 250, "ug2": 250, "rk": 84, "ia": 35, "ig2": 5.6, "ra": 8200, "pout": 10,
+         "thd": 4.5,
+         "source": {"url": "https://frank.pocnet.net/sheets/030/e/ECL86.pdf", "page": 4, "doc": "Philips ECL86 (1961, tentative)"},
+         "note": "pentode systems of two tubes; tentative data, superseded by the 1970 sheet; ua and ug2 are the one supply voltage printed; common cathode resistor; ia, ig2 per tube without signal"},
+        {"class": "AB", "circuit": "push_pull", "connection": "pentode",
+         "ua": 300, "ug2": 300, "rk": 132, "ia": 31, "ig2": 5.0, "ra": 9100, "pout": 14.3,
+         "thd": 5.0,
+         "source": {"url": "https://frank.pocnet.net/sheets/030/e/ECL86.pdf", "page": 4, "doc": "Philips ECL86 (1961, tentative)"},
+         "note": "pentode systems of two tubes; tentative data, superseded by the 1970 sheet; ua and ug2 are the one supply voltage printed; common cathode resistor; ia, ig2 per tube without signal"}
+      ],
+      "tester": {"ECL86P": {"section": "p", "model": "ECL86_pentode"}, "ECL86T": {"section": "t", "model": "ECL86_triode"}},
+      "model": null
+    },
+    "PCL86": {
+      "kind": "triode_pentode",
+      "basing": "ECL86_basing",
+      "heater": [
+        {"uh": 13.3, "ih": 0.3, "between": [[4], [5]]}
+      ],
+      "names": [
+        {"name": "14GW8", "relation": "equivalent", "origin": "US"}
+      ],
+      "related": [
+        {"tube": "ECL86", "relation": "pin_compatible"},
+        {"tube": "ECL82", "relation": "similar"}
+      ],
+      "modes": [
+        {"class": null, "circuit": "single", "connection": "triode",
+         "ua": 230, "ug1": -1.7, "ia": 1.2, "s": 1.6, "mu": 100,
+         "source": {"url": "https://frank.pocnet.net/sheets/010/p/PCL86.pdf", "page": 2, "doc": "Philips PCL86 (1968-69)"},
+         "note": "triode system; characteristic point; the 1961 tentative sheet gives the same"},
+        {"class": null, "circuit": "single", "connection": "pentode",
+         "ua": 230, "ug2": 230, "ug1": -5.7, "ia": 39, "ig2": 6.5, "s": 10.5, "ri": 45,
+         "mu": 21,
+         "source": {"url": "https://frank.pocnet.net/sheets/010/p/PCL86.pdf", "page": 2, "doc": "Philips PCL86 (1968-69)"},
+         "note": "pentode system; characteristic point; mu is the g2-g1 factor; Ig2 is misprinted as 6.5 nA (the 1961 sheet prints mA)"},
+        {"class": "A", "circuit": "single", "connection": "pentode",
+         "ua": 200, "ug2": 200, "ug1": -4.7, "rk": 115, "ia": 35, "ig2": 6.0, "ra": 5600,
+         "pout": 3.1, "thd": 10,
+         "source": {"url": "https://frank.pocnet.net/sheets/010/p/PCL86.pdf", "page": 4, "doc": "Philips PCL86 (1968-69)"},
+         "note": "pentode system; measured with Vk constant; grid voltage printed in brackets; ia, ig2 without signal"},
+        {"class": "A", "circuit": "single", "connection": "pentode",
+         "ua": 230, "ug2": 230, "ug1": -5.7, "rk": 125, "ia": 39, "ig2": 6.5, "ra": 5100,
+         "pout": 4.1, "thd": 10,
+         "source": {"url": "https://frank.pocnet.net/sheets/010/p/PCL86.pdf", "page": 4, "doc": "Philips PCL86 (1968-69)"},
+         "note": "pentode system; measured with Vk constant; grid voltage printed in brackets; ia, ig2 without signal"},
+        {"class": "A", "circuit": "single", "connection": "pentode",
+         "ua": 230, "ug2": 230, "rk": 115, "ia": 40, "ig2": 6.7, "ra": 5100, "pout": 4.0,
+         "thd": 10,
+         "source": {"url": "https://frank.pocnet.net/sheets/030/p/PCL86.pdf", "page": 5, "doc": "Philips PCL86 (1961, tentative)"},
+         "note": "pentode system; tentative data, superseded by the 1968 sheet; ua and ug2 are the supply voltage; measured with Vk constant; ia, ig2 without signal"},
+        {"class": "A", "circuit": "single", "connection": "pentode",
+         "ua": 200, "ug2": 200, "rk": 65, "ia": 46, "ig2": 7.6, "ra": 4700, "pout": 2.0,
+         "thd": 4.0,
+         "source": {"url": "https://frank.pocnet.net/sheets/030/p/PCL86.pdf", "page": 5, "doc": "Philips PCL86 (1961, tentative)"},
+         "note": "pentode system; tentative data, superseded by the 1968 sheet; ua and ug2 are the supply voltage; measured with Vk constant; ia, ig2 without signal"}
+      ],
+      "tester": {"PCL86P": {"section": "p", "model": "PCL86_pentode"}, "PCL86T": {"section": "t", "model": "PCL86_triode"}},
+      "model": null
+    },
+    "300B": {
+      "kind": "direct_heated_triode",
+      "basing": "4D",
+      "heater": [
+        {"uh": 5.0, "ih": 1.2, "between": [[1], [4]]}
+      ],
+      "names": [
+        {"name": "WE300B", "relation": "equivalent", "origin": "US"},
+        {"name": "300A", "relation": "variant", "origin": "US"},
+        {"name": "4300B", "relation": "variant", "origin": "GB"}
+      ],
+      "related": [],
+      "modes": [
+        {"class": null, "circuit": "single", "connection": "triode",
+         "ua": 300, "ug1": -61, "ia": 60, "s": 5.5, "ri": 0.7, "mu": 3.85,
+         "source": {"url": "http://www.tubebooks.org/tubedata/we300a_b.pdf", "page": 2, "doc": "Western Electric 300A/300B (1939)"},
+         "note": "average characteristics, a.c. filament; JJ Electronic 300B and the Western Electric 2016 sheet give the same"},
+        {"class": "A", "circuit": "single", "connection": "triode",
+         "ua": 200, "ug1": -42, "ia": 30, "ra": 2000, "pout": 3.0, "thd": 10.4,
+         "computed": ["thd"],
+         "source": {"url": "http://www.tubebooks.org/tubedata/we300a_b.pdf", "page": 4, "doc": "Western Electric 300A/300B (1939)"},
+         "note": "recommended operating conditions, a.c. filament; 2nd harmonic 20 dB, 3rd 31 dB below the fundamental; thd from these two"},
+        {"class": "A", "circuit": "single", "connection": "triode",
+         "ua": 200, "ug1": -39, "ia": 40, "ra": 2500, "pout": 2.6, "thd": 5.2,
+         "computed": ["thd"],
+         "source": {"url": "http://www.tubebooks.org/tubedata/we300a_b.pdf", "page": 4, "doc": "Western Electric 300A/300B (1939)"},
+         "note": "recommended operating conditions, a.c. filament; 2nd harmonic 26 dB, 3rd 38 dB below the fundamental; thd from these two"},
+        {"class": "A", "circuit": "single", "connection": "triode",
+         "ua": 200, "ug1": -37, "ia": 50, "ra": 2500, "pout": 2.5, "thd": 3.2,
+         "computed": ["thd"],
+         "source": {"url": "http://www.tubebooks.org/tubedata/we300a_b.pdf", "page": 4, "doc": "Western Electric 300A/300B (1939)"},
+         "note": "recommended operating conditions, a.c. filament; 2nd harmonic 30 dB, 3rd 45 dB below the fundamental; thd from these two"},
+        {"class": "A", "circuit": "single", "connection": "triode",
+         "ua": 250, "ug1": -55, "ia": 30, "ra": 2000, "pout": 4.9, "thd": 13.4,
+         "computed": ["thd"],
+         "source": {"url": "http://www.tubebooks.org/tubedata/we300a_b.pdf", "page": 4, "doc": "Western Electric 300A/300B (1939)"},
+         "note": "recommended operating conditions, a.c. filament; 2nd harmonic 18 dB, 3rd 27 dB below the fundamental; thd from these two"},
+        {"class": "A", "circuit": "single", "connection": "triode",
+         "ua": 250, "ug1": -55, "ia": 30, "ra": 4500, "pout": 3.2, "thd": 4.6,
+         "computed": ["thd"],
+         "source": {"url": "http://www.tubebooks.org/tubedata/we300a_b.pdf", "page": 4, "doc": "Western Electric 300A/300B (1939)"},
+         "note": "recommended operating conditions, a.c. filament; 2nd harmonic 27 dB, 3rd 40 dB below the fundamental; thd from these two"},
+        {"class": "A", "circuit": "single", "connection": "triode",
+         "ua": 250, "ug1": -52, "ia": 40, "ra": 3000, "pout": 4.0, "thd": 5.3,
+         "computed": ["thd"],
+         "source": {"url": "http://www.tubebooks.org/tubedata/we300a_b.pdf", "page": 4, "doc": "Western Electric 300A/300B (1939)"},
+         "note": "recommended operating conditions, a.c. filament; 2nd harmonic 26 dB, 3rd 36 dB below the fundamental; thd from these two"},
+        {"class": "A", "circuit": "single", "connection": "triode",
+         "ua": 250, "ug1": -50, "ia": 50, "ra": 2500, "pout": 4.4, "thd": 5.1,
+         "computed": ["thd"],
+         "source": {"url": "http://www.tubebooks.org/tubedata/we300a_b.pdf", "page": 4, "doc": "Western Electric 300A/300B (1939)"},
+         "note": "recommended operating conditions, a.c. filament; 2nd harmonic 26 dB, 3rd 39 dB below the fundamental; thd from these two"},
+        {"class": "A", "circuit": "single", "connection": "triode",
+         "ua": 250, "ug1": -48, "ia": 60, "ra": 2000, "pout": 4.7, "thd": 5.2,
+         "computed": ["thd"],
+         "source": {"url": "http://www.tubebooks.org/tubedata/we300a_b.pdf", "page": 4, "doc": "Western Electric 300A/300B (1939)"},
+         "note": "recommended operating conditions, a.c. filament; 2nd harmonic 26 dB, 3rd 38 dB below the fundamental; thd from these two"},
+        {"class": "A", "circuit": "single", "connection": "triode",
+         "ua": 250, "ug1": -48, "ia": 60, "ra": 2700, "pout": 4.1, "thd": 3.2,
+         "computed": ["thd"],
+         "source": {"url": "http://www.tubebooks.org/tubedata/we300a_b.pdf", "page": 4, "doc": "Western Electric 300A/300B (1939)"},
+         "note": "recommended operating conditions, a.c. filament; 2nd harmonic 30 dB, 3rd 45 dB below the fundamental; thd from these two"},
+        {"class": "A", "circuit": "single", "connection": "triode",
+         "ua": 250, "ug1": -45, "ia": 80, "ra": 1500, "pout": 5.0, "thd": 5.1,
+         "computed": ["thd"],
+         "source": {"url": "http://www.tubebooks.org/tubedata/we300a_b.pdf", "page": 4, "doc": "Western Electric 300A/300B (1939)"},
+         "note": "recommended operating conditions, a.c. filament; 2nd harmonic 26 dB, 3rd 41 dB below the fundamental; thd from these two"},
+        {"class": "A", "circuit": "single", "connection": "triode",
+         "ua": 300, "ug1": -65, "ia": 40, "ra": 2500, "pout": 6.7, "thd": 10.5,
+         "computed": ["thd"],
+         "source": {"url": "http://www.tubebooks.org/tubedata/we300a_b.pdf", "page": 4, "doc": "Western Electric 300A/300B (1939)"},
+         "note": "recommended operating conditions, a.c. filament; 2nd harmonic 20 dB, 3rd 30 dB below the fundamental; thd from these two"},
+        {"class": "A", "circuit": "single", "connection": "triode",
+         "ua": 300, "ug1": -63, "ia": 50, "ra": 2000, "pout": 7.2, "thd": 9.6,
+         "computed": ["thd"],
+         "source": {"url": "http://www.tubebooks.org/tubedata/we300a_b.pdf", "page": 4, "doc": "Western Electric 300A/300B (1939)"},
+         "note": "recommended operating conditions, a.c. filament; 2nd harmonic 21 dB, 3rd 29 dB below the fundamental; thd from these two"},
+        {"class": "A", "circuit": "single", "connection": "triode",
+         "ua": 300, "ug1": -63, "ia": 50, "ra": 3000, "pout": 6.1, "thd": 5.2,
+         "computed": ["thd"],
+         "source": {"url": "http://www.tubebooks.org/tubedata/we300a_b.pdf", "page": 4, "doc": "Western Electric 300A/300B (1939)"},
+         "note": "recommended operating conditions, a.c. filament; 2nd harmonic 26 dB, 3rd 37 dB below the fundamental; thd from these two"},
+        {"class": "A", "circuit": "single", "connection": "triode",
+         "ua": 300, "ug1": -61, "ia": 60, "ra": 2400, "pout": 6.6, "thd": 5.2,
+         "computed": ["thd"],
+         "source": {"url": "http://www.tubebooks.org/tubedata/we300a_b.pdf", "page": 4, "doc": "Western Electric 300A/300B (1939)"},
+         "note": "recommended operating conditions, a.c. filament; 2nd harmonic 26 dB, 3rd 37 dB below the fundamental; thd from these two"},
+        {"class": "A", "circuit": "single", "connection": "triode",
+         "ua": 300, "ug1": -61, "ia": 60, "ra": 3400, "pout": 5.6, "thd": 3.2,
+         "computed": ["thd"],
+         "source": {"url": "http://www.tubebooks.org/tubedata/we300a_b.pdf", "page": 4, "doc": "Western Electric 300A/300B (1939)"},
+         "note": "recommended operating conditions, a.c. filament; 2nd harmonic 30 dB, 3rd 44 dB below the fundamental; thd from these two"},
+        {"class": "A", "circuit": "single", "connection": "triode",
+         "ua": 300, "ug1": -58, "ia": 80, "ra": 1700, "pout": 7.5, "thd": 5.2,
+         "computed": ["thd"],
+         "source": {"url": "http://www.tubebooks.org/tubedata/we300a_b.pdf", "page": 4, "doc": "Western Electric 300A/300B (1939)"},
+         "note": "recommended operating conditions, a.c. filament; 2nd harmonic 26 dB, 3rd 37 dB below the fundamental; thd from these two"},
+        {"class": "A", "circuit": "single", "connection": "triode",
+         "ua": 350, "ug1": -76, "ia": 50, "ra": 3600, "pout": 7.8, "thd": 5.2,
+         "computed": ["thd"],
+         "source": {"url": "http://www.tubebooks.org/tubedata/we300a_b.pdf", "page": 4, "doc": "Western Electric 300A/300B (1939)"},
+         "note": "recommended operating conditions, a.c. filament; 2nd harmonic 26 dB, 3rd 38 dB below the fundamental; thd from these two"},
+        {"class": "A", "circuit": "single", "connection": "triode",
+         "ua": 350, "ug1": -76, "ia": 50, "ra": 5000, "pout": 6.2, "thd": 3.2,
+         "computed": ["thd"],
+         "source": {"url": "http://www.tubebooks.org/tubedata/we300a_b.pdf", "page": 4, "doc": "Western Electric 300A/300B (1939)"},
+         "note": "recommended operating conditions, a.c. filament; 2nd harmonic 30 dB, 3rd 45 dB below the fundamental; thd from these two"},
+        {"class": "A", "circuit": "single", "connection": "triode",
+         "ua": 350, "ug1": -74, "ia": 60, "ra": 2000, "pout": 10.2, "thd": 9.5,
+         "computed": ["thd"],
+         "source": {"url": "http://www.tubebooks.org/tubedata/we300a_b.pdf", "page": 4, "doc": "Western Electric 300A/300B (1939)"},
+         "note": "recommended operating conditions, a.c. filament; 2nd harmonic 21 dB, 3rd 30 dB below the fundamental; thd from these two"},
+        {"class": "A", "circuit": "single", "connection": "triode",
+         "ua": 350, "ug1": -74, "ia": 60, "ra": 3000, "pout": 8.3, "thd": 5.2,
+         "computed": ["thd"],
+         "source": {"url": "http://www.tubebooks.org/tubedata/we300a_b.pdf", "page": 4, "doc": "Western Electric 300A/300B (1939)"},
+         "note": "recommended operating conditions, a.c. filament; 2nd harmonic 26 dB, 3rd 38 dB below the fundamental; thd from these two"},
+        {"class": "A", "circuit": "single", "connection": "triode",
+         "ua": 350, "ug1": -74, "ia": 60, "ra": 4000, "pout": 7.0, "thd": 3.2,
+         "computed": ["thd"],
+         "source": {"url": "http://www.tubebooks.org/tubedata/we300a_b.pdf", "page": 4, "doc": "Western Electric 300A/300B (1939)"},
+         "note": "recommended operating conditions, a.c. filament; 2nd harmonic 30 dB, 3rd 44 dB below the fundamental; thd from these two"},
+        {"class": "A", "circuit": "single", "connection": "triode",
+         "ua": 350, "ug1": -71, "ia": 80, "ra": 2200, "pout": 9.6, "thd": 5.1,
+         "computed": ["thd"],
+         "source": {"url": "http://www.tubebooks.org/tubedata/we300a_b.pdf", "page": 4, "doc": "Western Electric 300A/300B (1939)"},
+         "note": "recommended operating conditions, a.c. filament; 2nd harmonic 26 dB, 3rd 39 dB below the fundamental; thd from these two"},
+        {"class": "A", "circuit": "single", "connection": "triode",
+         "ua": 400, "ug1": -91, "ia": 40, "ra": 5000, "pout": 8.4, "thd": 5.2,
+         "computed": ["thd"],
+         "source": {"url": "http://www.tubebooks.org/tubedata/we300a_b.pdf", "page": 4, "doc": "Western Electric 300A/300B (1939)"},
+         "note": "recommended operating conditions, a.c. filament; 2nd harmonic 26 dB, 3rd 37 dB below the fundamental; thd from these two"},
+        {"class": "A", "circuit": "single", "connection": "triode",
+         "ua": 400, "ug1": -89, "ia": 50, "ra": 3000, "pout": 11.5, "thd": 9.3,
+         "computed": ["thd"],
+         "source": {"url": "http://www.tubebooks.org/tubedata/we300a_b.pdf", "page": 4, "doc": "Western Electric 300A/300B (1939)"},
+         "note": "recommended operating conditions, a.c. filament; 2nd harmonic 21 dB, 3rd 31 dB below the fundamental; thd from these two"},
+        {"class": "A", "circuit": "single", "connection": "triode",
+         "ua": 400, "ug1": -89, "ia": 50, "ra": 4000, "pout": 9.4, "thd": 5.8,
+         "computed": ["thd"],
+         "source": {"url": "http://www.tubebooks.org/tubedata/we300a_b.pdf", "page": 4, "doc": "Western Electric 300A/300B (1939)"},
+         "note": "recommended operating conditions, a.c. filament; 2nd harmonic 25 dB, 3rd 38 dB below the fundamental; thd from these two"},
+        {"class": "A", "circuit": "single", "connection": "triode",
+         "ua": 400, "ug1": -87, "ia": 60, "ra": 3500, "pout": 10.5, "thd": 5.2,
+         "computed": ["thd"],
+         "source": {"url": "http://www.tubebooks.org/tubedata/we300a_b.pdf", "page": 4, "doc": "Western Electric 300A/300B (1939)"},
+         "note": "recommended operating conditions, a.c. filament; 2nd harmonic 26 dB, 3rd 38 dB below the fundamental; thd from these two"},
+        {"class": "A", "circuit": "single", "connection": "triode",
+         "ua": 400, "ug1": -87, "ia": 60, "ra": 5000, "pout": 8.3, "thd": 3.2,
+         "computed": ["thd"],
+         "source": {"url": "http://www.tubebooks.org/tubedata/we300a_b.pdf", "page": 4, "doc": "Western Electric 300A/300B (1939)"},
+         "note": "recommended operating conditions, a.c. filament; 2nd harmonic 30 dB, 3rd 46 dB below the fundamental; thd from these two"},
+        {"class": "A", "circuit": "single", "connection": "triode",
+         "ua": 400, "ug1": -84, "ia": 80, "ra": 2500, "pout": 12.5, "thd": 5.8,
+         "computed": ["thd"],
+         "source": {"url": "http://www.tubebooks.org/tubedata/we300a_b.pdf", "page": 4, "doc": "Western Electric 300A/300B (1939)"},
+         "note": "recommended operating conditions, a.c. filament; 2nd harmonic 25 dB, 3rd 37 dB below the fundamental; thd from these two"},
+        {"class": "A", "circuit": "single", "connection": "triode",
+         "ua": 450, "ug1": -104, "ia": 40, "ra": 6000, "pout": 9.5, "thd": 5.2,
+         "computed": ["thd"],
+         "source": {"url": "http://www.tubebooks.org/tubedata/we300a_b.pdf", "page": 4, "doc": "Western Electric 300A/300B (1939)"},
+         "note": "maximum operating conditions, a.c. filament; 2nd harmonic 26 dB, 3rd 38 dB below the fundamental; thd from these two"},
+        {"class": "A", "circuit": "single", "connection": "triode",
+         "ua": 450, "ug1": -102, "ia": 50, "ra": 5000, "pout": 10.7, "thd": 4.6,
+         "computed": ["thd"],
+         "source": {"url": "http://www.tubebooks.org/tubedata/we300a_b.pdf", "page": 4, "doc": "Western Electric 300A/300B (1939)"},
+         "note": "maximum operating conditions, a.c. filament; 2nd harmonic 27 dB, 3rd 39 dB below the fundamental; thd from these two"},
+        {"class": "A", "circuit": "single", "connection": "triode",
+         "ua": 450, "ug1": -102, "ia": 50, "ra": 6500, "pout": 9.0, "thd": 3.2,
+         "computed": ["thd"],
+         "source": {"url": "http://www.tubebooks.org/tubedata/we300a_b.pdf", "page": 4, "doc": "Western Electric 300A/300B (1939)"},
+         "note": "maximum operating conditions, a.c. filament; 2nd harmonic 30 dB, 3rd 45 dB below the fundamental; thd from these two"},
+        {"class": "A", "circuit": "single", "connection": "triode",
+         "ua": 450, "ug1": -100, "ia": 60, "ra": 4000, "pout": 12.5, "thd": 5.2,
+         "computed": ["thd"],
+         "source": {"url": "http://www.tubebooks.org/tubedata/we300a_b.pdf", "page": 4, "doc": "Western Electric 300A/300B (1939)"},
+         "note": "maximum operating conditions, a.c. filament; 2nd harmonic 26 dB, 3rd 38 dB below the fundamental; thd from these two"},
+        {"class": "A", "circuit": "single", "connection": "triode",
+         "ua": 450, "ug1": -100, "ia": 60, "ra": 5500, "pout": 10.1, "thd": 3.2,
+         "computed": ["thd"],
+         "source": {"url": "http://www.tubebooks.org/tubedata/we300a_b.pdf", "page": 4, "doc": "Western Electric 300A/300B (1939)"},
+         "note": "maximum operating conditions, a.c. filament; 2nd harmonic 30 dB, 3rd 44 dB below the fundamental; thd from these two"},
+        {"class": "A", "circuit": "single", "connection": "triode",
+         "ua": 450, "ug1": -97, "ia": 80, "ra": 2000, "pout": 17.8, "thd": 9.5,
+         "computed": ["thd"],
+         "source": {"url": "http://www.tubebooks.org/tubedata/we300a_b.pdf", "page": 4, "doc": "Western Electric 300A/300B (1939)"},
+         "note": "maximum operating conditions, a.c. filament; 2nd harmonic 21 dB, 3rd 30 dB below the fundamental; thd from these two"},
+        {"class": "A", "circuit": "single", "connection": "triode",
+         "ua": 450, "ug1": -97, "ia": 80, "ra": 3000, "pout": 14.6, "thd": 5.2,
+         "computed": ["thd"],
+         "source": {"url": "http://www.tubebooks.org/tubedata/we300a_b.pdf", "page": 4, "doc": "Western Electric 300A/300B (1939)"},
+         "note": "maximum operating conditions, a.c. filament; 2nd harmonic 26 dB, 3rd 37 dB below the fundamental; thd from these two"},
+        {"class": "A", "circuit": "single", "connection": "triode",
+         "ua": 450, "ug1": -97, "ia": 80, "ra": 4500, "pout": 11.5, "thd": 2.9,
+         "computed": ["thd"],
+         "source": {"url": "http://www.tubebooks.org/tubedata/we300a_b.pdf", "page": 4, "doc": "Western Electric 300A/300B (1939)"},
+         "note": "maximum operating conditions, a.c. filament; 2nd harmonic 31 dB, 3rd 45 dB below the fundamental; thd from these two"},
+        {"class": "A1", "circuit": "single", "connection": "triode",
+         "ua": 300, "ug1": -61, "ia": 62, "s": 5.3, "ri": 0.74, "mu": 3.9, "ra": 3000,
+         "pout": 6, "thd": 5,
+         "source": {"url": "https://frank.pocnet.net/sheets/084/3/300B.pdf", "page": 2, "doc": "Western Electric 300B, Bell System Practices AB46.300B (1950)"},
+         "note": "a.c. filament; 74 mA at full signal"},
+        {"class": "A1", "circuit": "single", "connection": "triode",
+         "ua": 350, "ug1": -74, "ia": 60, "s": 5.0, "ri": 0.79, "mu": 3.9, "ra": 4000,
+         "pout": 7, "thd": 5,
+         "source": {"url": "https://frank.pocnet.net/sheets/084/3/300B.pdf", "page": 2, "doc": "Western Electric 300B, Bell System Practices AB46.300B (1950)"},
+         "note": "a.c. filament; 77 mA at full signal"},
+        {"class": "A1", "circuit": "push_pull", "connection": "triode",
+         "ua": 300, "ug1": -61, "ia": 50, "ra": 4000, "pout": 10, "thd": 4.5,
+         "computed": ["ia"],
+         "source": {"url": "https://frank.pocnet.net/sheets/084/3/300B.pdf", "page": 2, "doc": "Western Electric 300B, Bell System Practices AB46.300B (1950)"},
+         "note": "a.c. filament; values for 2 tubes: ia per tube without signal halved from 100 mA (150 mA at full signal)"},
+        {"class": "A1", "circuit": "push_pull", "connection": "triode",
+         "ua": 350, "ug1": -67.5, "ia": 85, "ra": 4000, "pout": 20, "thd": 2,
+         "computed": ["ia"],
+         "source": {"url": "https://frank.pocnet.net/sheets/084/3/300B.pdf", "page": 2, "doc": "Western Electric 300B, Bell System Practices AB46.300B (1950)"},
+         "note": "a.c. filament; values for 2 tubes: ia per tube without signal halved from 170 mA (200 mA at full signal)"}
+      ],
+      "tester": {},
+      "model": "300B"
+    },
+    "2A3": {
+      "kind": "direct_heated_triode",
+      "basing": "4D",
+      "heater": [
+        {"uh": 2.5, "ih": 2.5, "between": [[1], [4]]}
+      ],
+      "names": [
+        {"name": "RCA 2A3", "relation": "equivalent", "origin": "US"},
+        {"name": "2A3W", "relation": "variant"},
+        {"name": "2A3H", "relation": "variant"}
+      ],
+      "related": [],
+      "modes": [
+        {"class": "A1", "circuit": "single", "connection": "triode",
+         "ua": 250, "ug1": -45, "ia": 60, "s": 5.25, "ri": 0.8, "mu": 4.2, "ra": 2500,
+         "pout": 3.5, "thd": 5,
+         "source": {"url": "https://frank.pocnet.net/sheets/049/2/2A3.pdf", "page": 1, "doc": "RCA 2A3 (1947)"},
+         "note": "grid voltage from the mid-point of an a.c. filament; the printed distortion is the second harmonic; 750 ohm for cathode bias of a single tube (footnote, page 2); Tung-Sol 2A3 (1945) gives the same"},
+        {"class": "AB1", "circuit": "push_pull", "connection": "triode",
+         "ua": 300, "ug1": -62, "ia": 40, "ra": 3000, "pout": 15, "thd": 2.5,
+         "computed": ["ia"],
+         "source": {"url": "https://frank.pocnet.net/sheets/049/2/2A3.pdf", "page": 2, "doc": "RCA 2A3 (1947)"},
+         "note": "fixed bias; values for 2 tubes: ia per tube without signal halved from 80 mA (147 mA at full signal); Tung-Sol 2A3 (1945) gives the same"},
+        {"class": "AB1", "circuit": "push_pull", "connection": "triode",
+         "ua": 300, "rk": 780, "ia": 40, "ra": 5000, "pout": 10, "thd": 5,
+         "computed": ["ia"],
+         "source": {"url": "https://frank.pocnet.net/sheets/049/2/2A3.pdf", "page": 2, "doc": "RCA 2A3 (1947)"},
+         "note": "cathode bias, one 780 ohm resistor for the pair, ua at zero signal; ia per tube without signal halved from 80 mA (100 mA at full signal); Tung-Sol 2A3 (1945) gives the same"}
+      ],
+      "tester": {},
+      "model": "2A3"
+    },
+    "845": {
+      "kind": "direct_heated_triode",
+      "basing": "4AZ",
+      "heater": [
+        {"uh": 10, "ih": 3.25, "between": [[2], [4]]}
+      ],
+      "names": [
+        {"name": "845A", "relation": "variant"},
+        {"name": "845B", "relation": "variant"},
+        {"name": "RCA 845", "relation": "equivalent", "origin": "US"}
+      ],
+      "related": [
+        {"tube": "211", "relation": "pin_compatible"}
+      ],
+      "modes": [
+        {"class": "A1", "circuit": "single", "connection": "triode",
+         "ua": 750, "ug1": -98, "ia": 95, "s": 3.1, "ri": 1.7, "mu": 5.3, "ra": 3400,
+         "pout": 15, "thd": 5,
+         "source": {"url": "https://frank.pocnet.net/sheets/049/8/845.pdf", "page": 1, "doc": "RCA 845 (1940)"},
+         "note": "d.c. plate voltage; grid voltage with a.c. filament supply; pout at 5 % second harmonic; mu from the general data"},
+        {"class": "A1", "circuit": "single", "connection": "triode",
+         "ua": 1000, "ug1": -145, "ia": 90, "s": 3.1, "ri": 1.7, "mu": 5.3, "ra": 6000,
+         "pout": 24, "thd": 5,
+         "source": {"url": "https://frank.pocnet.net/sheets/049/8/845.pdf", "page": 1, "doc": "RCA 845 (1940)"},
+         "note": "d.c. plate voltage; grid voltage with a.c. filament supply; pout at 5 % second harmonic; mu from the general data"},
+        {"class": "A1", "circuit": "single", "connection": "triode",
+         "ua": 1250, "ug1": -195, "ia": 80, "s": 3.1, "ri": 1.7, "mu": 5.3, "ra": 11000,
+         "pout": 30, "thd": 5,
+         "source": {"url": "https://frank.pocnet.net/sheets/049/8/845.pdf", "page": 1, "doc": "RCA 845 (1940)"},
+         "note": "d.c. plate voltage; grid voltage with a.c. filament supply; pout at 5 % second harmonic; mu from the general data"},
+        {"class": "AB1", "circuit": "push_pull", "connection": "triode",
+         "ua": 1000, "ug1": -175, "ia": 20, "ra": 4600, "pout": 75,
+         "computed": ["ia"],
+         "source": {"url": "https://frank.pocnet.net/sheets/049/8/845.pdf", "page": 1, "doc": "RCA 845 (1940)"},
+         "note": "values for 2 tubes: ia per tube without signal halved from 40 mA (230 mA at full signal); grid voltage with a.c. filament supply; pout approx."},
+        {"class": "AB1", "circuit": "push_pull", "connection": "triode",
+         "ua": 1250, "ug1": -225, "ia": 20, "ra": 6600, "pout": 115,
+         "computed": ["ia"],
+         "source": {"url": "https://frank.pocnet.net/sheets/049/8/845.pdf", "page": 1, "doc": "RCA 845 (1940)"},
+         "note": "values for 2 tubes: ia per tube without signal halved from 40 mA (240 mA at full signal); grid voltage with a.c. filament supply; pout approx."}
+      ],
+      "tester": {},
+      "model": "845"
+    },
+    "211": {
+      "kind": "direct_heated_triode",
+      "basing": "4AZ",
+      "heater": [
+        {"uh": 10, "ih": 3.25, "between": [[2], [4]]}
+      ],
+      "names": [
+        {"name": "VT-4C", "relation": "equivalent", "origin": "US"},
+        {"name": "RCA 211", "relation": "equivalent", "origin": "US"}
+      ],
+      "related": [
+        {"tube": "845", "relation": "pin_compatible"}
+      ],
+      "modes": [
+        {"class": "A1", "circuit": "single", "connection": "triode",
+         "ua": 750, "ug1": -46, "ia": 34, "s": 2.75, "ri": 4.4, "mu": 12, "ra": 8800,
+         "pout": 5.6, "thd": 5,
+         "source": {"url": "https://frank.pocnet.net/sheets/049/2/211.pdf", "page": 1, "doc": "RCA 211 (1950)"},
+         "note": "d.c. plate voltage; grid voltage for a.c. filament supply; the printed distortion is the second harmonic; mu from the general data"},
+        {"class": "A1", "circuit": "single", "connection": "triode",
+         "ua": 1000, "ug1": -61, "ia": 53, "s": 3.15, "ri": 3.8, "mu": 12, "ra": 7600,
+         "pout": 12, "thd": 5,
+         "source": {"url": "https://frank.pocnet.net/sheets/049/2/211.pdf", "page": 1, "doc": "RCA 211 (1950)"},
+         "note": "d.c. plate voltage; grid voltage for a.c. filament supply; the printed distortion is the second harmonic; mu from the general data"},
+        {"class": "A1", "circuit": "single", "connection": "triode",
+         "ua": 1250, "ug1": -80, "ia": 60, "s": 3.3, "ri": 3.6, "mu": 12, "ra": 9200,
+         "pout": 19.7, "thd": 5,
+         "source": {"url": "https://frank.pocnet.net/sheets/049/2/211.pdf", "page": 1, "doc": "RCA 211 (1950)"},
+         "note": "d.c. plate voltage; grid voltage for a.c. filament supply; the printed distortion is the second harmonic; mu from the general data"},
+        {"class": "B", "circuit": "push_pull", "connection": "triode",
+         "ua": 1000, "ug1": -77, "ia": 10, "ra": 6900, "pout": 200,
+         "computed": ["ia"],
+         "source": {"url": "https://frank.pocnet.net/sheets/049/2/211.pdf", "page": 2, "doc": "RCA 211 (1950)"},
+         "note": "AF class B, values for 2 tubes: ia per tube without signal halved from 20 mA (320 mA at full signal); grid voltage for a.c. filament supply; driving power approx. 7.5 W; pout approx."},
+        {"class": "B", "circuit": "push_pull", "connection": "triode",
+         "ua": 1250, "ug1": -100, "ia": 10, "ra": 9000, "pout": 260,
+         "computed": ["ia"],
+         "source": {"url": "https://frank.pocnet.net/sheets/049/2/211.pdf", "page": 2, "doc": "RCA 211 (1950)"},
+         "note": "AF class B, values for 2 tubes: ia per tube without signal halved from 20 mA (320 mA at full signal); grid voltage for a.c. filament supply; driving power approx. 8 W; pout approx."}
+      ],
+      "tester": {},
+      "model": "211"
+    },
+    "EL82": {
+      "kind": "pentode",
+      "basing": "EL82_basing",
+      "heater": [
+        {"uh": 6.3, "ih": 0.8, "between": [[4], [5]]}
+      ],
+      "names": [
+        {"name": "6DY5", "relation": "equivalent", "origin": "US"}
+      ],
+      "related": [
+        {"tube": "EL84", "relation": "pin_compatible"},
+        {"tube": "EL86", "relation": "pin_compatible"},
+        {"tube": "6P18P", "relation": "pin_compatible"}
+      ],
+      "modes": [
+        {"class": "A", "circuit": "single", "connection": "pentode",
+         "ua": 170, "ug2": 170, "ug1": -10.4, "ia": 53, "ig2": 10, "s": 10.2, "ri": 20,
+         "mu": 10, "ra": 3000, "pout": 4.0, "thd": 10,
+         "source": {"url": "https://frank.pocnet.net/sheets/030/e/EL82.pdf", "page": 6, "doc": "Philips EL82, Electronic Tube Handbook sheets (1956-62)"},
+         "note": "sound output, later sheet (code 7Z2 1181, S marked as changed); Va = Vb; mu is the g2-g1 factor; pout at 10 % distortion; the earlier sheet (page 4, code 939 0916) gives S 9 mA/V"},
+        {"class": "A", "circuit": "single", "connection": "pentode",
+         "ua": 200, "ug2": 194.2, "ug1": -13.9, "ia": 45, "ig2": 8.5, "s": 8.6, "ri": 24,
+         "mu": 10, "ra": 4000, "pout": 4.2, "thd": 10,
+         "computed": ["ug2"],
+         "source": {"url": "https://frank.pocnet.net/sheets/030/e/EL82.pdf", "page": 6, "doc": "Philips EL82, Electronic Tube Handbook sheets (1956-62)"},
+         "note": "sound output, later sheet; Va = Vb = 200 V, screen fed from it through 680 ohm: ug2 = 200 - 680 ohm x 8.5 mA; mu is the g2-g1 factor; pout at 10 % distortion; the earlier sheet (page 4) gives S 7.6 mA/V"},
+        {"class": "A", "circuit": "push_pull", "connection": "pentode",
+         "ua": 170, "ug2": 170, "rk": 100, "ia": 46, "ig2": 8.7, "ra": 4000, "pout": 9,
+         "thd": 5,
+         "source": {"url": "https://frank.pocnet.net/sheets/030/e/EL82.pdf", "page": 8, "doc": "Philips EL82, Electronic Tube Handbook sheets (1956-62)"},
+         "note": "class A push-pull, two tubes, 1962 sheet; Rk printed once for the two tubes (the currents fit one common resistor), bias not printed; ia and ig2 per tube without signal (2 x 50 and 2 x 17 mA at full drive); the 1956 sheet (page 7) and Tesla EL82 (1959) give the same"},
+        {"class": "A", "circuit": "push_pull", "connection": "pentode",
+         "ua": 200, "ug2": 200, "rk": 135, "ia": 45, "ig2": 8.5, "ra": 4000, "pout": 12,
+         "thd": 5,
+         "source": {"url": "https://frank.pocnet.net/sheets/030/e/EL82.pdf", "page": 8, "doc": "Philips EL82, Electronic Tube Handbook sheets (1956-62)"},
+         "note": "class A push-pull, two tubes, 1962 sheet; Rk printed once for the two tubes (the currents fit one common resistor), bias not printed; ia and ig2 per tube without signal (2 x 52 and 2 x 19 mA at full drive); the 1956 sheet (page 7) and Tesla EL82 (1959) give the same"},
+        {"class": "A", "circuit": "single", "connection": "pentode",
+         "ua": 170, "ug2": 170, "ug1": -10.4, "rk": 165, "ia": 53, "ig2": 10.8, "s": 9,
+         "ri": 20, "mu": 10, "ra": 3000, "pout": 4, "thd": 10,
+         "source": {"url": "https://frank.pocnet.net/sheets/183/e/EL82.pdf", "page": 2, "doc": "Tesla EL82 (1959)"},
+         "note": "class A output; the grid voltage is printed in brackets beside the 165 ohm cathode resistor; Ig2 printed as 10.8 mA here but 10 mA on page 1 and in Philips; mu is the g2-g1 factor; page 1 gives the same characteristic point"},
+        {"class": "A", "circuit": "single", "connection": "pentode",
+         "ua": 200, "ug2": 194.2, "ug1": -13.9, "rk": 260, "ia": 45, "ig2": 8.5, "s": 7.6,
+         "ri": 24, "mu": 10, "ra": 4000, "pout": 4.2, "thd": 10,
+         "computed": ["ug2"],
+         "source": {"url": "https://frank.pocnet.net/sheets/183/e/EL82.pdf", "page": 2, "doc": "Tesla EL82 (1959)"},
+         "note": "class A output; screen fed from the 200 V supply through 680 ohm: ug2 = 200 - 680 ohm x 8.5 mA; the grid voltage is printed in brackets beside the 260 ohm cathode resistor; mu is the g2-g1 factor"}
+      ],
+      "tester": {"EL82": null},
+      "model": null
+    },
+    "EL86": {
+      "kind": "pentode",
+      "basing": "9CV",
+      "heater": [
+        {"uh": 6.3, "ih": 0.76, "between": [[4], [5]]}
+      ],
+      "names": [
+        {"name": "6CW5", "relation": "equivalent", "origin": "US"}
+      ],
+      "related": [
+        {"tube": "EL84", "relation": "pin_compatible"},
+        {"tube": "EL82", "relation": "pin_compatible"},
+        {"tube": "6P18P", "relation": "pin_compatible"}
+      ],
+      "modes": [
+        {"class": null, "circuit": "single", "connection": "pentode",
+         "ua": 170, "ug2": 170, "ug1": -12.5, "ia": 70, "ig2": 5, "s": 10, "ri": 23, "mu": 8,
+         "source": {"url": "https://frank.pocnet.net/sheets/030/e/EL86.pdf", "page": 1, "doc": "Philips EL86, Electronic Tube Handbook sheets (1957-60)"},
+         "note": "typical characteristics, 1957 sheet; mu is the g2-g1 factor; the 1960 sheet (page 2) changes Ig2, S and ri"},
+        {"class": null, "circuit": "single", "connection": "pentode",
+         "ua": 170, "ug2": 170, "ug1": -12.5, "ia": 70, "ig2": 3.5, "s": 11, "ri": 26,
+         "mu": 8,
+         "source": {"url": "https://frank.pocnet.net/sheets/030/e/EL86.pdf", "page": 2, "doc": "Philips EL86, Electronic Tube Handbook sheets (1957-60)"},
+         "note": "typical characteristics, 1960 sheet; mu is the g2-g1 factor; Mullard EL86 (1960) gives the same"},
+        {"class": null, "circuit": "single", "connection": "pentode",
+         "ua": 100, "ug2": 100, "ug1": -5, "ia": 57, "ig2": 3, "s": 13, "ri": 23, "mu": 9,
+         "source": {"url": "https://frank.pocnet.net/sheets/129/e/EL86.pdf", "page": 1, "doc": "Mullard EL86 (1960)"},
+         "note": "pentode connection characteristics; mu is the g1-g2 factor"},
+        {"class": null, "circuit": "single", "connection": "triode_connected",
+         "ua": 100, "ug1": -5, "ia": 60, "s": 14, "ri": 0.645, "mu": 9,
+         "source": {"url": "https://frank.pocnet.net/sheets/129/e/EL86.pdf", "page": 1, "doc": "Mullard EL86 (1960)"},
+         "note": "triode connection characteristics (g2 connected to a)"},
+        {"class": null, "circuit": "single", "connection": "triode_connected",
+         "ua": 170, "ug1": -12.5, "ia": 74, "s": 12, "ri": 0.665, "mu": 8,
+         "source": {"url": "https://frank.pocnet.net/sheets/129/e/EL86.pdf", "page": 1, "doc": "Mullard EL86 (1960)"},
+         "note": "triode connection characteristics (g2 connected to a)"},
+        {"class": "A", "circuit": "single", "connection": "pentode",
+         "ua": 170, "ug2": 170, "ug1": -12.5, "ia": 70, "ig2": 5, "ra": 2400, "pout": 5.6,
+         "thd": 10,
+         "source": {"url": "https://frank.pocnet.net/sheets/030/e/EL86.pdf", "page": 3, "doc": "Philips EL86, Electronic Tube Handbook sheets (1957-60)"},
+         "note": "one tube, 1957 sheet; the class is not printed (a single tube, Ia 70 mA without and at full signal); Ig2 22 mA at full drive"},
+        {"class": "A", "circuit": "single", "connection": "pentode",
+         "ua": 200, "ug2": 198.5, "rk": 215, "ia": 65, "ig2": 3.2, "ra": 2500, "pout": 5.3,
+         "thd": 10,
+         "computed": ["ug2"],
+         "source": {"url": "https://frank.pocnet.net/sheets/030/e/EL86.pdf", "page": 4, "doc": "Philips EL86, Electronic Tube Handbook sheets (1957-60)"},
+         "note": "class A, one tube, 1960 sheet; ua is the supply voltage Vb; screen fed from it through 470 ohm not bypassed: ug2 = 200 - 470 ohm x 3.2 mA; Vk kept constant during measurement, bias not printed; Ia 64 mA and Ig2 11.4 mA at full drive; Mullard EL86 (1960) gives the same"},
+        {"class": "AB", "circuit": "push_pull", "connection": "pentode",
+         "ua": 250, "ug2": 200, "rk": 150, "ia": 50, "ig2": 2, "ra": 5500, "pout": 18.5,
+         "thd": 4.5,
+         "source": {"url": "https://frank.pocnet.net/sheets/030/e/EL86.pdf", "page": 4, "doc": "Philips EL86, Electronic Tube Handbook sheets (1957-60)"},
+         "note": "class AB, two tubes, 1960 sheet; ua and ug2 are the supply voltages Vba and Vbg2; common cathode resistor, bias not printed; ia and ig2 per tube without signal (2 x 55 and 2 x 13 mA at full drive); Mullard EL86 (1960) gives the same as Va-k 250 V, Vg2-k 200 V with 300 ohm per valve"},
+        {"class": "AB", "circuit": "push_pull", "connection": "pentode",
+         "ua": 190, "ug2": 188.2, "rk": 220, "ia": 61, "ig2": 2.8, "ra": 2600, "pout": 13.3,
+         "thd": 2.3,
+         "computed": ["ug2"],
+         "source": {"url": "https://frank.pocnet.net/sheets/129/e/EL86.pdf", "page": 2, "doc": "Mullard EL86 (1960)"},
+         "note": "two valves, continuous sine wave drive; ua is Va-e (to earth); screen from the 190 V supply through a common 330 ohm: ug2 = 190 - 330 ohm x 2 x 2.8 mA; Rk per valve, bias not printed; ia and ig2 per valve without signal (2 x 69 and 2 x 10 mA at full drive)"},
+        {"class": "AB", "circuit": "push_pull", "connection": "pentode",
+         "ua": 220, "ug2": 214.6, "rk": 270, "ia": 59, "ig2": 2.7, "ra": 3000, "pout": 15.7,
+         "thd": 3.3,
+         "computed": ["ug2"],
+         "source": {"url": "https://frank.pocnet.net/sheets/129/e/EL86.pdf", "page": 2, "doc": "Mullard EL86 (1960)"},
+         "note": "two valves, continuous sine wave drive; ua is Va-e (to earth); screen from the 220 V supply through a common 1000 ohm: ug2 = 220 - 1000 ohm x 2 x 2.7 mA; Rk per valve, bias not printed; ia and ig2 per valve without signal (2 x 69 and 2 x 9.7 mA at full drive)"},
+        {"class": "AB", "circuit": "push_pull", "connection": "pentode",
+         "ua": 250, "ug2": 241.4, "rk": 390, "ia": 51, "ig2": 2.4, "ra": 3500, "pout": 17.4,
+         "thd": 4.2,
+         "computed": ["ug2"],
+         "source": {"url": "https://frank.pocnet.net/sheets/129/e/EL86.pdf", "page": 2, "doc": "Mullard EL86 (1960)"},
+         "note": "two valves, continuous sine wave drive; ua is Va-e (to earth); screen from the 250 V supply through a common 1800 ohm: ug2 = 250 - 1800 ohm x 2 x 2.4 mA; Rk per valve, bias not printed; ia and ig2 per valve without signal (2 x 64 and 2 x 8.7 mA at full drive)"}
+      ],
+      "tester": {"EL86": null},
+      "model": null
+    },
+    "GU-29": {
+      "kind": "dual_beam_tetrode",
+      "basing": "GU-29_basing",
+      "heater": [
+        {"uh": 12.6, "between": [[1], [7]]},
+        {"uh": 6.3, "between": [[1, 7], [5]]}
+      ],
+      "names": [
+        {"name": "ГУ-29", "relation": "equivalent", "origin": "SU"},
+        {"name": "829B", "relation": "equivalent", "origin": "US"}
+      ],
+      "related": [],
+      "still_air": {"pa": 30,
+        "source": {"url": "https://frank.pocnet.net/sheets/049/8/829B.pdf", "page": 2, "doc": "RCA 829B (1963)"}},
+      "modes": [
+        {"class": null, "circuit": "single", "connection": "pentode",
+         "ua": 250, "ug2": 175, "ug1": -11,
+         "source": {"url": "https://frank.pocnet.net/sheets/018/g/GU29.pdf", "page": 2, "doc": "Soviet bilingual catalogue GU-29, pp. 85-86 (publisher and year not printed)"},
+         "note": "anode current test point of the first tetrode with the second cut off at Ug1 -100 V; Ia 38-85 mA is printed as a range and not entered; the RF output (at least 42 W at Ua 400 V, Ug2 at most 225 V, 100-200 MHz) is a limit and not entered"}
+      ],
+      "tester": {"GU-29": null, "GU-29_half": null},
+      "model": null
+    },
+    "KT77": {
+      "kind": "beam_tetrode",
+      "basing": "7AC",
+      "heater": [
+        {"uh": 6.3, "ih": 1.4, "between": [[2], [7]]}
+      ],
+      "names": [],
+      "related": [
+        {"tube": "EL34", "relation": "pin_compatible"}
+      ],
+      "modes": [
+        {"class": null, "circuit": "single", "connection": "pentode",
+         "ua": 250, "ug2": 250, "ug1": -15, "ia": 100, "ig2": 10, "s": 10.5, "ri": 23,
+         "mu": 11.5,
+         "source": {"url": "https://frank.pocnet.net/sheets/163/k/KT77.pdf", "page": 1, "doc": "JJ Electronic KT77"},
+         "note": "typical characteristic; mu is the g1-g2 factor; JJ calls the tube a beam pentode"},
+        {"class": null, "circuit": "single", "connection": "pentode",
+         "ua": 250, "ug2": 250, "ia": 110, "ig2": 10, "s": 10.5, "ri": 23, "mu": 11.5,
+         "source": {"url": "https://frank.pocnet.net/sheets/084/k/KT77_GEC.pdf", "page": 2, "doc": "GEC (M-O Valve Co.) KT77 issue 2 (1963)"},
+         "note": "tetrode connection characteristics; grid voltage not printed; mu is the g1-g2 factor; the end-of-life gm test (page 3) is made at Ia 100 mA at the same voltages"},
+        {"class": null, "circuit": "single", "connection": "triode_connected",
+         "ua": 250, "ia": 120, "s": 11, "ri": 1.05, "mu": 11.5,
+         "source": {"url": "https://frank.pocnet.net/sheets/084/k/KT77_GEC.pdf", "page": 2, "doc": "GEC (M-O Valve Co.) KT77 issue 2 (1963)"},
+         "note": "triode connection characteristics (Va,g2 250 V); ia is Ia+g2; grid voltage not printed"},
+        {"class": "AB1", "circuit": "push_pull", "connection": "triode_connected",
+         "ua": 396, "ug1": -30, "rk": 440, "ia": 69, "ra": 5000, "pout": 18, "thd": 1.2,
+         "source": {"url": "https://frank.pocnet.net/sheets/084/k/KT77_GEC.pdf", "page": 3, "doc": "GEC (M-O Valve Co.) KT77 issue 2 (1963)"},
+         "note": "triode connection, cathode bias with 440 ohm per valve, 430 V supply; ua is Va,g2; ia is Ia+g2 per valve without signal (2 x 75 mA at full drive); ug1 approx."},
+        {"class": "AB1", "circuit": "push_pull", "connection": "ultralinear",
+         "tap": 43, "ua": 390, "ug1": -31, "rk": 470, "ia": 66, "ra": 6000, "pout": 34, "thd": 2.5,
+         "source": {"url": "https://frank.pocnet.net/sheets/084/k/KT77_GEC.pdf", "page": 2, "doc": "GEC (M-O Valve Co.) KT77 issue 2 (1963)"},
+         "note": "separate cathode resistor per tube, 430 V supply, 22 ohm to each screen; ua is Va,g2; ia is Ia+g2 per tube without signal; ug1 approx."},
+        {"class": "AB1", "circuit": "push_pull", "connection": "ultralinear",
+         "tap": 43, "ua": 594, "ug1": -56, "ia": 47, "ra": 9000, "pout": 72, "thd": 1.5,
+         "source": {"url": "https://frank.pocnet.net/sheets/084/k/KT77_GEC.pdf", "page": 2, "doc": "GEC (M-O Valve Co.) KT77 issue 2 (1963)"},
+         "note": "fixed bias, 600 V supply, 22 ohm to each screen; ua is Va,g2; ia is Ia+g2 per tube without signal; ug1 approx."},
+        {"class": "AB1", "circuit": "push_pull", "connection": "ultralinear",
+         "tap": 43, "ua": 493, "ug1": -43, "ia": 57, "ra": 5500, "pout": 67, "thd": 1,
+         "source": {"url": "https://frank.pocnet.net/sheets/084/k/KT77_GEC.pdf", "page": 2, "doc": "GEC (M-O Valve Co.) KT77 issue 2 (1963)"},
+         "note": "fixed bias, 500 V supply, 22 ohm to each screen; ua is Va,g2; ia is Ia+g2 per tube without signal; ug1 approx."},
+        {"class": "AB1", "circuit": "push_pull", "connection": "ultralinear",
+         "tap": 43, "ua": 391, "ug1": -31, "ia": 70, "ra": 4500, "pout": 45, "thd": 0.8,
+         "source": {"url": "https://frank.pocnet.net/sheets/084/k/KT77_GEC.pdf", "page": 2, "doc": "GEC (M-O Valve Co.) KT77 issue 2 (1963)"},
+         "note": "fixed bias, 400 V supply, 22 ohm to each screen; ua is Va,g2; ia is Ia+g2 per tube without signal; ug1 approx."}
+      ],
+      "tester": {"KT77": null},
+      "model": "KT77"
+    },
+    "6P18P": {
+      "kind": "pentode",
+      "basing": "6P18P_basing",
+      "heater": [
+        {"uh": 6.3, "ih": 0.76, "between": [[4], [5]]}
+      ],
+      "names": [
+        {"name": "6П18П", "relation": "equivalent", "origin": "SU"}
+      ],
+      "related": [
+        {"tube": "EL84", "relation": "pin_compatible"},
+        {"tube": "EL82", "relation": "pin_compatible"},
+        {"tube": "EL86", "relation": "pin_compatible"}
+      ],
+      "modes": [
+        {"class": null, "circuit": "single", "connection": "pentode",
+         "ua": 180, "ug2": 180, "ug1": -6.7, "rk": 110, "ia": 53, "ig2": 8, "ri": 22,
+         "mu": 13, "ra": 3000, "pout": 3, "thd": 8,
+         "computed": ["ug1"],
+         "source": {"url": "https://eandc.ru/pdf/lampa/6p18p.pdf", "page": 1, "doc": "Soviet handbook page 6P18P (eandc.ru reprint)"},
+         "note": "main data, continued on page 2; 110 ohm cathode resistor for automatic bias, bias not printed: ug1 = -rk x (ia + ig2), the -6.7 V at which footnote 2 gives mu; mu is the amplification factor in triode connection; tolerances Ia +/-9 mA, Ig2 at most 10.5 mA; S printed only as a minimum (8.8 mA/V) and not entered; pout (at least 2.2 W) at 4 V rms drive, ra 3 kohm, 180 V supply; thd at 3 W"},
+        {"class": null, "circuit": "single", "connection": "pentode",
+         "ua": 180, "ug2": 180, "ug1": -6.7, "rk": 110, "ia": 53, "ig2": 8, "s": 11,
+         "ri": 22, "ra": 3000, "pout": 3, "thd": 8,
+         "computed": ["ug1"],
+         "source": {"url": "https://frank.pocnet.net/sheets/113/6/6P18P.pdf", "page": 1, "doc": "Soviet bilingual catalogue 6P18P, pp. 85-86 (publisher not printed)"},
+         "note": "electrical characteristics; Rk for self-bias, bias not printed: ug1 = -rk x (ia + ig2); tolerances Ia +/-9 mA, S -2.2 mA/V, pout -0.8 W, thd +2 %; pout and thd at 4 V rms drive and ra 3 kohm; Ig2 14 mA under drive"}
+      ],
+      "tester": {"6P18P": null},
+      "model": "6P18P"
+    },
+    "ECC832": {
+      "kind": "dual_triode",
+      "basing": "ECC832_basing",
+      "heater": [
+        {"uh": 6.3, "ih": 0.3, "between": [[9], [4, 5]]},
+        {"uh": 12.6, "ih": 0.15, "between": [[4], [5]]}
+      ],
+      "names": [
+        {"name": "12DW7", "relation": "equivalent", "origin": "US"},
+        {"name": "7247", "relation": "equivalent", "origin": "US"}
+      ],
+      "related": [
+        {"tube": "12AX7", "relation": "pin_compatible"},
+        {"tube": "12AU7", "relation": "pin_compatible"}
+      ],
+      "modes": [
+        {"class": null, "circuit": "single", "connection": "triode", "section": "1",
+         "ua": 250, "ug1": -2, "ia": 1.2, "s": 1.6, "ri": 62.5, "mu": 100,
+         "source": {"url": "https://frank.pocnet.net/sheets/163/e/ECC832.pdf", "page": 1, "doc": "JJ Electronic ECC832, catalogue pages 10-11"},
+         "note": "system I (pins 6, 7, 8; section 1), the ECC83-type system; typical characteristic"},
+        {"class": null, "circuit": "single", "connection": "triode", "section": "2",
+         "ua": 250, "ug1": -8.5, "ia": 10.5, "s": 2.2, "ri": 7.7, "mu": 17,
+         "source": {"url": "https://frank.pocnet.net/sheets/163/e/ECC832.pdf", "page": 1, "doc": "JJ Electronic ECC832, catalogue pages 10-11"},
+         "note": "system II (pins 1, 2, 3; section 2), the ECC82-type system; typical characteristic"},
+        {"class": "A1", "circuit": "single", "connection": "triode", "section": "1",
+         "ua": 100, "ug1": -1, "ia": 0.5, "s": 1.25, "ri": 80, "mu": 100,
+         "source": {"url": "https://frank.pocnet.net/sheets/106/1/12DW7.pdf", "page": 1, "doc": "Sylvania 12DW7 (1961)"},
+         "note": "section No. 1 (pins 6, 7, 8), the high-mu system"},
+        {"class": "A1", "circuit": "single", "connection": "triode", "section": "1",
+         "ua": 250, "ug1": -2, "ia": 1.2, "s": 1.6, "ri": 62.5, "mu": 100,
+         "source": {"url": "https://frank.pocnet.net/sheets/106/1/12DW7.pdf", "page": 1, "doc": "Sylvania 12DW7 (1961)"},
+         "note": "section No. 1 (pins 6, 7, 8), the high-mu system"},
+        {"class": "A1", "circuit": "single", "connection": "triode", "section": "2",
+         "ua": 100, "ug1": 0, "ia": 11.8, "s": 3.1, "ri": 6.5, "mu": 20,
+         "source": {"url": "https://frank.pocnet.net/sheets/106/1/12DW7.pdf", "page": 1, "doc": "Sylvania 12DW7 (1961)"},
+         "note": "section No. 2 (pins 1, 2, 3), the medium-mu system"},
+        {"class": "A1", "circuit": "single", "connection": "triode", "section": "2",
+         "ua": 250, "ug1": -8.5, "ia": 10.5, "s": 2.2, "ri": 7.7, "mu": 17,
+         "source": {"url": "https://frank.pocnet.net/sheets/106/1/12DW7.pdf", "page": 1, "doc": "Sylvania 12DW7 (1961)"},
+         "note": "section No. 2 (pins 1, 2, 3), the medium-mu system; Ec1 -24 V for Ib = 10 uA"}
+      ],
+      "tester": {"ECC832_1": {"section": "2", "model": "12AU7"}, "ECC832_2": {"section": "1", "model": "12AX7"}},
+      "model": null
+    },
+    "6N1P": {
+      "kind": "dual_triode",
+      "basing": "ECC85_basing",
+      "heater": [
+        {"uh": 6.3, "ih": 0.6, "between": [[4], [5]]}
+      ],
+      "names": [
+        {"name": "6Н1П", "relation": "equivalent", "origin": "SU"},
+        {"name": "6Н1П-ЕВ", "relation": "variant", "origin": "SU"},
+        {"name": "6N1P-EV", "relation": "variant", "origin": "SU"},
+        {"name": "6Н1П-ВИ", "relation": "variant", "origin": "SU"},
+        {"name": "6N1P-VI", "relation": "variant", "origin": "SU"}
+      ],
+      "related": [
+        {"tube": "ECC85", "relation": "pin_compatible"},
+        {"tube": "6DJ8", "relation": "pin_compatible"},
+        {"tube": "6N2P", "relation": "pin_compatible"}
+      ],
+      "modes": [
+        {"class": null, "circuit": "single", "connection": "triode",
+         "ua": 250, "ug1": -4.5, "rk": 600, "ia": 7.5, "s": 4.45, "mu": 35,
+         "computed": ["ug1"],
+         "source": {"url": "https://eandc.ru/pdf/lampa/6n1p.pdf", "page": 1, "doc": "Soviet handbook page 6N1P (eandc.ru reprint)"},
+         "note": "each triode; main data with 600 ohm in each cathode for automatic bias, bias not printed: ug1 = -rk x ia; tolerances Ia +/-1.5 mA, S +/-0.65 mA/V, mu +/-7; Svetlana 6N1P (1999) prints nominal mu 33, gm 7.5 mA/V and rp 4.4 kohm without an operating point"}
+      ],
+      "tester": {"6N1P": null},
+      "model": "6N1P"
+    },
+    "6N2P": {
+      "kind": "dual_triode",
+      "basing": "ECC85_basing",
+      "heater": [
+        {"uh": 6.3, "ih": 0.34, "between": [[4], [5]]}
+      ],
+      "names": [
+        {"name": "6Н2П", "relation": "equivalent", "origin": "SU"},
+        {"name": "6Н2П-ЕВ", "relation": "variant", "origin": "SU"},
+        {"name": "6N2P-EV", "relation": "variant", "origin": "SU"}
+      ],
+      "related": [
+        {"tube": "12AX7", "relation": "similar"},
+        {"tube": "6N1P", "relation": "pin_compatible"}
+      ],
+      "modes": [
+        {"class": null, "circuit": "single", "connection": "triode",
+         "ua": 250, "ug1": -1.5, "ia": 2.3, "s": 2.1, "mu": 97.5,
+         "source": {"url": "https://eandc.ru/pdf/lampa/6n2p.pdf", "page": 1, "doc": "Soviet handbook page 6N2P (eandc.ru reprint)"},
+         "note": "each triode; main data; tolerances Ia +/-0.9 mA, mu +/-17.5, the S tolerance printed as +0.5 mA/V"},
+        {"class": null, "circuit": "single", "connection": "triode",
+         "ua": 250, "rk": 600, "ia": 2.3, "s": 2.25, "mu": 100,
+         "source": {"url": "https://frank.pocnet.net/sheets/113/6/6N2P.pdf", "page": 1, "doc": "Soviet bilingual catalogue 6N2P, pp. 16-17 (publisher not printed)"},
+         "note": "each triode; 600 ohm cathode resistor, bias not printed (the handbook page gives -1.5 V); tolerances Ia +/-0.5 mA, S +/-0.45 mA/V (unit printed as mA), mu +15/-20"}
+      ],
+      "tester": {"6N2P": null},
+      "model": "12AX7"
+    },
+    "6N5S": {
+      "kind": "dual_triode",
+      "basing": "6AS7_basing",
+      "heater": [
+        {"uh": 6.3, "ih": 2.5, "between": [[7], [8]]}
+      ],
+      "names": [
+        {"name": "6Н5С", "relation": "equivalent", "origin": "SU"}
+      ],
+      "related": [
+        {"tube": "6AS7", "relation": "pin_compatible"}
+      ],
+      "modes": [
+        {"class": null, "circuit": "single", "connection": "triode",
+         "ua": 90, "ug1": -30, "ia": 60, "s": 4.45, "ri": 0.45, "mu": 2.0,
+         "computed": ["mu"],
+         "source": {"url": "https://eandc.ru/pdf/lampa/6n5s.pdf", "page": 1, "doc": "Soviet handbook page 6N5S (eandc.ru reprint)"},
+         "note": "each triode; main data; mu not printed: mu = s x ri; tolerances Ia +/-35 mA, S +/-1.35 mA/V, ri +/-150 ohm"}
+      ],
+      "tester": {"6N5S": null},
+      "model": "6N5S"
+    },
+    "6S2S": {
+      "kind": "triode",
+      "basing": "6S2S_basing",
+      "heater": [
+        {"uh": 6.3, "ih": 0.3, "between": [[2], [7]]}
+      ],
+      "names": [
+        {"name": "6С2С", "relation": "equivalent", "origin": "SU"},
+        {"name": "6J5GT", "relation": "equivalent", "origin": "US"},
+        {"name": "L63", "relation": "equivalent", "origin": "GB"}
+      ],
+      "related": [
+        {"tube": "6SN7", "relation": "similar"}
+      ],
+      "modes": [
+        {"class": null, "circuit": "single", "connection": "triode",
+         "ua": 250, "ug1": -8, "ia": 9, "s": 2.6, "mu": 20.5,
+         "source": {"url": "https://frank.pocnet.net/sheets/113/6/6S2S.pdf", "page": 1, "doc": "Soviet bilingual catalogue 6S2S, pp. 104-105 (publisher not printed)"},
+         "note": "electrical characteristics; tolerances Ia +/-3.5 mA, S +/-0.6 mA/V, mu printed as 20.5+2.5; the export leaflet gives Ia 5.5-12.5 mA, S 2.0-3.2 mA/V and mu 18-23 at -8 V without the anode voltage"},
+        {"class": null, "circuit": "single", "connection": "triode",
+         "ua": 90, "ug1": 0, "s": 3,
+         "source": {"url": "https://frank.pocnet.net/sheets/113/6/6S2S.pdf", "page": 1, "doc": "Soviet bilingual catalogue 6S2S, pp. 104-105 (publisher not printed)"},
+         "note": "S 3 +/-0.6 mA/V at Ug = 0, Ua = 90 V (footnote 2); Ia not printed"}
+      ],
+      "tester": {"6S2S": null},
+      "model": "6S2S"
+    },
+    "ECC35": {
+      "kind": "dual_triode",
+      "basing": "8BD",
+      "heater": [
+        {"uh": 6.3, "ih": 0.4, "between": [[7], [8]]}
+      ],
+      "names": [
+        {"name": "CV569", "relation": "equivalent", "origin": "GB"}
+      ],
+      "related": [
+        {"tube": "6SL7", "relation": "pin_compatible"}
+      ],
+      "modes": [
+        {"class": null, "circuit": "single", "connection": "triode",
+         "ua": 250, "ug1": -2.5, "ia": 2.3, "s": 2.0, "ri": 34, "mu": 68,
+         "source": {"url": "https://frank.pocnet.net/sheets/129/e/ECC35.pdf", "page": 1, "doc": "Mullard ECC35 issue 1, sheet code 1157 (undated)"},
+         "note": "each section; the typewritten Mullard sheet (code 1147) gives the same"}
+      ],
+      "tester": {"ECC35": null},
+      "model": "ECC35"
+    },
+    "PCC88": {
+      "kind": "dual_triode",
+      "basing": "ECC85_basing",
+      "heater": [
+        {"uh": 7.6, "ih": 0.3, "between": [[4], [5]]}
+      ],
+      "names": [
+        {"name": "7DJ8", "relation": "equivalent", "origin": "US"}
+      ],
+      "related": [
+        {"tube": "6DJ8", "relation": "pin_compatible"}
+      ],
+      "modes": [
+        {"class": null, "circuit": "single", "connection": "triode",
+         "ua": 90, "ug1": -1.3, "ia": 15, "s": 12.5, "mu": 33,
+         "source": {"url": "https://frank.pocnet.net/sheets/030/p/PCC88.pdf", "page": 6, "doc": "Philips PCC88, Electronic Tube Handbook sheets (1957-62)"},
+         "note": "each triode; typical characteristics, 1962 sheet; equivalent noise resistance 300 ohm; the 1957 tentative and 1958 sheets (pages 4-5) give the same"},
+        {"class": null, "circuit": "single", "connection": "triode",
+         "ua": 90, "ug1": -1.3, "ia": 15, "s": 12.5, "ri": 2.6, "mu": 33,
+         "source": {"url": "https://frank.pocnet.net/sheets/183/p/PCC88.pdf", "page": 2, "doc": "Tesla PCC88 (1960)"},
+         "note": "characteristic values; ri approx.; anode current below 1.2 mA at -4 V"}
+      ],
+      "tester": {"PCC88": null},
+      "model": "6DJ8"
+    },
+    "7027": {
+      "kind": "beam_tetrode",
+      "basing": "8HY",
+      "heater": [
+        {"uh": 6.3, "ih": 0.9, "between": [[2], [7]]}
+      ],
+      "names": [
+        {"name": "7027-A", "relation": "variant", "origin": "US"}
+      ],
+      "related": [
+        {"tube": "6L6", "relation": "similar"}
+      ],
+      "modes": [
+        {"class": "A1", "circuit": "single", "connection": "pentode",
+         "ua": 250, "ug2": 250, "ug1": -14, "ia": 72, "ig2": 5, "s": 6, "ri": 22.5,
+         "source": {"url": "https://frank.pocnet.net/sheets/049/7/7027.pdf", "page": 1, "doc": "RCA 7027, tentative data (1958)"},
+         "note": "characteristics, class A1 amplifier; ri approx.; RCA 7027-A (1959) gives the same"},
+        {"class": "AB1", "circuit": "push_pull", "connection": "pentode",
+         "ua": 330, "ug2": 330, "ug1": -24, "ia": 61, "ig2": 2.8, "ra": 4500, "pout": 31.5,
+         "thd": 1,
+         "computed": ["ia", "ig2"],
+         "source": {"url": "https://frank.pocnet.net/sheets/049/7/7027.pdf", "page": 2, "doc": "RCA 7027, tentative data (1958)"},
+         "note": "fixed bias, values for 2 tubes: ia and ig2 per tube without signal halved from 122 and 5.6 mA (184 and 18.5 mA at full signal)"},
+        {"class": "AB1", "circuit": "push_pull", "connection": "pentode",
+         "ua": 400, "ug2": 300, "ug1": -25, "ia": 51, "ig2": 3, "ra": 6600, "pout": 34,
+         "thd": 2,
+         "computed": ["ia", "ig2"],
+         "source": {"url": "https://frank.pocnet.net/sheets/049/7/7027.pdf", "page": 2, "doc": "RCA 7027, tentative data (1958)"},
+         "note": "fixed bias, values for 2 tubes: ia and ig2 per tube without signal halved from 102 and 6 mA (152 and 17 mA at full signal); RCA 7027-A (1959) gives the same"},
+        {"class": "AB1", "circuit": "push_pull", "connection": "pentode",
+         "ua": 450, "ug2": 350, "ug1": -30, "ia": 47.5, "ig2": 1.7, "ra": 6000, "pout": 50,
+         "thd": 1.5,
+         "computed": ["ia", "ig2"],
+         "source": {"url": "https://frank.pocnet.net/sheets/049/7/7027.pdf", "page": 2, "doc": "RCA 7027, tentative data (1958)"},
+         "note": "fixed bias, values for 2 tubes: ia and ig2 per tube without signal halved from 95 and 3.4 mA (194 and 19.2 mA at full signal); RCA 7027-A (1959) gives the same"},
+        {"class": "AB1", "circuit": "push_pull", "connection": "pentode",
+         "ua": 400, "ug2": 300, "rk": 200, "ia": 56, "ig2": 3.5, "ra": 6600, "pout": 32,
+         "thd": 2,
+         "computed": ["ia", "ig2"],
+         "source": {"url": "https://frank.pocnet.net/sheets/049/7/7027.pdf", "page": 2, "doc": "RCA 7027, tentative data (1958)"},
+         "note": "cathode bias, one 200 ohm resistor for the two tubes, bias not printed; ua and ug2 are the supply voltages; ia and ig2 per tube without signal halved from 112 and 7 mA (128 and 16 mA at full signal); RCA 7027-A (1959) gives the same"},
+        {"class": "AB1", "circuit": "push_pull", "connection": "pentode",
+         "ua": 380, "ug2": 380, "rk": 180, "ia": 69, "ig2": 2.8, "ra": 4500, "pout": 36,
+         "thd": 3.5,
+         "computed": ["ia", "ig2"],
+         "source": {"url": "https://frank.pocnet.net/sheets/049/7/7027.pdf", "page": 2, "doc": "RCA 7027, tentative data (1958)"},
+         "note": "cathode bias, one 180 ohm resistor for the two tubes, bias not printed; ua and ug2 are the supply voltages; ia and ig2 per tube without signal halved from 138 and 5.6 mA (170 and 20 mA at full signal); RCA 7027-A (1959) gives the same"},
+        {"class": "AB1", "circuit": "push_pull", "connection": "pentode",
+         "ua": 540, "ug2": 400, "ug1": -38, "ia": 50, "ig2": 2.5, "ra": 6500, "pout": 76,
+         "thd": 2,
+         "computed": ["ia", "ig2"],
+         "source": {"url": "https://frank.pocnet.net/sheets/049/7/7027A.pdf", "page": 2, "doc": "RCA 7027-A (1959)"},
+         "note": "7027-A only; fixed bias, values for 2 tubes: ia and ig2 per tube without signal halved from 100 and 5 mA (220 and 21.4 mA at full signal)"},
+        {"class": "AB1", "circuit": "push_pull", "connection": "pentode",
+         "ua": 425, "ug2": 425, "rk": 200, "ia": 75, "ig2": 4, "ra": 3800, "pout": 44,
+         "thd": 4,
+         "computed": ["ia", "ig2"],
+         "source": {"url": "https://frank.pocnet.net/sheets/049/7/7027A.pdf", "page": 2, "doc": "RCA 7027-A (1959)"},
+         "note": "7027-A only; cathode bias, one 200 ohm resistor for the two tubes, bias not printed; ua and ug2 are the supply voltages; ia and ig2 per tube without signal halved from 150 and 8 mA (196 and 20 mA at full signal)"},
+        {"class": "AB1", "circuit": "push_pull", "connection": "ultralinear",
+         "tap": 43, "ua": 410, "rk": 220, "ia": 67, "ra": 8000, "pout": 24, "thd": 1.6,
+         "computed": ["ia"],
+         "source": {"url": "https://frank.pocnet.net/sheets/049/7/7027A.pdf", "page": 3, "doc": "RCA 7027-A (1959)"},
+         "note": "7027-A only; the taps give grid 2 43 % of the plate signal voltage; one 220 ohm resistor for the two tubes, bias not printed; ua is the supply voltage; ia is the cathode current per tube without signal, halved from 134 mA"}
+      ],
+      "tester": {},
+      "model": "6L6"
+    }
+  }
+}

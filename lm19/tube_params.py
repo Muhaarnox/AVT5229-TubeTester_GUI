@@ -1,23 +1,26 @@
 """Reference tube parameter database for SPICE model generation.
 
-Loads tube parameters from config/tube_params.json and provides lookup
-by tube type string (as used in lamps.json).
+Loads tube parameters from config/tube_params.json and provides lookup by
+the name of a tube. The file holds the sets only; which tube a name means
+and which set that tube uses is said once, in the tube catalogue
+(``names``, ``tester`` and ``model`` of a tube there).
 
 The database contains:
   - Koren model parameters (mu, ex, kg1, kp, kvb, [kg2]) for fitting
   - Interelectrode capacitances (ccg, cgp, ccp) in pF
   - Grid current model resistor (rgi) in ohms
-  - Contact potential (vct) in volts
   - Topology (triode/pentode)
 
-Name resolution from lamps.json type codes:
-  - Compact names from lamps.json: "ECC81", "PCL86T", "ECC832_1"
-  - Firmware-emitted suffix form (from UART): "ECC81_G11" → "ECC81"
-  - Handle combo tube sections: "PCL86T" or "PCL86TJ12" → "PCL86_triode"
-  - Match by primary key or alias: "ECC81" → found via 12AT7 aliases
-  - Special section map: "ECC832_1" → "12AT7"
+A name is resolved in this order:
+  - the key of a set: "12AT7", "PCL86_triode"
+  - a tester entry of the catalogue: "PCL86T", "ECC832_1" → "12AU7"
+  - any name of a catalogue tube, in any spelling: "ECC81" → "12AT7"
+  - the firmware-emitted form with a socket suffix (from UART):
+    "ECC81_G11" → "ECC81", "PCL86TJ12" → "PCL86_triode"
+  - the name without a trailing letter of its version: "12AX7A" → "12AX7"
 
-Sources: Norman Koren tube.lib, published datasheets, community models.
+Sources: Norman Koren tube.lib, Reefman TubeLib.inc, Tube_IM.lib,
+published datasheets (each set names its own).
 """
 
 
@@ -27,13 +30,25 @@ import json
 import logging
 import re
 import threading
-from dataclasses import dataclass
+from dataclasses import MISSING, dataclass, field, fields
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple, Type, TypeVar
 
-from lm19.constants import TOPOLOGY_PENTODE, TOPOLOGY_TRIODE
+from lm19.constants import (
+    MODEL_TYPE_DEMPWOLF,
+    MODEL_TYPE_KOREN,
+    MODEL_TYPE_REEFMAN,
+    MODEL_TYPES,
+    TOPOLOGY_PENTODE,
+    TOPOLOGY_TRIODE,
+)
+from lm19.tube_catalog import borrowed_model, catalogue, index_tester_entries
+from lm19.tube_search import spellings
 
 log = logging.getLogger(__name__)
+
+# The resistor in series with the grid, ohms, of a set that names none.
+DEFAULT_RGI_OHM = 2000
 
 # Lazy-init guard for ``_db`` / ``_lookup``. Without this lock, concurrent
 # first-time callers of ``lookup_tube`` would race on the ``if _db is None``
@@ -67,6 +82,10 @@ class DempwolfParams:
 
     Triode only:
         Kvb_t               — Region A correction (V²)
+        Kw                  — growth of the width of the cut-off bend with
+                              the anode voltage (V/V): the width is
+                              1/C + Kw·Va. Zero is the published triode,
+                              whose bend has one width everywhere
 
     Pentode / beam tetrode:
         Kvb, Kvb1, Kn       — knee shape
@@ -88,8 +107,9 @@ class DempwolfParams:
     Gg: float
     xi: float
     Cg: float
-    # Triode Region A
+    # Triode: Region A, the bend that widens with the anode voltage
     Kvb_t: float = 300.0
+    Kw: float = 0.0
     # Pentode knee
     Kvb: float = 24.0
     Kvb1: float = 0.0
@@ -110,6 +130,27 @@ class DempwolfParams:
     svar: float = 0.0
 
 
+# The variants of the Reefman model, by the names of TubeLib.inc, and what
+# each adds to the common core. The kernel and the SPICE writer choose their
+# equations by these sets: written out at both, they could differ.
+REEFMAN_PENTHODE_D = "PenthodeD"
+REEFMAN_PENTHODE_DE = "PenthodeDE"
+REEFMAN_PENTHODE_VD = "PenthodeVD"
+REEFMAN_PENTHODE_VDE = "PenthodeVDE"
+REEFMAN_BTETRODE_D = "BTetrodeD"
+REEFMAN_BTETRODE_DE = "BTetrodeDE"
+REEFMAN_TYPES = frozenset({
+    REEFMAN_PENTHODE_D, REEFMAN_PENTHODE_DE, REEFMAN_PENTHODE_VD,
+    REEFMAN_PENTHODE_VDE, REEFMAN_BTETRODE_D, REEFMAN_BTETRODE_DE})
+# exp(-(β·Va)^1.5) between the anode and the screen; the others 1/(1+β·Va)
+REEFMAN_EXPONENTIAL = frozenset({
+    REEFMAN_PENTHODE_DE, REEFMAN_PENTHODE_VDE, REEFMAN_BTETRODE_DE})
+# secondary emission: beam tetrodes
+REEFMAN_BEAM = frozenset({REEFMAN_BTETRODE_D, REEFMAN_BTETRODE_DE})
+# two cathode sections blended: variable mu
+REEFMAN_VARIABLE_MU = frozenset({REEFMAN_PENTHODE_VD, REEFMAN_PENTHODE_VDE})
+
+
 @dataclass
 class ReefmanParams:
     """Reefman (Derk/DerkE) model parameters.
@@ -126,7 +167,7 @@ class ReefmanParams:
     Variable-mu (PenthodeVD/PenthodeVDE only):
         mu_b, ex_b, svar           — second cathode section blend
     """
-    type: str       # "BTetrodeD", "BTetrodeDE", "PenthodeD", etc.
+    type: str       # one of REEFMAN_TYPES
     # Core
     mu: float
     ex: float
@@ -149,6 +190,13 @@ class ReefmanParams:
     ex_b: Optional[float] = None
     svar: float = 0.0
 
+    def __post_init__(self) -> None:
+        """A name outside the list would be computed as the plain pentode,
+        without a word."""
+        if self.type not in REEFMAN_TYPES:
+            raise ValueError(f"unknown Reefman variant {self.type!r}; one of "
+                             f"{', '.join(sorted(REEFMAN_TYPES))}")
+
 
 @dataclass
 class TubeCaps:
@@ -157,7 +205,8 @@ class TubeCaps:
     Triodes use:  ccg, cgp, ccp  (3 values)
     Pentodes use: ccg1, ccg2, cpg1, cg1g2, ccp  (5 values)
 
-    Source: TubeLib.inc (tubedata.org).
+    Pentode values are those of the pentode connection: ccg1 is grid 1 to
+    all but the anode, the screen among them.
     """
     # Triode (cathode-grid, grid-plate, cathode-plate)
     ccg: float = 0.0
@@ -169,26 +218,40 @@ class TubeCaps:
     cg1g2: float = 0.0
     # Shared: cathode-plate
     ccp: float = 0.0
+    # The document they are printed in, with its page and address
+    source: str = ""
 
 
 @dataclass
 class TubeRefParams:
     """Complete reference parameters for a tube type."""
     name: str
-    aliases: List[str]
     topology: str          # "triode" or "pentode"
     koren: Optional[KorenParams] = None
     dempwolf: Optional[DempwolfParams] = None
     reefman: Optional[ReefmanParams] = None
     caps: Optional[TubeCaps] = None
-    rgi: int = 2000        # grid current resistor, ohms
-    vct: float = 0.0       # contact potential, V
+    # of a pentode with its screen on the anode, where a data sheet prints
+    # them: ccg, cgp and ccp, as of a triode
+    caps_tied: Optional[TubeCaps] = None
+    rgi: int = DEFAULT_RGI_OHM    # grid current resistor, ohms
     source: str = ""
+    # where the numbers of each model are from, by its kind
+    model_sources: Dict[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class _Named:
+    """What a name stands for: the key of a set and, where it was not the
+    key itself that was named, the catalogue tube the name belongs to."""
+
+    set_key: str
+    tube: Optional[str] = None
 
 
 # Module-level cache
 _db: Optional[Dict[str, TubeRefParams]] = None
-_lookup: Optional[Dict[str, str]] = None  # normalized name → primary key
+_lookup: Optional[Dict[str, _Named]] = None  # spelling of a name → what it stands for
 
 
 def _resolve_config_path() -> Path:
@@ -196,110 +259,83 @@ def _resolve_config_path() -> Path:
     return Path(__file__).resolve().parents[1] / "config" / "tube_params.json"
 
 
-def _load_tube_entry(key: str, item: Dict, db: Dict[str, TubeRefParams],
-                     lookup: Dict[str, str]) -> None:
-    """Build one TubeRefParams from its JSON dict and index it.
+def _an_object(value: object, what: str) -> Dict:
+    """An object of the file; ``TypeError`` for whatever else a slip has
+    left in its place."""
+    if not isinstance(value, dict):
+        raise TypeError(f"{what}: an object expected, got {type(value).__name__}")
+    return value
+
+
+def _caps(data: Optional[Dict]) -> Optional[TubeCaps]:
+    """The capacitances of one block of the file; ``None`` without it."""
+    if not data:
+        return None
+    _an_object(data, "the capacitances")
+    values = {f.name: data.get(f.name, 0.0) for f in fields(TubeCaps) if f.name != "source"}
+    return TubeCaps(**values, source=data.get("_source", ""))
+
+
+_Numbers = TypeVar("_Numbers", KorenParams, DempwolfParams, ReefmanParams)
+
+
+def _numbers_of(cls: Type[_Numbers], data: Optional[Dict]) -> Optional[_Numbers]:
+    """The numbers of one model of a set; ``None`` without them. What the
+    class has no default for has to be there (``KeyError``)."""
+    if not data:
+        return None
+    return cls(**{f.name: data[f.name] if f.default is MISSING else data.get(f.name, f.default)
+                  for f in fields(cls)})
+
+
+def _load_tube_entry(key: str, item: Dict, db: Dict[str, TubeRefParams]) -> None:
+    """Build one TubeRefParams from its JSON dict.
 
     Raises KeyError/TypeError/ValueError on an incomplete or typo'd
-    entry — the caller skips that tube with a WARNING (ML-fix: one bad
-    hand-edited record must not take down the whole reference DB).
+    entry — the caller skips that tube with a WARNING: one bad
+    hand-edited record must not take down the whole reference DB.
     """
-    koren_data = item.get("koren")
-    koren = None
-    if koren_data:
-        koren = KorenParams(
-            mu=koren_data["mu"],
-            ex=koren_data["ex"],
-            kg1=koren_data["kg1"],
-            kp=koren_data["kp"],
-            kvb=koren_data["kvb"],
-            kg2=koren_data.get("kg2"),
-        )
+    _an_object(item, "the set")
+    koren = _numbers_of(KorenParams, item.get(MODEL_TYPE_KOREN))
+    dempwolf = _numbers_of(DempwolfParams, item.get(MODEL_TYPE_DEMPWOLF))
+    reefman = _numbers_of(ReefmanParams, item.get(MODEL_TYPE_REEFMAN))
 
-    demp_data = item.get("dempwolf")
-    dempwolf = None
-    if demp_data:
-        dempwolf = DempwolfParams(
-            mu=demp_data["mu"],
-            G=demp_data["G"],
-            gamma=demp_data["gamma"],
-            C=demp_data["C"],
-            Gg=demp_data["Gg"],
-            xi=demp_data["xi"],
-            Cg=demp_data["Cg"],
-            Kvb_t=demp_data.get("Kvb_t", 300.0),
-            Kvb=demp_data.get("Kvb", 24.0),
-            Kvb1=demp_data.get("Kvb1", 0.0),
-            Kn=demp_data.get("Kn", 1.0),
-            fg2=demp_data.get("fg2", 0.0),
-            A=demp_data.get("A", 0.0),
-            sigma=demp_data.get("sigma", 0.0),
-            Ks=demp_data.get("Ks", 4.0),
-            lam=demp_data.get("lam", 1.0),
-            nu=demp_data.get("nu", 2.0),
-            w=demp_data.get("w", 0.0),
-            mu_b=demp_data.get("mu_b"),
-            gamma_b=demp_data.get("gamma_b"),
-            svar=demp_data.get("svar", 0.0),
-        )
+    # (numbers that name no source of their own are from where the set is)
+    sources = {MODEL_TYPE_KOREN: item.get("source", "")}
+    sources.update({kind: item[kind]["_source"]
+                    for kind in (MODEL_TYPE_DEMPWOLF, MODEL_TYPE_REEFMAN)
+                    if (item.get(kind) or {}).get("_source")})
 
-    reef_data = item.get("reefman")
-    reefman = None
-    if reef_data:
-        reefman = ReefmanParams(
-            type=reef_data["type"],
-            mu=reef_data["mu"],
-            ex=reef_data["ex"],
-            kg1=reef_data["kg1"],
-            kg2=reef_data["kg2"],
-            kp=reef_data["kp"],
-            kvb=reef_data["kvb"],
-            als=reef_data["als"],
-            be=reef_data["be"],
-            A=reef_data["A"],
-            Sc=reef_data.get("Sc", 0.0),
-            ap=reef_data.get("ap", 0.0),
-            w=reef_data.get("w", 0.0),
-            nu=reef_data.get("nu", 0.0),
-            lam=reef_data.get("lam", 1.0),
-            mu_b=reef_data.get("mu_b"),
-            ex_b=reef_data.get("ex_b"),
-            svar=reef_data.get("svar", 0.0),
-        )
-
-    caps_data = item.get("caps_pF")
-    caps = None
-    if caps_data:
-        ccp_val = caps_data.get("ccp", 0.0)
-        caps = TubeCaps(
-            ccg=caps_data.get("ccg", 0.0),
-            cgp=caps_data.get("cgp", 0.0),
-            ccg1=caps_data.get("ccg1", 0.0),
-            ccg2=caps_data.get("ccg2", 0.0),
-            cpg1=caps_data.get("cpg1", 0.0),
-            cg1g2=caps_data.get("cg1g2", 0.0),
-            ccp=ccp_val,
-        )
-
-    entry = TubeRefParams(
+    db[key] = TubeRefParams(
         name=key,
-        aliases=item.get("aliases", []),
         topology=item.get("topology", TOPOLOGY_TRIODE),
         koren=koren,
         dempwolf=dempwolf,
         reefman=reefman,
-        caps=caps,
-        rgi=item.get("rgi", 2000),
-        vct=item.get("vct", 0.0),
+        caps=_caps(item.get("caps_pF")),
+        caps_tied=_caps(item.get("caps_pF_triode_connected")),
+        rgi=item.get("rgi", DEFAULT_RGI_OHM),
         source=item.get("source", ""),
+        model_sources=sources,
     )
-    db[key] = entry
 
-    # Index: primary key and all aliases → primary key (uppercase)
-    lookup[key.upper()] = key
-    for alias in entry.aliases:
-        lookup[alias.upper()] = key
 
+def _index_names(db: Dict[str, TubeRefParams]) -> Dict[str, _Named]:
+    """Every spelling of every name that finds a set. The key of a set
+    wins over a tester entry, that over the other names of a tube."""
+    cat = catalogue()
+    entries = index_tester_entries(cat)
+    named: List[Tuple[str, _Named]] = [(key, _Named(key)) for key in db]
+    named += [(entry, _Named(link.model, link.tube))
+              for entry, link in entries.items() if link.model in db]
+    named += [(name, _Named(tube.model, tube.key))
+              for tube in cat.tubes.values() if tube.model in db
+              for name in (tube.key, *(known.name for known in tube.names))]
+    index: Dict[str, _Named] = {}
+    for name, meant in named:
+        for spelling in spellings(name, cat.search):
+            index.setdefault(spelling, meant)
+    return index
 
 
 def _load_db() -> None:
@@ -313,52 +349,45 @@ def _load_db() -> None:
     """
     global _db, _lookup
     db: Dict[str, TubeRefParams] = {}
-    lookup: Dict[str, str] = {}
 
     config_path = _resolve_config_path()
     if not config_path.exists():
         log.warning("tube_params.json not found at %s", config_path)
         # Publish empty dicts so subsequent calls don't re-attempt the load.
+        _lookup = {}
         _db = db
-        _lookup = lookup
         return
 
     try:
-        data = json.loads(config_path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError, UnicodeDecodeError) as exc:
-        # tube_params.json is hand-edited (curated datasheet data) — a typo used to crash lookup_tube with a raw
-        # exception AND retry the load on every subsequent lookup because
-        # _db stayed None (ML: tube_params.py:218). Degrade loudly to an
-        # empty reference DB instead.
+        data = _an_object(json.loads(config_path.read_text(encoding="utf-8")), "the file")
+        tubes = _an_object(data.get("tubes", {}), "tubes")
+    except (json.JSONDecodeError, OSError, UnicodeDecodeError, TypeError) as exc:
+        # tube_params.json is hand-edited (curated datasheet data): a typo
+        # must neither crash lookup_tube with a raw exception nor leave _db
+        # None, to be loaded anew on every lookup. Degrade loudly to an empty
+        # reference DB instead.
         log.warning("Failed to load %s: %s — reference params disabled",
                     config_path, exc)
+        _lookup = {}
         _db = db
-        _lookup = lookup
         return
-    tubes = data.get("tubes", {})
-    section_map = data.get("section_map", {})
 
     for key, item in tubes.items():
         if key.startswith("_"):
             continue
         try:
-            _load_tube_entry(key, item, db, lookup)
+            _load_tube_entry(key, item, db)
         except (KeyError, TypeError, ValueError) as exc:
             # Incomplete/typo'd hand-edited entry: skip THIS tube loudly,
             # keep the rest of the reference DB usable.
             log.warning("Skipping tube entry %r in tube_params.json: %s",
                         key, exc)
 
-    # Index section_map entries
-    for section_key, target in section_map.items():
-        if not section_key.startswith("_"):
-            lookup[section_key.upper()] = target
-
     # Atomic publication: assign the fully-built dicts to module-level
-    # bindings only now. Other threads that pass the ``_db is None``
-    # check after this point see complete data.
+    # bindings only now, ``_db`` last: it is what other threads check, so
+    # a thread that sees it sees the names too.
+    _lookup = _index_names(db)
     _db = db
-    _lookup = lookup
     log.info("Loaded %d tube reference entries from %s", len(_db), config_path)
 
 
@@ -386,6 +415,11 @@ _SUFFIX_RE = re.compile(
     r'^(.{3,}?)_*([TPUD]?)([A-J]\d{1,2})$'
     #  base(≥3)  section  panel+num
 )
+# The letter a maker puts after the name for a version of the tube (12AX7A,
+# EL34B, ECC83S). Not a P: no maker marks a version with it, and it ends the
+# Soviet names of the tubes in a miniature bulb, which are tubes of their own
+# — 6J4P is another pentode than the 6J4.
+_VERSION_LETTER_RE = re.compile(r"[A-OQ-Z]$")
 _COMBO_SHORT_RE = re.compile(r'^(PCL86|ECL86|ECL82|PCL82|PCL85)([TP])$')
 
 # Known combo tube prefixes with separate triode/pentode sections
@@ -435,81 +469,116 @@ def _extract_base_type(lamp_type: str) -> str:
     if len(panel_code) >= 2 and panel_code[1] in "12":
         section_num = panel_code[1]
         section_key = f"{base}_{section_num}"
-        # Only use section key if it's in the section_map
-        _ensure_loaded()
-        if section_key.upper() in _lookup:
+        # Only a section the catalogue's tester entries know
+        if _named(section_key) is not None:
             return section_key
 
     return base
 
 
-# ---------- Public API ---------------------------------------------------
-
-def lookup_tube(lamp_type: str) -> Optional[TubeRefParams]:
-    """Look up reference parameters for a tube type.
-
-    Args:
-        lamp_type: tube type string from lamps.json (e.g. "ECC81_G11")
-
-    Returns:
-        TubeRefParams or None if not found.
-    """
+def _named(name: str) -> Optional[_Named]:
+    """What *name*, as it is written, stands for."""
     _ensure_loaded()
+    for spelling in spellings(name, catalogue().search):
+        meant = _lookup.get(spelling)
+        if meant is not None:
+            return meant
+    return None
 
-    # ML-070: try the FULL name first — the suffix regex in
+
+def _resolve(lamp_type: str) -> Optional[_Named]:
+    """What a tube type stands for, in the order of the module docstring."""
+    # The FULL name first — the suffix regex in
     # _extract_base_type false-positives on legitimate names ending in
     # [A-J]+digit(s) ("RCA 2A3" → "RCA 2", "12BH7" → "12B"), which made
-    # such aliases unfindable. A name that resolves as-is is never mangled.
-    key = _lookup.get(lamp_type.upper())
-    if key and key in _db:
-        return _db[key]
-
+    # such names unfindable. A name that resolves as-is is never mangled.
+    meant = _named(lamp_type)
+    if meant is not None:
+        return meant
     base = _extract_base_type(lamp_type)
-
-    # Try direct lookup
-    key = _lookup.get(base.upper())
-    if key and key in _db:
-        return _db[key]
-
-    # Try without trailing digits/letters (e.g. "6V6S" → "6V6")
-    stripped = re.sub(r'[A-Z]$', '', base)
-    if stripped != base:
-        key = _lookup.get(stripped.upper())
-        if key and key in _db:
-            return _db[key]
-
+    for name in dict.fromkeys((base, _VERSION_LETTER_RE.sub("", base))):
+        meant = _named(name)
+        if meant is not None:
+            return meant
     log.debug("No reference params found for '%s' (base='%s')", lamp_type, base)
     return None
 
 
-def get_koren_initial(lamp_type: str) -> Optional[KorenParams]:
-    """Get Koren parameter initial guess for fitting.
+# ---------- Public API ---------------------------------------------------
 
-    Returns KorenParams or None if not available.
+def lookup_tube(lamp_type: str) -> Optional[TubeRefParams]:
+    """Reference parameters of a tube by any of its names.
+
+    Args:
+        lamp_type: a name of the tube — a lamps.json type, the form the
+            firmware sends ("ECC81_G11"), any name of the catalogue
+
+    Returns:
+        TubeRefParams or None if not found.
     """
-    ref = lookup_tube(lamp_type)
-    return ref.koren if ref else None
+    meant = _resolve(lamp_type)
+    return _db[meant.set_key] if meant is not None else None
 
 
-def get_caps(lamp_type: str) -> Optional[TubeCaps]:
-    """Get interelectrode capacitances.
+def reference_borrowed_from(lamp_type: str) -> Optional[str]:
+    """The tube whose reference set stands in for *lamp_type*, which has
+    none of its own; ``None`` when the set is the tube's own, or there is
+    no set at all (:func:`lookup_tube` tells the two apart)."""
+    meant = _resolve(lamp_type)
+    if meant is None:
+        return None
+    cat = catalogue()
+    return borrowed_model(cat.tubes.get(meant.tube or ""), meant.set_key, cat)
 
-    Returns TubeCaps or None if not available.
-    """
-    ref = lookup_tube(lamp_type)
-    return ref.caps if ref else None
+
+def catalogue_tube_of(lamp_type: str) -> Optional[str]:
+    """The key of the catalogue tube a name belongs to, whether the set that
+    draws it is its own or another tube's; ``None`` for an unknown name."""
+    meant = _resolve(lamp_type)
+    return (meant.tube or meant.set_key) if meant is not None else None
 
 
-def get_topology(lamp_type: str) -> str:
-    """Get tube topology ('triode' or 'pentode').
+def tube_of_reference_model(model: object) -> Optional[str]:
+    """The tube whose reference model *model* is, told by its numbers;
+    ``None`` for a model fitted to a measurement — that one is of the tube
+    measured, whatever it is called."""
+    ref = lookup_tube(str(getattr(model, "name", "") or ""))
+    if ref is None:
+        return None
+    for kind in MODEL_TYPES:            # a model keeps its numbers under its kind
+        numbers = getattr(model, kind, None)
+        if numbers is not None:
+            return ref.name if numbers == getattr(ref, kind) else None
+    return None
 
-    Returns 'triode' if not found (safe default).
-    """
-    ref = lookup_tube(lamp_type)
-    return ref.topology if ref else TOPOLOGY_TRIODE
+
+def origin_of_reference_model(model: object) -> Optional[str]:
+    """Where the numbers of a reference model are from, as the reference
+    says; ``None`` for a model fitted to a measurement."""
+    key = tube_of_reference_model(model)
+    if key is None:
+        return None
+    return _db[key].model_sources.get(getattr(model, "model_type", ""), "")
+
+
+def names_of_set(key: str) -> List[str]:
+    """The names of the catalogue tubes whose own set *key* is, the key
+    first: what else the tube may be called in another database."""
+    names = [key]
+    for tube in catalogue().tubes.values():
+        if tube.model == key == tube.key:
+            names += [known.name for known in tube.names]
+    return list(dict.fromkeys(names))
 
 
 def list_tubes() -> List[str]:
     """Return list of all primary tube type keys in the database."""
     _ensure_loaded()
     return [k for k in _db.keys() if not k.startswith("_")]
+
+
+def tubes_with_a_set_of(kind: str) -> List[str]:
+    """... of those that have the numbers of one of the models (``MODEL_TYPES``:
+    a set keeps them under its name)."""
+    return [name for name in list_tubes()
+            if getattr(lookup_tube(name), kind, None) is not None]

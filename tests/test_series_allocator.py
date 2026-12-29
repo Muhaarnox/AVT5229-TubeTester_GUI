@@ -2,25 +2,13 @@
 
 from unittest.mock import MagicMock
 
-from app.plot_manager import PlotManager
+from tests._plots import plot_manager
 
 
 def _make_pm():
-    """Create a minimal PlotManager without Qt widgets."""
-    pm = object.__new__(PlotManager)
-    pm.points = []
-    pm.series_labels = {}
-    pm.series_colors = {}
-    pm.series_ug2_track = {}
-    pm.series_models = {}
-    pm.series_grids = {}
-    pm.is_triode = False
-    pm.legend_hidden = False
-    pm.current_curve_points = []
-    pm.labeled_ug1 = set()
-    pm.renderer = MagicMock()
+    pm = plot_manager()
     pm.renderer.ug2_cluster_thr = 5.0
-    pm.w = {}
+    pm.render_all = pm._render_transfer = pm._render_curves = MagicMock()
     return pm
 
 
@@ -59,12 +47,12 @@ class TestAllocateSeriesId:
         ]
         pm.series_labels[1] = "test"
         # After remove, id 1 becomes available again
-        pm.remove_series(1)
+        pm.clear_series([1])
         assert pm.allocate_series_id() == 1
 
 
-class TestRemoveSeries:
-    """remove_series cleans up all traces."""
+class TestClearSeries:
+    """... takes every trace of a series with it."""
 
     def test_removes_points(self):
         pm = _make_pm()
@@ -79,7 +67,7 @@ class TestRemoveSeries:
         pm.series_models[1] = MagicMock()
         pm.series_grids[1] = MagicMock()
 
-        pm.remove_series(1)
+        pm.clear_series([1])
 
         assert len(pm.points) == 1
         assert pm.points[0]["series_id"] == 0
@@ -90,8 +78,14 @@ class TestRemoveSeries:
         assert 1 not in pm.series_grids
 
     def test_remove_nonexistent_is_safe(self):
+        """A series that is not there takes nothing with it."""
         pm = _make_pm()
-        pm.remove_series(99)  # should not raise
+        kept = {"ua": 100, "ug1": -2, "ia": 5, "series_id": 1}
+        pm.points = [dict(kept)]
+        pm.series_labels[1] = "test"
+        pm.clear_series([99])
+        assert pm.points == [kept]
+        assert pm.series_labels == {1: "test"}
 
     def test_preserves_other_series(self):
         pm = _make_pm()
@@ -102,7 +96,7 @@ class TestRemoveSeries:
         pm.series_labels[1] = "A"
         pm.series_labels[2] = "B"
 
-        pm.remove_series(1)
+        pm.clear_series([1])
 
         assert len(pm.points) == 1
         assert pm.points[0]["series_id"] == 2

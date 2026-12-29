@@ -1,7 +1,6 @@
 """Parse TubeLib.inc and add Reefman params + capacitances to tube_params.json.
 
-One-shot script:
-    cd d:/work/AVR/AVT5229/lm19_app
+One-shot script, run from the application folder:
     py tools/parse_tubelib.py              # dry-run (shows what would change)
     py tools/parse_tubelib.py --apply      # writes tube_params.json
 
@@ -19,6 +18,8 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from lm19.io_utils import write_json  # noqa: E402  (needs ROOT on sys.path)
+from lm19.tube_params import names_of_set  # noqa: E402
+from lm19.constants import MODEL_TYPE_REEFMAN, TOPOLOGY_PENTODE, TOPOLOGY_TRIODE
 
 TUBELIB = ROOT / "external_sources" / "data" / "TubeLib.inc"
 TUBE_PARAMS = ROOT / "config" / "tube_params.json"
@@ -193,15 +194,22 @@ def build_name_index(entries: list) -> dict:
                 combo_mapped = base[:-len(suffix)] + replacement
                 break
 
-        key = (base, "triode" if is_triode else "pentode")
+        key = (base, TOPOLOGY_TRIODE if is_triode else TOPOLOGY_PENTODE)
         index[key] = (subckt_name, model_type, params)
 
         # Also index under combo-mapped name
         if combo_mapped:
-            key2 = (combo_mapped, "triode" if is_triode else "pentode")
+            key2 = (combo_mapped, TOPOLOGY_TRIODE if is_triode else TOPOLOGY_PENTODE)
             index[key2] = (subckt_name, model_type, params)
 
     return index
+
+
+def _set_by_name(tubes: dict) -> dict:
+    """Upper-case name -> the entry it belongs to, by the names the tube
+    catalogue gives the tube of each set."""
+    return {name.upper(): key for key in tubes if not key.startswith("_")
+            for name in names_of_set(key)}
 
 
 def match_to_tube_params(index: dict, tube_params: dict) -> dict:
@@ -212,14 +220,7 @@ def match_to_tube_params(index: dict, tube_params: dict) -> dict:
     tubes = tube_params.get("tubes", {})
     updates = {}
 
-    # Build alias -> primary_name mapping
-    alias_map = {}
-    for name, entry in tubes.items():
-        if name.startswith("_"):
-            continue
-        alias_map[name.upper()] = name
-        for alias in entry.get("aliases", []):
-            alias_map[alias.upper()] = name
+    alias_map = _set_by_name(tubes)
 
     for (base_name, variant), (subckt_name, model_type, params) in index.items():
         # Try to find matching tube in tube_params.json
@@ -233,20 +234,20 @@ def match_to_tube_params(index: dict, tube_params: dict) -> dict:
             continue
 
         entry = tubes[primary]
-        topology = entry.get("topology", "triode")
+        topology = entry.get("topology", TOPOLOGY_TRIODE)
 
         if primary not in updates:
             updates[primary] = {}
 
-        if variant == "pentode" and topology == "pentode":
+        if variant == TOPOLOGY_PENTODE and topology == TOPOLOGY_PENTODE:
             # Pentode model -> reefman params
             updates[primary]["reefman"] = extract_reefman_params(model_type, params)
             caps = extract_caps_pentode(params)
             if caps:
                 updates[primary]["caps_pF_pentode"] = caps
-        elif variant == "triode":
+        elif variant == TOPOLOGY_TRIODE:
             # Triode or triode-strapped -> caps only (Koren triode params already exist)
-            if topology == "triode":
+            if topology == TOPOLOGY_TRIODE:
                 caps = extract_caps_triode(params)
                 if caps:
                     updates[primary]["caps_pF_triode"] = caps
@@ -267,7 +268,7 @@ def apply_updates(tube_params: dict, updates: dict, dry_run: bool = True) -> Non
         entry = tubes[name]
 
         # Add reefman params
-        if "reefman" in upd:
+        if MODEL_TYPE_REEFMAN in upd:
             reefman = upd["reefman"]
             reefman["_source"] = "TubeLib.inc (ExtractModel, Reefman 2016)"
             if dry_run:
@@ -293,7 +294,7 @@ def apply_updates(tube_params: dict, updates: dict, dry_run: bool = True) -> Non
                         entry["caps_pF"] = existing
 
         # Add RGI if not present
-        if "reefman" in upd and "RGI" not in entry:
+        if MODEL_TYPE_REEFMAN in upd and "RGI" not in entry:
             rgi = upd["reefman"].get("RGI", 2000)
             # RGI is in the raw params, not in extracted reefman
             pass  # already in tube_params as "rgi"
@@ -337,13 +338,7 @@ def main():
     # Show unmatched pentode/tetrode entries
     matched_bases = set()
     tubes = tube_params.get("tubes", {})
-    alias_map = {}
-    for name, entry in tubes.items():
-        if name.startswith("_"):
-            continue
-        alias_map[name.upper()] = name
-        for alias in entry.get("aliases", []):
-            alias_map[alias.upper()] = name
+    alias_map = _set_by_name(tubes)
 
     for (base_name, variant), _ in index.items():
         if alias_map.get(base_name.upper()):
@@ -351,7 +346,7 @@ def main():
 
     unmatched = []
     for (base_name, variant), (subckt_name, model_type, _) in index.items():
-        if base_name not in matched_bases and variant == "pentode":
+        if base_name not in matched_bases and variant == TOPOLOGY_PENTODE:
             unmatched.append((base_name, model_type))
 
     if unmatched:

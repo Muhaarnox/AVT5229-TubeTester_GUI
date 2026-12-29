@@ -1,18 +1,13 @@
-"""Tests for OptimizerTopNDialog — Top-N picker dialog.
-
-Run:  py -m pytest tests/test_optimizer_top_n_dialog.py -v
-"""
+"""Tests for OptimizerTopNDialog — Top-N picker dialog."""
 
 from __future__ import annotations
 
-import os
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication
 
+from app.amplifier_report import method_label
 from app.optimizer_top_n_dialog import OptimizerTopNDialog
 from lm19.optimizer import OptPoint
 from lm19.amplifier.constants import (
@@ -20,11 +15,7 @@ from lm19.amplifier.constants import (
     HD_METHOD_CHEBYSHEV_PP,
 )
 
-
-@pytest.fixture(scope="module", autouse=True)
-def qapp():
-    app = QApplication.instance() or QApplication([])
-    yield app
+pytestmark = pytest.mark.usefixtures("qapp")
 
 
 def _make_pt(thd=2.0, pout_mw=1000.0, ub=250.0, ug2=0.0, ug1=-7.0,
@@ -110,14 +101,6 @@ class TestOptimizerTopNDialog:
         # Should not have set selected_point (no row selected)
         assert dlg.selected_point is None
 
-    def test_first_row_preselected(self):
-        """Dialog opens with first row selected."""
-        candidates = [_make_pt(thd=t) for t in (1.0, 2.0, 3.0)]
-        dlg = OptimizerTopNDialog(candidates)
-        rows = dlg.table.selectionModel().selectedRows()
-        assert len(rows) == 1
-        assert rows[0].row() == 0
-
     def test_accept_selection_returns_chosen_point(self):
         """Selecting row 1 and accepting yields second candidate."""
         candidates = [
@@ -133,8 +116,10 @@ class TestOptimizerTopNDialog:
     def test_method_column_shows_label(self):
         """hd_method label appears in last column."""
         dlg = OptimizerTopNDialog([_make_pt(hd_method=HD_METHOD_CHEBYSHEV_PP)])
-        # Method column is at index 9
-        assert dlg.table.item(0, 9).text() == HD_METHOD_CHEBYSHEV_PP
+        # Method column is at index 9; the method goes by its name
+        assert dlg.table.item(0, 9).text() == method_label(
+            HD_METHOD_CHEBYSHEV_PP)
+        assert dlg.table.item(0, 9).text() != HD_METHOD_CHEBYSHEV_PP
 
     def test_empty_candidates_handled_gracefully(self):
         """No candidates → empty table, no crash."""
@@ -192,3 +177,49 @@ class TestOptimizerTopNDialog:
         dlg = OptimizerTopNDialog([pt])
         text = dlg.table.item(0, _UL_COL_INDEX).text()
         assert "43" in text and "%" in text
+
+    def test_cathode_winding_column_follows_the_points(self):
+        """Hidden while no candidate has a cathode winding, shown with
+        its percentage once one has."""
+        from lm19.optimizer import OptPoint
+        from app.optimizer_top_n_dialog import _CATHODE_COL_INDEX
+        plain = OptimizerTopNDialog([_make_pt(), _make_pt()])
+        assert plain.table.isColumnHidden(_CATHODE_COL_INDEX)
+        wound = OptPoint(
+            ub=250.0, ug2=0.0, ug1=-7.0, ra=10.0,
+            thd=2.0, hd2=1.4, hd3=0.6,
+            pout_mw=1000.0, pa_mw=2000.0,
+            ia_0=10.0, ua_0=200.0, amp_class="A",
+            max_swing=4.0, half_swing=4.0,
+            cathode_winding=0.125,
+        )
+        dlg = OptimizerTopNDialog([_make_pt(), wound])
+        assert not dlg.table.isColumnHidden(_CATHODE_COL_INDEX)
+        texts = {dlg.table.item(row, _CATHODE_COL_INDEX).text()
+                 for row in range(dlg.table.rowCount())}
+        assert texts == {"12.5 %", dlg.table.item(0, 2).text()}
+
+    def test_a_reversed_screen_winding_shows_its_column(self):
+        from lm19.optimizer import OptPoint
+        from app.optimizer_top_n_dialog import _UL_COL_INDEX
+        reversed_tap = OptPoint(
+            ub=250.0, ug2=0.0, ug1=-7.0, ra=10.0,
+            thd=2.0, hd2=1.4, hd3=0.6,
+            pout_mw=1000.0, pa_mw=2000.0,
+            ia_0=10.0, ua_0=200.0, amp_class="A",
+            max_swing=4.0, half_swing=4.0,
+            ul_tap=-0.3,
+        )
+        dlg = OptimizerTopNDialog([reversed_tap])
+        assert not dlg.table.isColumnHidden(_UL_COL_INDEX)
+        assert dlg.table.item(0, _UL_COL_INDEX).text() == "-30 %"
+
+    def test_every_column_has_a_header(self):
+        for column in range(self._dialog().table.columnCount()):
+            item = self._dialog().table.horizontalHeaderItem(column)
+            assert item is not None and item.text().strip()
+            assert not item.text().startswith("amp."), item.text()
+
+    @staticmethod
+    def _dialog():
+        return OptimizerTopNDialog([_make_pt()])

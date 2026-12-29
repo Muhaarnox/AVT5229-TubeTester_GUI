@@ -15,7 +15,8 @@ from __future__ import annotations
 
 import logging
 import time
-from typing import Callable, Dict, List, Optional, Tuple
+from dataclasses import replace
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 import pyqtgraph as pg
 from PySide6.QtCore import QObject, QTimer
@@ -23,12 +24,27 @@ from PySide6.QtWidgets import QLabel
 
 from i18n_setup import t
 from lm19.amp_engine import (
+    ENGINE_ERR_PP_NO_TUBE_B,
+    ENGINE_ERR_PP_SCREENS_APART,
     HD_METHOD_5POINT,
-    HD_METHOD_CHEBYSHEV,
-    HD_METHOD_DFT,
+    PP_LINE_CURVES,
+    PP_LINE_DISPLAY,
+    PP_LINE_MODEL,
+    VIEW_ERR_NEEDS_UG2,
+    VIEW_ERR_NO_DATA,
+    VIEW_NOTE_FIXED_UG2,
     AmplifierEngine,
     AmpParams,
     WorkingLineView,
+)
+from lm19.amplifier import (
+    KEY_GRID_CATHODE,
+    KEY_SCREEN_CATHODE,
+    CathodeFollowerLoadLine,
+    LoadLine,
+    PushPullLoadLine,
+    TransformerLoadLine,
+    figures_not_to_trust,
 )
 from lm19.amplifier.constants import CIRCUIT_PP
 from lm19.plot_style import (
@@ -36,8 +52,13 @@ from lm19.plot_style import (
     COLOR_PP_COMPOSITE,
     COLOR_SWING,
     WORKING_LINE_FAMILY_ALPHA,
+    COLOR_QPOINT,
+    QPOINT_SIZE,
 )
-from lm19.label_formats import format_label
+from app.stage_text import METHOD_AND_SOURCE_KEYS, hd2_alone_mark
+from app.ui_theme import isect_label_font
+from lm19.label_formats import NO_VALUE, as_set, curve_end_label, format_label, significant, warned
+from lm19.constants import MS_PER_S, MW_PER_W, OHM_PER_KOHM
 
 log = logging.getLogger(__name__)
 
@@ -55,9 +76,7 @@ WORKING_LINE_RECOMPUTE_BUDGET_MS = 60
 # headroom; below the ~200 ms perception ceiling with the debounce.
 # Exceeding it logs a WARNING (visible degradation).
 WORKING_LINE_TICK_BUDGET_MS = 150
-_ISECT_LABEL_FONT_PT = 8
-# 2D swing markers (alphas/sizes mirror the retired
-# overlays.draw_analysis_markers look).
+# 2D swing markers
 _SWING_MARK_ALPHA = 200      # swing-end triangles
 _SWING_LINE_ALPHA = 160      # bold swing segment
 _SWING_HALF_ALPHA = 140      # half-point squares (+/- swing/2)
@@ -65,11 +84,55 @@ _SWING_SEGMENT_WIDTH = 4.0
 _SWING_MARK_SIZE = 10
 _SWING_HALF_SIZE = 7
 _KINK_SIZE = 9               # partner-cutoff marker (A->AB) on 2D
-_METHOD_KEYS = {
-    HD_METHOD_5POINT: "plot.Wl_method_5point",
-    HD_METHOD_CHEBYSHEV: "plot.Wl_method_chebyshev",
-    HD_METHOD_DFT: "plot.Wl_method_dft",
+# A marker shows the grid-to-cathode voltage only where it differs from
+# the drive voltage by more than the label resolution.
+_MARKER_SHIFT_MIN_V = 0.05
+# between the figures of the info line
+_INFO_SEPARATOR = "  │  "
+# Label of the drawn line of a push-pull stage, by where it comes from.
+PP_LINE_KEYS = {
+    PP_LINE_MODEL: "plot.Wl_line_joint",
+    PP_LINE_CURVES: "plot.Wl_line_curves",
+    PP_LINE_DISPLAY: "plot.Wl_line_display",
 }
+# What the info line says where no line is drawn, by the error of the view
+# (one of ``ANALYSIS_ERRORS``).
+NO_LINE_KEYS = {
+    VIEW_ERR_NO_DATA: "plot.Wl_no_data",
+    VIEW_ERR_NEEDS_UG2: "plot.Wl_needs_ug2",
+    ENGINE_ERR_PP_NO_TUBE_B: "plot.Wl_no_tube_b",
+    ENGINE_ERR_PP_SCREENS_APART: "plot.Wl_screens_apart",
+}
+
+
+def _stage_text(line: LoadLine, windings: Optional[Dict]) -> str:
+    """The supply and the load of the stage whose line is drawn, by the names
+    of its circuit. Those of a transformer are of its anode winding, as the
+    panel is set: with a cathode winding (``windings``) the line is drawn at
+    those of both, which the tube works into."""
+    supply = as_set(line.ub)
+    turns = 1.0 + (windings["cathode_winding"] if windings else 0.0)
+    if isinstance(line, PushPullLoadLine):
+        load = line.ra_aa / turns ** 2
+        return t("plot.Wl_stage_pp", ub=supply, raa=significant(load),
+                 tube=significant(replace(line, ra_aa=load).ra_per_tube))
+    if isinstance(line, CathodeFollowerLoadLine):
+        return t("plot.Wl_stage_cf", ub=supply, rk=as_set(line.rk), rl=as_set(line.rl))
+    if isinstance(line, TransformerLoadLine):
+        return t("plot.Wl_stage_se_xfmr", ub=supply,
+                 ra=significant(line.ra_ac / turns ** 2),
+                 rdc=as_set(line.ra_dc / turns * OHM_PER_KOHM))
+    return t("plot.Wl_stage_se", ub=supply, ra=as_set(line.ra))
+
+
+def _draw(item: pg.PlotDataItem, points: Optional[Sequence[Tuple[float, float]]]) -> None:
+    """Points (Ua, Ia) by an item of the plot; none — nothing."""
+    item.setData([point[0] for point in points or ()], [point[1] for point in points or ()])
+
+
+def _both_ends(low: Optional[Dict], high: Optional[Dict]) -> List[Tuple[float, float]]:
+    """... two that are drawn together or not at all."""
+    return [(point["ua"], point["ia"]) for point in (low, high)] if low and high else []
 
 
 class WorkingLineController(QObject):
@@ -88,13 +151,27 @@ class WorkingLineController(QObject):
         get_params: Callable[[], AmpParams],
         info_label: Optional[QLabel] = None,
         renderer: Optional[object] = None,
+        whose: Callable[[AmpParams], str] = lambda _params: "",
+        in_sight: Callable[[Sequence[int], Optional[float]], bool] = lambda _series, _level: True,
     ) -> None:
-        super().__init__()
+        """``whose`` — the name of the tubes a stage is of, where the plot
+        shows others beside them; "" where it does not. ``in_sight`` — whether
+        the lists of the plot leave the curves a stage stands on: of the first of
+        these series that has some at this screen level."""
+        # A child of the plot it draws on: the controller and its debounce
+        # timer go when the plot goes, so a recompute still pending then
+        # never reads the controls of a window already deleted.
+        super().__init__(plot)
         self._plot = plot
         self._engine = engine
         self._get_params = get_params
         self._info_label = info_label
         self._renderer = renderer
+        self._whose = whose
+        self._in_sight = in_sight
+        # The curves the crossings stand on: whose they may be and their screen
+        # level; None — a stage has its own on the plot.
+        self._crossed: Optional[Tuple[Sequence[int], Optional[float]]] = None
 
         self._visible = False
         self._points_epoch = 0
@@ -119,9 +196,9 @@ class WorkingLineController(QObject):
             symbolBrush=COLOR_LOAD_LINE,
             symbolPen=pg.mkPen("w", width=1))
         self._q_item = pg.PlotDataItem(
-            pen=None, symbol="x", symbolSize=12,
-            symbolBrush=COLOR_LOAD_LINE,
-            symbolPen=pg.mkPen("w", width=2))
+            pen=None, symbol="x", symbolSize=QPOINT_SIZE,
+            symbolBrush=COLOR_QPOINT,
+            symbolPen=pg.mkPen("w", width=1))
         sw_mark = pg.mkColor(COLOR_SWING)
         sw_mark.setAlpha(_SWING_MARK_ALPHA)
         sw_line = pg.mkColor(COLOR_SWING)
@@ -148,6 +225,10 @@ class WorkingLineController(QObject):
         # the Ug1 count; items are reused).
         self._family_items: List[pg.PlotDataItem] = []
         self._labels: List[pg.TextItem] = []
+        # ... those of the crossings among them
+        self._crossing_labels: List[pg.TextItem] = []
+        self._plot.getPlotItem().getViewBox().sigRangeChanged.connect(
+            self._show_the_labels_with_room)
         self._attached = False
 
     def _family_pen(self) -> pg.QtGui.QPen:
@@ -170,6 +251,16 @@ class WorkingLineController(QObject):
 
     # -- public slots / API ------------------------------------------
 
+    @property
+    def view(self) -> Optional[WorkingLineView]:
+        """The working line as last computed; None before the first."""
+        return self._view
+
+    @property
+    def shown(self) -> bool:
+        """Whether the line is on the plot."""
+        return self._visible
+
     def set_visible(self, visible: bool) -> None:
         self._visible = bool(visible)
         if not self._visible:
@@ -178,8 +269,8 @@ class WorkingLineController(QObject):
             self._feed_legacy(None)
             return
         # OFF->ON with unchanged parameters: _recompute would hit the
-        # cache and NOT redraw the cleared items (line and Q used to
-        # vanish until the first parameter change). The cached view is
+        # cache and NOT redraw the cleared items (the line and Q would be
+        # gone until the first parameter change). The cached view is
         # valid — draw immediately, no debounce, no recompute.
         if (self._view is not None
                 and self._params_key(self._get_params()) == self._cache_key):
@@ -187,7 +278,7 @@ class WorkingLineController(QObject):
             return
         self.schedule()
 
-    def schedule(self, *_args) -> None:
+    def schedule(self, *_args: object) -> None:
         """Panel-control tick: coalesced by the debounce timer
         (last-write-wins — parameters are read when it fires)."""
         if not self._visible:
@@ -215,11 +306,22 @@ class WorkingLineController(QObject):
             self._attach()
             self._render_view(self._view)
 
+    def go_with_the_curves(self) -> None:
+        """The lists over the plot may have hidden curves of it or brought them
+        back. A mark of a crossing names the grid voltage of the curve it stands
+        on: among the curves of another screen level, left there alone, it would
+        name one it does not stand on. The line, its rest point and its swing are
+        the stage itself, and stay."""
+        self._isect_item.setVisible(self._crossed is None or self._in_sight(*self._crossed))
+        self._show_the_labels_with_room()
+
     # -- internals ---------------------------------------------------
 
     def _params_key(self, p: AmpParams) -> tuple:
         return (self._points_epoch, p.circuit, p.ub, p.ra, p.ug1_bias,
                 p.half_swing, p.ug2_filter, p.hd_method, p.ul_tap,
+                p.cathode_winding,
+                p.screen_resistor, p.screen_supply, p.screen_bypass,
                 p.ra_dc, p.cf_rk, p.cf_rl, p.pp_raa, p.pp_ra_dc,
                 p.pp_matched, p.pp_tube_b_sid, p.series_id,
                 tuple(p.sources))
@@ -233,7 +335,7 @@ class WorkingLineController(QObject):
             return
         t0 = time.perf_counter()
         view = self._engine.compute_working_line(params)
-        self.last_recompute_ms = (time.perf_counter() - t0) * 1000.0
+        self.last_recompute_ms = (time.perf_counter() - t0) * MS_PER_S
         if self.last_recompute_ms > WORKING_LINE_RECOMPUTE_BUDGET_MS:
             log.warning(
                 "working line recompute %.1f ms > budget %d ms "
@@ -242,7 +344,7 @@ class WorkingLineController(QObject):
                 params.hd_method)
         self._cache_key = key
         self._render_view(view)
-        self.last_tick_ms = (time.perf_counter() - t0) * 1000.0
+        self.last_tick_ms = (time.perf_counter() - t0) * MS_PER_S
         if self.last_tick_ms > WORKING_LINE_TICK_BUDGET_MS:
             log.warning(
                 "working line tick %.1f ms > budget %d ms",
@@ -258,18 +360,47 @@ class WorkingLineController(QObject):
     def _clear_items(self) -> None:
         for it in self._items + self._family_items:
             it.setData([], [])
+        self._take_the_labels_off()
+
+    def _take_the_labels_off(self) -> None:
         for lbl in self._labels:
             self._plot.removeItem(lbl)
         self._labels.clear()
+        self._crossing_labels.clear()
+
+    def _show_the_labels_with_room(self, *_range: object) -> None:
+        """Of the labels of the crossings those that do not cover one another:
+        towards the cut-off of a tube its crossings stand ever closer, and the
+        last five of a follower were one blot. The marks all stay, and a label
+        comes back when the view goes nearer."""
+        box = self._plot.getPlotItem().getViewBox()
+        (x_lo, x_hi), (y_lo, y_hi) = box.viewRange()
+        if x_hi <= x_lo or y_hi <= y_lo:
+            return
+        if not self._isect_item.isVisible():
+            for lbl in self._crossing_labels:
+                lbl.setVisible(False)
+            return
+        x_scale = box.width() / (x_hi - x_lo)
+        y_scale = box.height() / (y_hi - y_lo)
+        shown: List[pg.QtCore.QRectF] = []
+        for lbl in sorted(self._crossing_labels, key=lambda label: -label.pos().y()):
+            # (all are tied to their points the same way: how the points stand
+            # to one another is how the labels do)
+            place = lbl.textItem.boundingRect().translated(
+                lbl.pos().x() * x_scale, -lbl.pos().y() * y_scale)
+            covered = any(place.intersects(other) for other in shown)
+            lbl.setVisible(not covered)
+            if not covered:
+                shown.append(place)
 
     def _render_view(self, view: WorkingLineView) -> None:
         self._view = view
         if not self._visible:
             return
         self._attach()
-        for lbl in self._labels:
-            self._plot.removeItem(lbl)
-        self._labels.clear()
+        self._take_the_labels_off()
+        params = self._get_params()
 
         if view.error is not None or not view.polyline:
             for it in self._items + self._family_items:
@@ -278,67 +409,81 @@ class WorkingLineController(QObject):
             self._feed_legacy(view)
             return
 
-        xs = [p[0] for p in view.polyline]
-        ys = [p[1] for p in view.polyline]
-        self._line_item.setData(xs, ys)
-        if view.dc_polyline:
-            self._dc_item.setData([p[0] for p in view.dc_polyline],
-                                  [p[1] for p in view.dc_polyline])
-        else:
-            self._dc_item.setData([], [])
-
-        isects = view.intersections
-        self._isect_item.setData([p["ua"] for p in isects],
-                                 [p["ia"] for p in isects])
-        for p in isects:
-            lbl = pg.TextItem(
-                format_label("ug1_short", p["ug1"]),
-                color=COLOR_LOAD_LINE, anchor=(0.5, 1.3))
-            lbl.setFont(pg.QtGui.QFont("", _ISECT_LABEL_FONT_PT))
-            lbl.setPos(p["ua"], p["ia"])
-            self._plot.addItem(lbl)
-            self._labels.append(lbl)
-
+        _draw(self._line_item, view.polyline)
+        _draw(self._dc_item, view.dc_polyline)
+        self._crossed = None if view.model_family else (
+            self._engine.series_crossed(params), params.ug2_filter)
+        self._mark_the_crossings(view.intersections, params)
         q = self._q_for_marker(view)
-        if q is not None:
-            self._q_item.setData([q[0]], [q[1]])
-        else:
-            self._q_item.setData([], [])
-
-        # Swing markers: swing ends + segment + half-points.
-        geo = view.swing_geometry or {}
-        pt_neg, pt_pos = geo.get("pt_neg"), geo.get("pt_pos")
-        if pt_neg and pt_pos:
-            self._swing_item.setData(
-                [pt_neg["ua"], pt_pos["ua"]],
-                [pt_neg["ia"], pt_pos["ia"]])
-        else:
-            self._swing_item.setData([], [])
-        pt_lh, pt_hh = geo.get("pt_low_half"), geo.get("pt_high_half")
-        if pt_lh and pt_hh:
-            self._swing_half_item.setData(
-                [pt_lh["ua"], pt_hh["ua"]],
-                [pt_lh["ia"], pt_hh["ia"]])
-        else:
-            self._swing_half_item.setData([], [])
-
-        # A->AB kink (PP+joint only; None = pure class A or display).
-        kink = getattr(view, "pp_kink", None)
-        if kink:
-            self._kink_item.setData([kink["ua"]], [kink["ia"]])
-            k_lbl = pg.TextItem(t("plot.Wl_kink"),
-                                color=COLOR_PP_COMPOSITE, anchor=(0, 1.2))
-            k_lbl.setFont(pg.QtGui.QFont("", _ISECT_LABEL_FONT_PT))
-            k_lbl.setPos(kink["ua"], kink["ia"])
-            self._plot.addItem(k_lbl)
-            self._labels.append(k_lbl)
-        else:
-            self._kink_item.setData([], [])
-
+        _draw(self._q_item, [q] if q is not None else [])
+        # the ends of the swing with the segment between them, and the points
+        # halfway to each
+        swing = view.swing_geometry or {}
+        _draw(self._swing_item, _both_ends(swing.get("pt_neg"), swing.get("pt_pos")))
+        _draw(self._swing_half_item, _both_ends(swing.get("pt_low_half"), swing.get("pt_high_half")))
+        self._mark_the_kink(view.pp_kink)
         self._render_family(view)
 
-        self._set_info(self._info_text(view))
+        whose = self._whose(params)
+        self._set_info(_INFO_SEPARATOR.join(
+            ([whose] if whose else []) + [self._info_text(view)]))
+        if self._renderer is not None:
+            self._renderer._stage_of = self._engine.series_of_the_tube(params), params.ug2_filter
         self._feed_legacy(view)
+
+    def _mark_the_crossings(self, points: List[Dict], params: AmpParams) -> None:
+        """Where the line of the stage ``params`` meets the curves of the grid
+        voltages, each with its label."""
+        _draw(self._isect_item, [(point["ua"], point["ia"]) for point in points])
+        for point in points:
+            self._crossing_labels.append(self._put_a_label(
+                point, self._marker_text(point, self._name_of_the_curve(point, params)),
+                COLOR_LOAD_LINE, (0.5, 1.3)))
+        self._labels.extend(self._crossing_labels)
+        self.go_with_the_curves()
+
+    def _mark_the_kink(self, point: Optional[Dict]) -> None:
+        """Where the other tube of a pair cuts off, A->AB (a joint line only;
+        None = pure class A or display)."""
+        _draw(self._kink_item, [(point["ua"], point["ia"])] if point else [])
+        if point:
+            self._labels.append(self._put_a_label(
+                point, t("plot.Wl_kink"), COLOR_PP_COMPOSITE, (0, 1.2)))
+
+    def _put_a_label(self, point: Dict, text: str, color: str, anchor: Tuple[float, float]) -> pg.TextItem:
+        label = pg.TextItem(text, color=color, anchor=anchor)
+        label.setFont(isect_label_font())
+        label.setPos(point["ua"], point["ia"])
+        self._plot.addItem(label)
+        return label
+
+    def _name_of_the_curve(self, point: Dict, params: AmpParams) -> Optional[float]:
+        """What the plot calls the curve met at a crossing: a tester reads a
+        grid set to -8 V as -8.06, and the crossing on the curve "-8" was
+        "-8.1V"."""
+        if self._renderer is None:
+            return None
+        return self._renderer.name_on_2d(params.series_id or 0, point.get(KEY_GRID_CATHODE, point["ug1"]))
+
+    @staticmethod
+    def _marker_text(point: Dict, curve: Optional[float] = None) -> str:
+        """Label of a working-line marker: the drive voltage and, for a
+        stage tied to transformer windings, the voltages the tube itself
+        sees there — grid to cathode when the cathode moves, screen to
+        cathode when the screen does. ``curve`` - the name of the curve met
+        there: a grid voltage, instead of the reading of it."""
+        drive = point["ug1"]
+        ugk = point.get(KEY_GRID_CATHODE)
+        moved = ugk is not None and abs(ugk - drive) >= _MARKER_SHIFT_MIN_V
+        named = None if curve is None else curve_end_label(curve) + "V"
+        lines = [format_label("ug1_short", drive) if moved or named is None else named]
+        if moved:
+            lines.append(format_label("stage_ugk", ugk) if named is None
+                         else format_label("stage_ugk_of", grid=named))
+        ug2k = point.get(KEY_SCREEN_CATHODE)
+        if ug2k is not None:
+            lines.append(format_label("stage_ug2k", ug2k))
+        return "\n".join(lines)
 
     @staticmethod
     def _q_for_marker(view: WorkingLineView) -> Optional[Tuple[float, float]]:
@@ -356,44 +501,58 @@ class WorkingLineController(QObject):
 
     def _info_text(self, view: WorkingLineView) -> str:
         """Info line: every number carries its method label."""
-        if view.error == "no_data":
-            return t("plot.Wl_no_data")
-        if view.error == "needs_ug2":
-            return t("plot.Wl_needs_ug2")
+        if view.error in NO_LINE_KEYS:
+            return t(NO_LINE_KEYS[view.error], **view.error_params)
         ll = view.load_line
         parts: List[str] = []
         if ll is not None:
-            parts.append(ll.label())
-        # Line-source visibility: joint trajectory from the model vs
-        # the straight Zaa/4 idealization — the user must see which of
-        # the two is drawn.
+            windings = view.windings
+            parts.append(_stage_text(ll, windings))
+            if windings and (windings["load_tube_kohm"]
+                             != windings["load_anode_kohm"]):
+                # The line is drawn in the tube's own coordinates: with
+                # a cathode winding its load is larger than the one the
+                # transformer is specified with — name both.
+                parts.append(t(
+                    "amp.windings_load_line",
+                    tube=f"{windings['load_tube_kohm']:.2f}",
+                    anode=f"{windings['load_anode_kohm']:.2f}"))
+        # Line-source visibility: the joint solve of the pair (on the
+        # model or on the measured curves) vs the constructed straight
+        # segments — the user must see which of them is drawn.
         if view.circuit == CIRCUIT_PP:
-            parts.append(t("plot.Wl_line_joint") if view.pp_trajectory
-                         else t("plot.Wl_line_display"))
-        # Iq/Ua_q directly in the info line (previously the number
-        # existed only in the results panel after a full Analyze).
+            parts.append(t(PP_LINE_KEYS[view.pp_line_source]))
+        # Iq/Ua_q directly in the info line: it moves with the fields,
+        # before any analysis.
         q = self._q_for_marker(view)
         if q is not None:
             parts.append(t("plot.Wl_q", ua=f"{q[0]:.0f}", ia=f"{q[1]:.1f}"))
-        method = t(_METHOD_KEYS.get(view.method_used,
-                                    _METHOD_KEYS[HD_METHOD_5POINT]))
+        method = t(METHOD_AND_SOURCE_KEYS.get(view.method_used,
+                                    METHOD_AND_SOURCE_KEYS[HD_METHOD_5POINT]))
         hd = view.hd
         if hd is not None:
+            hd3 = hd.get("hd3")
+            if figures_not_to_trust(hd):
+                # (the panel says why)
+                parts.append(warned(t("plot.Wl_not_to_trust")))
             parts.append(
                 t("plot.Wl_hd_line",
                   thd=f"{hd.get('thd', 0.0):.2f}",
+                  hd2_only=hd2_alone_mark(hd, t),
                   hd2=f"{hd.get('hd2', 0.0):.2f}",
-                  hd3=f"{hd.get('hd3', 0.0):.2f}",
+                  # a third harmonic the method did not read is no zero —
+                  # a dash, without the unit of a figure
+                  hd3=NO_VALUE if hd3 is None else f"{hd3:.2f}%",
                   method=method))
             pout = hd.get("pout_mw")
             if pout:
-                parts.append(t("plot.Wl_pout", pout=f"{pout / 1000.0:.2f}"))
+                parts.append(t("plot.Wl_pout", pout=significant(pout / MW_PER_W)))
         elif view.hd_error:
             parts.append(t("plot.Wl_hd_error",
-                           code=view.hd_error, method=method))
-        if view.note == "fixed_ug2":
+                           reason=t(f"plot.Wl_no_hd_{view.hd_error}"), method=method))
+        if view.note == VIEW_NOTE_FIXED_UG2:
             parts.append(t("plot.Wl_note_fixed_ug2"))
-        return "  │  ".join(parts)
+        return _INFO_SEPARATOR.join(parts)
 
     def _set_info(self, text: str) -> None:
         if self._info_label is None:
@@ -403,7 +562,7 @@ class WorkingLineController(QObject):
 
     def _feed_legacy(self, view: Optional[WorkingLineView]) -> None:
         """Compatibility: the curves tab and other tabs Q markers
-        read renderer._load_line_intersections/_analysis.
+        read renderer._load_line_intersections/_load_line_analysis.
 
         analysis = hd + swing_geometry: THD/HD numbers stay
         method-specific (from hd), while the WORKING-POINT geometry

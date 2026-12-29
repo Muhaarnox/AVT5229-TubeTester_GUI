@@ -5,8 +5,8 @@ Fetched: 2026-05-12
 
 Textual extract from rudatasheet.ru (the origin page has no direct PDF —
 only a parameter table). Saved for textual citation in code/tests,
-since the main PDF sources (`6Zh4_eandc.pdf`, `6AC7_rca.pdf`,
-`6AC7_ge.pdf`, `6AC7_rtellason.pdf`) are image-only scans.
+since the main PDF sources (`6Zh4_eandc.pdf`, `6AC7_tungsol.pdf`,
+`6AC7_ge.pdf`, `6AC7_rca.pdf`) are image-only scans.
 
 ## Description
 
@@ -47,7 +47,7 @@ Conditions: Uh = 6.3 V, Ua = 300 V, Ug3 = 0 V, Rk = 160 Ω
 ## Pinout
 
 Octal base (8 pins). Diagram is on the origin page (not extracted from HTML).
-Cross-reference with `6Zh4_eandc.pdf` or `6AC7_rca.pdf`.
+Cross-reference with `6Zh4_eandc.pdf` or `6AC7_tungsol.pdf`.
 
 ## Notes
 

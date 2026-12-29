@@ -45,7 +45,7 @@ Based on Koren (1996-2003), Reefman/Derk (2016), and Dempwolf (2011).
 | **Triode-strapped pentode** | Poor | Good (by design) | Good | Good |
 | **Parameters (pentode)** | 6 | 8-10 | 8-10 | 12 |
 | **Parameters (with sec. em.)** | — | 13-15 | 13-15 | 17 |
-| **SPICE subcircuit** | Yes | Yes (ExtractModel) | Yes (ExtractModel) | Yes (`spice_export.py`) |
+| **SPICE subcircuit** | Yes | Yes (ExtractModel) | Yes (ExtractModel) | Yes (`spice_export/`) |
 | **Implemented in LM19** | Yes | Yes (`reefman.py`) | Yes (`reefman.py`) | Yes |
 
 ---
@@ -205,8 +205,8 @@ Details in [DEMPWOLF_EXTENDED_MODEL.md](DEMPWOLF_EXTENDED_MODEL.md).
 
 ```
 Vg_eff = Vg1 · Va / √(Kvb_t + Va²)   (island effect, as in Koren)
-arg = C · (Va/µ + Vg_eff)
-Softplus: sp = ln(1 + exp(arg)) / C
+w = 1/C + Kw · Va                     (width of the cut-off bend; Kw = 0 — as published)
+Softplus: sp = w · ln(1 + exp((Va/µ + Vg_eff) / w))
 
 Ik = G · sp^γ                         (cathode current)
 Ia = Ik − Igk                         (anode = cathode − grid)
@@ -282,7 +282,7 @@ Ia(Va) = Ip,K · (1/Kg1 - 1/Kg2 + A·Va/Kg1 − Psec/Kg2 − (1/(1+βVa))·(α/K
 **Important for:** EL500/PL504, 6L6, KT88 at high power, and also for true
 pentodes (EL34) at Va < Vg2 in class AB/B operation.
 
-> **LM19 port (audit 2026-07-12):** `lm19/reefman.py::_derk_ia_ig2`
+> **LM19 port:** `lm19/reefman.py::_derk_ia_ig2`
 > implements the formulas above in full — including the `+Psec` term in
 > Ig2. NB: Reefman's own TubeLib.inc omits this term in its G2 sources
 > (his library diverges from his own paper; the Ig2 hump in Fig. 14 of
@@ -376,7 +376,7 @@ and to the EF80 with g3 modulation.
 | µ | µ (10-100) | µ (10-100) | Same meaning |
 | Ex | Ex (1.2-1.8) | γ (1.2-2.5) | Current exponent |
 | Kg1 | Kg1 (100-5000) | 1/G | Perveance (inverse) |
-| Kp | Kp (20-600) | C (3-5 triode) | Cutoff steepness |
+| Kp | Kp (20-600) | 1/Kw, C (triode) | Cutoff steepness |
 | Kvb | Kvb (1-300) | Kvb_t (triode) | Island effect |
 | — | — | Gg, Cg, ξ | Grid current (absent in Koren) |
 
@@ -422,7 +422,7 @@ Koren Kp ≈ 20–600, Reefman Kp ≈ 0.5–2.0. This is because Reefman uses
 ```
 
 **Recommendations:**
-- **Triode:** Koren or Dempwolf v2 — both are good; Dempwolf is slightly more accurate for grid current
+- **Triode:** Koren or Dempwolf v2 — both are good; Dempwolf is closer to the measured points and has a grid current of its own
 - **Pentode (general case):** Dempwolf v2 (best RMS on EL84 data) or Derk
 - **Small-signal pentode (EF86):** Derk — smooth knee; Dempwolf v2 — arctan-split
 - **Beam tetrode (6L6, KT88):** DerkE — sharp knee; Dempwolf v2 — beam tetrode mode
@@ -445,7 +445,7 @@ Koren Kp ≈ 20–600, Reefman Kp ≈ 0.5–2.0. This is because Reefman uses
 | **Dempwolf v2 Variable-mu** | Implemented | `lm19/dempwolf.py` | 94 + 28 paper-pins |
 | **Reefman Derk (Pentode)** | Implemented | `lm19/reefman.py` | 53 + 19 paper-pins |
 | **Reefman DerkE (Beam Tet.)** | Implemented | `lm19/reefman.py` | 53 + 19 paper-pins |
-| **Reefman Psec (sec.em.)** | Implemented (BTetrodeD/DE, +Psec in Ig2 2026-07-12) | `lm19/reefman.py` | 53 + 19 paper-pins |
+| **Reefman Psec (sec.em.)** | Implemented (BTetrodeD/DE, +Psec in Ig2) | `lm19/reefman.py` | 53 + 19 paper-pins |
 | Hexode/Heptode | Not implemented | — | — |
 
 ### Comparison Results on Real Data (EL84 / 6P14P)
@@ -460,7 +460,7 @@ Script: `tools/compare_models.py`.
 | Derk | 0 | 3.7 – 11.9 | Historical local copy (see below) |
 | DerkE | 0 | 3.7 – 11.9 | Historical local copy (see below) |
 
-**Historical caveat (resolved, ML-137 / 2026-07-05):** the Derk/DerkE
+**Historical caveat (resolved):** the Derk/DerkE
 numbers in the table above were produced by a minimal local implementation
 that lived in compare_models.py and had drifted away from the production
 fitter. The script now calls the production `lm19.reefman.fit_reefman`

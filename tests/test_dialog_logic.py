@@ -1,48 +1,44 @@
-"""Behavior pins for dialog option logic (ML-146).
+"""Behavior pins for dialog option logic.
 
 Six dialog classes (SpiceExportDialog / CsvOptionsDialog /
 UtdExportDialog / ImportMetaDialog / CsvImportDialog / ClearSeriesDialog)
-and health_plan_builder were never constructed by any test — their
+and the plan box of Health were never constructed by any test — their
 option semantics (circuit switching, separators, column mapping,
 series selection) reached export files and import mappings without
 a single pin. All checks are observable contracts (accessors /
 visibility via isHidden), non-degenerate data, twins covered
 one by one.
-
-Run:  py -m pytest tests/test_dialog_logic.py -v
 """
 
 from __future__ import annotations
 
-import sys
-from pathlib import Path
+from dataclasses import replace
 from typing import Dict, List
 
 import pytest
+from PySide6.QtWidgets import QPushButton, QScrollArea
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(PROJECT_ROOT))
 
-import i18n_setup
-from i18n_setup import t
 from lm19.amplifier.constants import (
     CIRCUIT_SE,
+    CIRCUIT_CF,
+    CIRCUIT_PP,
+    CIRCUIT_SE_XFMR,
 )
 from lm19.constants import (
     TOPOLOGY_PENTODE,
     TOPOLOGY_TRIODE,
     TOPOLOGY_TRIODE_CONNECTED,
+    MODEL_TYPE_DEMPWOLF,
+    MODEL_TYPE_REEFMAN,
 )
+from lm19.csv_export import MATRIX_QUANTITIES
+from lm19.import_helpers import NAMELESS_TUBE, OfTheScreen
 from lm19.tube_model_base import (
     MODEL_TYPE_KOREN,
 )
-
-
-@pytest.fixture(scope="module")
-def qapp():
-    from PySide6.QtWidgets import QApplication
-    i18n_setup.setup("en")
-    return QApplication.instance() or QApplication([])
+from lm19.utracer_export import UTD_OUTPUT
+from tests._sim_rig import wait_for
 
 
 # ═══════════════════════════════════════════════════════════════════
@@ -60,6 +56,16 @@ def _series_info() -> List[Dict]:
 
 
 class TestClearSeriesDialog:
+
+    @pytest.mark.parametrize("count", [3, 15, 49])
+    def test_its_buttons_stay_on_the_screen(self, qapp, count):
+        """With thirty series they were below the edge of a screen of 864."""
+        from app.clear_dialog import ClearSeriesDialog
+        dlg = ClearSeriesDialog([dict(_series_info()[0], series_id=sid, label=f"EL84 L{sid}") for sid in range(count)])
+        assert dlg.sizeHint().height() < 700
+        assert (dlg.findChild(QScrollArea) is not None) is (count > 15)
+        assert len(dlg._checks) == count and all(box.toolTip() for box, _sid in dlg._checks)
+        assert all(button.toolTip() for button in dlg.findChildren(QPushButton))
 
     def test_defaults_nothing_selected_button_disabled(self, qapp):
         from app.clear_dialog import ClearSeriesDialog
@@ -133,7 +139,7 @@ class TestSpiceExportDialog:
         assert dlg.f_low == 20.0
 
     @pytest.mark.parametrize("idx,expected", [
-        (1, "dempwolf"), (2, "reefman"), (0, "koren"),
+        (1, MODEL_TYPE_DEMPWOLF), (2, MODEL_TYPE_REEFMAN), (0, MODEL_TYPE_KOREN),
     ])
     def test_model_type_follows_radio(self, qapp, idx, expected):
         dlg = self._dlg()
@@ -141,10 +147,10 @@ class TestSpiceExportDialog:
         assert dlg.model_type == expected
 
     @pytest.mark.parametrize("circuit,xfmr_hidden,pp_hidden", [
-        ("se", True, True),
-        ("se_xfmr", False, True),
-        ("cf", True, True),
-        ("pp", False, False),
+        (CIRCUIT_SE, True, True),
+        (CIRCUIT_SE_XFMR, False, True),
+        (CIRCUIT_CF, True, True),
+        (CIRCUIT_PP, False, False),
     ])
     def test_circuit_visibility_matrix(self, qapp, circuit,
                                        xfmr_hidden, pp_hidden):
@@ -163,10 +169,10 @@ class TestSpiceExportDialog:
     def test_source_label_says_tube_a_only_for_pp(self, qapp):
         dlg = self._dlg()
         dlg.amp_circuit_combo.setCurrentIndex(
-            dlg.amp_circuit_combo.findData("pp"))
-        assert dlg._source_label.text() == "Tube A:"
+            dlg.amp_circuit_combo.findData(CIRCUIT_PP))
+        assert dlg._source_label.text() == "Tube A:" != dlg._pp_label_b.text() == "Tube B:"
         dlg.amp_circuit_combo.setCurrentIndex(
-            dlg.amp_circuit_combo.findData("se"))
+            dlg.amp_circuit_combo.findData(CIRCUIT_SE))
         assert dlg._source_label.text() != "Tube A:"
 
     @pytest.mark.parametrize("idx,expected", [(0, "4"), (2, "16")])
@@ -179,11 +185,36 @@ class TestSpiceExportDialog:
         """Negative space: Tube B default = matched (None)."""
         dlg = self._dlg()
         assert dlg.pp_tube_b_sid is None
-        dlg.pp_tube_b_combo.setCurrentIndex(1)   # first real sid
-        assert dlg.pp_tube_b_sid == 1
-        dlg.pp_tube_b_combo.setCurrentIndex(2)   # second sid, not first
-        assert dlg.pp_tube_b_sid == 2
         assert dlg.pp_tube_a_sid == 1            # first sid by default
+        dlg.pp_tube_b_combo.setCurrentIndex(1)   # the other one
+        assert dlg.pp_tube_b_sid == 2
+
+    def test_a_tube_makes_no_pair_with_itself(self, qapp):
+        """The source is not among the second tubes; made the source, the
+        one chosen leaves the matched pair."""
+        dlg = self._dlg()
+        combo = dlg.pp_tube_b_combo
+
+        def offered():
+            return [combo.itemData(i) for i in range(combo.count())]
+
+        assert offered() == [None, 2]
+        combo.setCurrentIndex(1)
+        dlg.pp_tube_a_combo.setCurrentIndex(1)   # tube B is the source now
+        assert dlg.pp_tube_a_sid == 2
+        assert offered() == [None, 1]
+        assert dlg.pp_tube_b_sid is None
+
+    def test_it_starts_on_the_second_tube_of_the_panel(self, qapp):
+        from app.export_manager import SpiceExportDialog
+        three = {**_TWO_SERIES, 3: "third"}
+        assert SpiceExportDialog(
+            series_labels=three, source_sid=2, tube_b_sid=3).pp_tube_b_sid == 3
+        # (no such pair on the panel; a second tube that is the source)
+        for tube_b in (None, 2):
+            assert SpiceExportDialog(
+                series_labels=three, source_sid=2,
+                tube_b_sid=tube_b).pp_tube_b_sid is None
 
     def test_single_series_hides_source_row(self, qapp):
         """has_series boundary: >1 -> visible, 1 -> hidden."""
@@ -226,6 +257,37 @@ class TestModelDialogTopology:
     _POINTS = [{"ua": 100.0, "ug1": -2.0, "ia": 5.0, "ug2": 100.0, "ig2": 0.5},
                {"ua": 200.0, "ug1": -2.0, "ia": 12.0, "ug2": 200.0, "ig2": 1.1}]
 
+    def test_the_reference_models_open_on_the_tube_of_the_plots(self, qapp):
+        """They opened on the first of the alphabet, a 12AX7."""
+        from app.model_dialog import ModelDialog
+        from lm19.tube_model_base import list_all_tubes
+        dlg = ModelDialog(tube="EL84")
+        types, offered = dlg.model_type_combo, dlg.tube_combo
+
+        def each_opens_on(tube):
+            """... where it has a model of it, whatever stood there before."""
+            having = 0
+            for turn in range(types.count()):
+                types.setCurrentIndex(turn)
+                known = tube in list_all_tubes(types.currentData())
+                assert offered.currentText() == tube if known else offered.currentIndex() == 0, types.currentText()
+                having += known
+            assert having >= 2
+        each_opens_on("EL84")
+        offered.setCurrentText("EL34")              # (the user takes another)
+        each_opens_on("EL34")
+
+    @pytest.mark.parametrize("card, model", [
+        ("ECC83", "12AX7"), ("ECC88", "6DJ8"), ("6L6G", "6L6"), ("ECL82T", "ECL82_triode"), ("6N2P", "12AX7"),
+        ("EL84", "EL84"), ("300B", "300B"), ("a tube nobody knows", None)])
+    def test_by_whatever_name_its_model_goes(self, qapp, card, model):
+        """The cards call a tube as it is written on it, the models as their
+        sources do: for 18 cards the list stood on the first of the alphabet."""
+        from app.model_dialog import ModelDialog
+        dlg = ModelDialog(tube=card)
+        dlg.model_type_combo.setCurrentIndex(dlg.model_type_combo.findData(MODEL_TYPE_KOREN))
+        assert dlg.tube_combo.currentText() == (model or dlg.tube_combo.itemText(0))
+
     def _dlg(self, *, is_triode: bool, track: bool):
         from app.model_dialog import ModelDialog
         return ModelDialog(points=list(self._POINTS), is_triode=is_triode,
@@ -267,6 +329,39 @@ class TestModelDialogTopology:
             dlg._on_accept()
         assert seen["topology"] == expected
 
+    def test_a_range_the_other_way_round_is_that_range(self, qapp):
+        """0 V to -12 V was a grid of no point: the window closed, and nothing
+        was drawn."""
+        dlg = self._dlg(is_triode=True, track=False)
+        for field, value in zip((*dlg._ua, *dlg._ug1), (300.0, 0.0, 10.0, 0.0, -12.0, 1.0)):
+            field.setValue(value)
+        grid = dlg._build_grid()
+        assert (grid.ua, grid.ug1) == ((0.0, 300.0, 10.0), (-12.0, 0.0, 1.0))
+
+    @pytest.mark.parametrize("answer, fitted_to", [("Yes", ["clean"]), ("No", ["clean", "dead"]), ("Cancel", None)])
+    def test_a_fit_is_made_to_the_points_the_user_lets_it_have(
+            self, qapp, monkeypatch, answer: str, fitted_to) -> None:
+        """Those a protection has left dead are asked about; the fit can be
+        given up over them."""
+        import app.model_dialog as md
+        from lm19.quality import DeadDataReport
+        dlg, handed = self._dlg(is_triode=True, track=False), []
+        dlg._points = ["clean", "dead"]
+        monkeypatch.setattr(md, "detect_dead_data", lambda points, **_k: DeadDataReport(
+            len(points), 1, dead_ug2_levels=[250.0]))
+        monkeypatch.setattr(md, "clean_dead_points", lambda points, report: points[:1])
+        monkeypatch.setattr(md.QMessageBox, "warning", lambda *_a: getattr(md.QMessageBox.StandardButton, answer))
+
+        def fit(points, _topology):
+            handed.append(points)
+            raise ValueError("no more is asked here")
+
+        kind = dlg.model_type_combo.currentData()
+        monkeypatch.setitem(md.MODEL_REGISTRY, kind, replace(md.MODEL_REGISTRY[kind], fitter=fit))
+        dlg._on_accept()
+        wait_for(lambda: dlg._fit_worker is None)
+        assert handed == ([] if fitted_to is None else [fitted_to])
+        assert dlg.results_multi() == []
 
 
 # ═══════════════════════════════════════════════════════════════════
@@ -311,10 +406,10 @@ class TestCsvOptionsDialog:
 
     def test_matrix_parameter_follows_combo(self, qapp):
         dlg = self._dlg()
-        dlg.matrix_param_combo.setCurrentIndex(1)
-        assert dlg.matrix_parameter == "Ig2"
-        dlg.matrix_param_combo.setCurrentIndex(2)
-        assert dlg.matrix_parameter == "Pa"
+        for at, quantity in enumerate(MATRIX_QUANTITIES):
+            dlg.matrix_param_combo.setCurrentIndex(at)
+            assert dlg.matrix_parameter == quantity
+        assert dlg.matrix_param_combo.count() == len(MATRIX_QUANTITIES)
 
     def test_multi_mode_separate_files(self, qapp):
         dlg = self._dlg(multi=True)
@@ -342,7 +437,7 @@ class TestUtdExportDialog:
 
     def test_default_output_matrix_info(self, qapp):
         dlg = self._dlg()
-        assert dlg.fmt == "output"
+        assert dlg.fmt == UTD_OUTPUT
         info = dlg.matrix_info.text()
         assert "13" in info and "5" in info
         assert "Va" in info
@@ -363,41 +458,45 @@ class TestUtdExportDialog:
 
 class TestImportMetaDialog:
 
-    def _dlg(self, defaults=None, count=42):
+    def _dlg(self, defaults=None, count=42, connection=None):
         from app.import_dialog import ImportMetaDialog
-        return ImportMetaDialog(defaults=defaults, point_count=count)
+        return ImportMetaDialog(defaults=defaults, point_count=count, screen=OfTheScreen(connection))
 
     def test_defaults_flow_into_fields(self, qapp):
         dlg = self._dlg(defaults={
             "tube_type": "6P1P", "lamp_id": "L-07", "name": "run3",
-            "description": "  padded  ", "ug2_mode": TOPOLOGY_TRIODE_CONNECTED,
-            "vs": 215.0, "vh": 6.3,
-        })
+            "description": "  padded  ", "vs": 215.0, "vh": 6.3,
+        }, connection=TOPOLOGY_PENTODE)
         assert dlg.tube_type == "6P1P"
         assert dlg.lamp_id == "L-07"
         assert dlg.name == "run3"
         assert dlg.description == "padded"        # strip
-        assert dlg.ug2_mode == TOPOLOGY_TRIODE_CONNECTED
+        assert dlg.ug2_mode == TOPOLOGY_PENTODE
         assert dlg.ug2 == 215.0
         assert dlg.uh == 6.3
 
-    def test_blank_fields_fall_back_to_i18n_defaults(self, qapp):
-        dlg = self._dlg(defaults={})
-        assert dlg.tube_type == t("import.Default_tube_type")
-        assert dlg.lamp_id == t("import.Default_lamp_id")
-        assert dlg.name == t("import.Default_name")
+    def test_a_field_left_empty_has_the_label_of_the_file(self, qapp):
+        dlg = self._dlg(defaults={"lamp_id": "curves_7", "name": "curves_7"})
+        for field in (dlg.tube_type_edit, dlg.lamp_id_edit, dlg.name_edit):
+            field.setText("  ")
+        assert (dlg.tube_type, dlg.lamp_id, dlg.name) == (NAMELESS_TUBE, "curves_7", "curves_7")
 
-    @pytest.mark.parametrize("mode", ["triode", "triode_connected",
-                                      "pentode"])
+    @pytest.mark.parametrize("mode", [TOPOLOGY_TRIODE, TOPOLOGY_TRIODE_CONNECTED,
+                                      TOPOLOGY_PENTODE])
     def test_all_modes_selectable(self, qapp, mode):
-        dlg = self._dlg(defaults={"ug2_mode": mode})
+        assert self._dlg(connection=mode).ug2_mode == mode
+        dlg = self._dlg()
+        dlg.topology_combo.setCurrentIndex(dlg.topology_combo.findData(mode))
         assert dlg.ug2_mode == mode
 
-    def test_mode_fallbacks(self, qapp):
-        """Missing key -> pentode; garbage -> index 0 (triode) — pins
-        the max(0, findData) guard."""
-        assert self._dlg(defaults={}).ug2_mode == TOPOLOGY_PENTODE
-        assert self._dlg(defaults={"ug2_mode": "bogus"}).ug2_mode == TOPOLOGY_TRIODE
+    def test_only_a_pentode_has_a_screen_voltage_to_give(self, qapp):
+        """The field took a voltage for a triode, and it went nowhere."""
+        dlg = self._dlg(defaults={"vs": 215.0})
+        for mode, enabled in ((TOPOLOGY_TRIODE, False), (TOPOLOGY_PENTODE, True),
+                              (TOPOLOGY_TRIODE_CONNECTED, False)):
+            dlg.topology_combo.setCurrentIndex(dlg.topology_combo.findData(mode))
+            assert dlg.ug2_spin.isEnabled() is enabled
+            assert dlg.ug2 == (215.0 if enabled else 0.0)
 
 
 # ═══════════════════════════════════════════════════════════════════
@@ -455,6 +554,15 @@ class TestCsvImportDialog:
         assert dlg.preview_table.columnCount() == 3
         assert len(dlg._mapping_combos) == 3
 
+    @pytest.mark.parametrize("text, marked", [
+        ("Ua;Ug1;Ia\n100;-5;10\n", [True, False]), ("100;-5;10\n200;-5;20\n", [False, False])],
+        ids=["with headings", "without"])
+    def test_the_row_that_names_the_columns_is_marked(self, qapp, text: str, marked: List[bool]) -> None:
+        from app.ui_theme import IMPORT_PREVIEW_HEADER_BG
+        table = self._dlg(text=text).preview_table
+        assert [table.item(row, 0).background().color() == IMPORT_PREVIEW_HEADER_BG
+                for row in range(table.rowCount())] == marked
+
     def test_comment_lines_skipped_in_preview(self, qapp):
         text = "# comment line\nUa;Ia\n100;10\n"
         dlg = self._dlg(text=text)
@@ -463,30 +571,19 @@ class TestCsvImportDialog:
 
 
 # ═══════════════════════════════════════════════════════════════════
-#  health_plan_builder — dataclass completeness + callback wiring
+#  health_plan — the plan by itself
 # ═══════════════════════════════════════════════════════════════════
 
-class TestHealthPlanBuilder:
+class TestHealthPlanBox:
 
-    def test_build_returns_complete_planwidgets(self, qapp):
-        import dataclasses
-        from PySide6.QtWidgets import QGroupBox, QWidget
-        from app.health_plan_builder import PlanWidgets, build_plan_box
-        host = QWidget()
-        box, w = build_plan_box(host, on_ug2_mode_toggled=lambda _c: None)
-        assert isinstance(box, QGroupBox)
-        for f in dataclasses.fields(PlanWidgets):
-            assert getattr(w, f.name) is not None, f.name
-
-    def test_ug2_mode_callback_wired(self, qapp):
-        """Call site vs function: toggling the track radio must fire
-        the HealthTab callback (planned-steps preview)."""
-        from PySide6.QtWidgets import QWidget
-        from app.health_plan_builder import build_plan_box
-        host = QWidget()
+    def test_ug2_mode_is_another_plan(self, qapp):
+        """Call site vs function: toggling the track radio must reach
+        the Health tab (planned-steps preview)."""
+        from tests._health_panel import plan_box
+        plan = plan_box()
         fired: list = []
-        _box, w = build_plan_box(host, on_ug2_mode_toggled=fired.append)
-        w.ug2_track_radio.setChecked(True)
+        plan.changed.connect(lambda: fired.append(plan.is_tied))
+        plan.ug2_track_radio.setChecked(True)
         assert fired and fired[-1] is True
-        w.ug2_independent_radio.setChecked(True)
+        plan.ug2_independent_radio.setChecked(True)
         assert fired[-1] is False

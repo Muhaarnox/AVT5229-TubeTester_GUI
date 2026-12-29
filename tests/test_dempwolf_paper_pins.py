@@ -14,6 +14,9 @@ Do NOT refactor them to call lm19.dempwolf helpers — their independence
 from the implementation is what makes these pins discriminating.
 """
 
+import dataclasses
+import re
+
 import numpy as np
 import pytest
 
@@ -21,13 +24,15 @@ from lm19.tube_params import DempwolfParams
 from lm19.dempwolf import (
     dempwolf_v2,
     dempwolf_v2_ia_vec,
-    _eval_pentode_vec,
     _cathode_current,
+    _currents,
 )
+from lm19.spice_export._common import SubcircuitFile
 from lm19.spice_export.dempwolf import (
     _generate_dempwolf_pentode_subcircuit,
     _generate_dempwolf_triode_subcircuit,
 )
+from lm19.constants import TOPOLOGY_PENTODE
 
 
 # ---------------------------------------------------------------------------
@@ -115,7 +120,7 @@ def _make_varmu():
                           mu_b=12.0, gamma_b=1.5, svar=0.08)
 
 
-_PENTODE_SETS = [("beam", _make_beam), ("pentode", _make_pentode),
+_PENTODE_SETS = [("beam", _make_beam), (TOPOLOGY_PENTODE, _make_pentode),
                  ("varmu", _make_varmu)]
 
 
@@ -171,6 +176,86 @@ class TestTriodePaperEquations:
             ia_ref = max(ik - _ig_paper(vg), 0.0)
             got = dempwolf_v2(float(va), float(vg), None, p=p)[0]
             assert got == pytest.approx(ia_ref, rel=1e-9, abs=1e-15)
+
+
+class TestTheBendThatWidensWithTheAnode:
+    """The extension of the published triode: the cut-off bends over
+    1/C + Kw*Va volts (docs par. 3.4)."""
+
+    KW = 2.5e-3
+
+    @staticmethod
+    def _ia_doc(va: float, vg: float, kw: float, kvb_t: float = 300.0) -> float:
+        width = 1.0 / _C + kw * va
+        drive = va / _MU + vg * va / np.sqrt(kvb_t + va * va)
+        ik = _G * (width * np.log1p(np.exp(drive / width))) ** _GAM
+        return max(ik - _ig_paper(vg), 0.0)
+
+    def _params(self, kw: float) -> DempwolfParams:
+        return dataclasses.replace(_make_triode_paper(kvb_t=300.0), Kw=kw)
+
+    def test_the_current_is_that_of_the_document(self):
+        p = self._params(self.KW)
+        for va, vg in zip(*_random_triode_grid()):
+            got = dempwolf_v2(float(va), float(vg), None, p=p)[0]
+            assert got == pytest.approx(self._ia_doc(va, vg, self.KW),
+                                        rel=1e-9, abs=1e-15)
+
+    def test_without_it_the_triode_is_the_published_one(self):
+        assert _make_triode_paper(kvb_t=300.0).Kw == 0.0
+        # the grid holds points where the width does matter
+        va_g, vg_g = _random_triode_grid()
+        moved = [self._ia_doc(a, g, self.KW) / self._ia_doc(a, g, 0.0)
+                 for a, g in zip(va_g, vg_g) if self._ia_doc(a, g, 0.0) > 1e-5]
+        assert np.max(moved) > 1.2
+
+    def test_the_vector_form_is_the_scalar_one(self):
+        p = self._params(self.KW)
+        va_g, vg_g = _random_triode_grid()
+        vec = dempwolf_v2_ia_vec(va_g, vg_g, None, p=p)
+        assert np.array_equal(vec, [
+            dempwolf_v2(float(a), float(g), None, p=p)[0]
+            for a, g in zip(va_g, vg_g)])
+
+    def test_both_sections_of_a_variable_mu_triode_bend_so(self):
+        """The second cathode section goes through the same cut-off."""
+        varmu = dict(mu_b=40.0, gamma_b=1.5, svar=0.3)
+        p = dataclasses.replace(self._params(self.KW), **varmu)
+        va, vg = 250.0, -4.0
+        width = 1.0 / _C + self.KW * va
+        drive = vg * va / np.sqrt(300.0 + va * va)
+        section = lambda mu, gamma: _G * (width * np.log1p(
+            np.exp((va / mu + drive) / width))) ** gamma
+        expected = 0.7 * section(_MU, _GAM) + 0.3 * section(40.0, 1.5)
+        assert dempwolf_v2(va, vg, None, p=p)[0] == pytest.approx(
+            expected - _ig_paper(vg), rel=1e-9)
+        assert dempwolf_v2_ia_vec(np.array([va]), np.array([vg]), None,
+                                  p=p)[0] == pytest.approx(
+            expected - _ig_paper(vg), rel=1e-9)
+
+    def test_the_mu_falls_towards_cutoff_only_with_it(self):
+        """One width everywhere is one mu everywhere: the current is a
+        function of Va/mu + Vg alone. What the width brings is the change
+        of mu — the second harmonic of a stage with a large load."""
+        def mu_at(p: DempwolfParams, va: float, vg: float) -> float:
+            d, ia = 1e-3, lambda a, g: dempwolf_v2(a, g, None, p=p)[0]
+            return ((ia(va, vg + d) - ia(va, vg - d))
+                    / (ia(va + d, vg) - ia(va - d, vg)))
+
+        published = dataclasses.replace(self._params(0.0), Kvb_t=1e-12)
+        widening = dataclasses.replace(self._params(self.KW), Kvb_t=1e-12)
+        at = [(250.0, -1.0), (250.0, -2.0), (250.0, -3.0)]
+        assert [mu_at(published, *v) for v in at] == pytest.approx(
+            [_MU] * 3, rel=1e-3)
+        mus = [mu_at(widening, *v) for v in at]
+        assert _MU > mus[0] > mus[1] > mus[2]
+        assert mus[2] < 0.85 * _MU
+
+    def test_a_pentode_does_not_know_it(self):
+        """Its bend is normalized by the screen voltage already."""
+        q = _make_pentode()
+        assert dempwolf_v2(200.0, -8.0, 250.0, p=q) == dempwolf_v2(
+            200.0, -8.0, 250.0, p=dataclasses.replace(q, Kw=0.1))
 
 
 # ---------------------------------------------------------------------------
@@ -237,7 +322,7 @@ class TestKernelParity:
         vg = +0.5 is load-bearing: at vg2 <= _V_MIN the scalar falls back to
         the PLAIN softplus form, and only a positive grid keeps both forms
         out of deep cutoff — at vg = -3 they both flush to ~0 A and a
-        dropped mask is invisible (mutation-audit pin m7)."""
+        dropped mask is invisible."""
         q = _make_beam()
         vg2_edge = np.array([0.0, 0.005, 0.0099, 0.01, 0.0101, 0.02, 1.0])
         for vg_val in (-3.0, 0.5):
@@ -253,13 +338,13 @@ class TestKernelParity:
         assert sc_pos > 1e-5
 
     @pytest.mark.parametrize("label,make",
-                             [("beam", _make_beam), ("pentode", _make_pentode)])
-    def test_eval_pentode_vec_matches_scalar(self, label, make):
+                             [("beam", _make_beam), (TOPOLOGY_PENTODE, _make_pentode)])
+    def test_currents_of_an_array_match_scalar(self, label, make):
         """The fitting kernel must equal the shipped model on real-scan
         domain (vg2 >> _V_MIN) — it is the fit-quality metric."""
         q = make()
         va_p, vg_p, vg2_p = _random_pentode_grid()
-        ia_fit, ig2_fit = _eval_pentode_vec(va_p, vg_p, vg2_p, q)
+        ia_fit, ig2_fit, _ = _currents(va_p, vg_p, vg2_p, q)
         sc = [dempwolf_v2(float(a), float(g), float(s), p=q)
               for a, g, s in zip(va_p, vg_p, vg2_p)]
         assert np.array_equal(ia_fit, np.array([r[0] for r in sc]))
@@ -336,11 +421,11 @@ class TestGridCurrentSmoothness:
 
 
 # ---------------------------------------------------------------------------
-# 7. No in-range softplus saturation (_EXP_CLIP regression pins)
+# 7. No in-range softplus saturation (EXP_ARGUMENT_MAX regression pins)
 # ---------------------------------------------------------------------------
 
 class TestNoInRangeSaturation:
-    """The old _EXP_CLIP = 50 saturated the Kp-normalized softplus for
+    """The old EXP_ARGUMENT_MAX = 50 saturated the Kp-normalized softplus for
     hand-curated high-C params (C=750, mu=11: arg > 50 for Vg > -6 V at
     Vg2 = 250) — gm collapsed to ~0 near Vg = 0 while the (unclipped)
     SPICE export diverged from Python exactly there."""
@@ -378,23 +463,39 @@ class TestNoInRangeSaturation:
 
 
 # ---------------------------------------------------------------------------
-# 8. SPICE export guards (mirror of _EXP_CLIP in the .sub text)
+# 8. SPICE export guards (mirror of EXP_ARGUMENT_MAX in the .sub text)
 # ---------------------------------------------------------------------------
 
 class TestSpiceExportGuards:
     def test_pentode_e1_has_exp_guard(self):
         content = _generate_dempwolf_pentode_subcircuit(
-            "TESTPENT", "EL84", _make_pentode(),
-            rms_error=1.0, max_error=2.0, n_points=100)
+            SubcircuitFile("TESTPENT", "EL84"), _make_pentode())
         e1 = [ln for ln in content.splitlines() if "LOG(1+EXP" in ln]
         assert e1, "E1 softplus line missing"
         assert all("MIN(" in ln and ",700)" in ln for ln in e1), \
             "E1 EXP argument must be guarded with MIN(...,700)"
 
+    @pytest.mark.parametrize("kw", [0.0, 2.5e-3])
+    def test_triode_e1_is_the_equation(self, kw):
+        """The text of the file worked out here: the width of the bend stands
+        in it twice, and the file is only run where LTspice is."""
+        p = dataclasses.replace(_make_triode_paper(kvb_t=300.0), Kw=kw)
+        content = _generate_dempwolf_triode_subcircuit(SubcircuitFile("TESTTRI", "12AX7"), p)
+        numbers = {name: float(value) for name, value in re.findall(
+            r"\b(MU|C|KVBT|KW)=([-+\d.eE]+)", content[content.index(".SUBCKT"):])}
+        text, = re.findall(r"^\+\{(LOG\(.*)\}$", content, re.M)
+        names = dict(LOG=np.log, EXP=np.exp, SQRT=np.sqrt, MIN=min, MAX=max, **numbers)
+        for va, vg in zip(*_random_triode_grid()):
+            said = eval(text.replace("V(A,K)", "VA").replace("V(G,K)", "VG"),
+                        {"__builtins__": {}}, dict(names, VA=va, VG=vg))
+            width = 1.0 / _C + kw * va
+            drive = va / _MU + vg * va / np.sqrt(300.0 + va * va)
+            assert said == pytest.approx(
+                width * np.log1p(np.exp(drive / width)), rel=1e-4, abs=1e-12)
+
     def test_triode_e1_has_exp_guard(self):
         content = _generate_dempwolf_triode_subcircuit(
-            "TESTTRI", "12AX7", _make_triode_paper(kvb_t=300.0),
-            rms_error=1.0, max_error=2.0, n_points=100)
+            SubcircuitFile("TESTTRI", "12AX7"), _make_triode_paper(kvb_t=300.0))
         joined = " ".join(content.splitlines())
         assert "LOG(1+EXP(MIN(" in joined and ",700)))" in joined, \
             "triode E1 EXP argument must be guarded with MIN(...,700)"

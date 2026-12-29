@@ -1,32 +1,29 @@
 """An applied optimizer point is reproduced faithfully.
 
 Pins:
-- ML-029 wiring: both Apply paths set the ul_tap spin (including
-  zero); the ``pareto_clicked`` signal carries the tap;
+- wiring: every Apply path sets the windings of the point
+  (including zero); a click on the front gives the point under it;
 - physics: tap 0 vs 0.43 at the same operating point is a documented
   divergence (UL 43% ~ 0.62x Pout, 0.4x THD vs pentode);
-- ML-050: ``_analyze_pp`` routes hd_method (DFT/Chebyshev/5-point);
+- ``_analyze_pp`` routes hd_method (DFT/Chebyshev/5-point);
   UL tap really affects the PP panel;
 - acceptance: the engine reproduces the optimizer point's THD/Pout
   under the applied parameters;
-- physicality audit: UL-ratio pin, CF sanity (THD < MAX_SANE_THD, a
+- physics: UL-ratio pin, CF sanity (THD < MAX_SANE_THD, a
   cathode-follower physical property), mode-matrix smoke,
   cross-method agreement (x3 rule).
-- ML-028: expanding a collapsible does not revive state-hidden widgets.
+- expanding a collapsible does not revive state-hidden widgets.
 """
 
 from __future__ import annotations
 
-import sys
-from pathlib import Path
+from functools import partial
 from typing import Dict, List
 
 import pytest
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(PROJECT_ROOT))
 
-from lm19.constants import MAX_SANE_THD_PCT
+from lm19.constants import MAX_SANE_THD_PCT, UG2_ZONE_TOLERANCE
 from lm19.amplifier.constants import (
     CIRCUIT_CF,
     CIRCUIT_PP,
@@ -35,32 +32,34 @@ from lm19.amplifier.constants import (
     HD_METHOD_CHEBYSHEV,
     HD_METHOD_DFT,
     HD_METHOD_DFT_PP,
+    CIRCUIT_SE_XFMR,
+    TAP_SWEEP_OFF,
 )
 from lm19.amp_engine import (
     WARN_DFT_NO_MODEL,
 )
+from lm19.optimizer import OptPoint
+from app.main_window import MainWindow
+from tests._main_window import window_of_tools
 
 # ── module local constants ──
 # Documented UL-43% physics vs pentode (EL84 PP reference):
 # Pout ratio ≈ 0.62, THD ratio ≈ 0.4 — pinned as ratios (robust to
 # absolute calibration of the model fit).
 UL_TAP_WILLIAMSON = 0.43
+CATHODE_WINDING = 0.1
+# Winding resistance of half the primary, kOhm: not the one the panel
+# starts with, so a stage that lost it is another stage.
+PP_RA_DC = 0.25
 # At datasheet bias/swing the handbook quotes ~0.62/[~0.4]; the pin
 # guards DIRECTION and order of magnitude, not the handbook decimals.
-# On the knee-recalibrated EL84 reference (kvb=20,
-# KOREN_KNEE_RESEARCH.md) the THD ratio at this rig is ~0.90 — the
-# sharper knee weakens the UL-vs-pentode THD contrast; hi=0.93 still
+# On the knee-recalibrated EL84 reference (kvb=20) the THD ratio at
+# this rig is ~0.90 — the sharper knee weakens the UL-vs-pentode THD contrast; hi=0.93 still
 # kills the "UL wrapper dropped" mutation (ratio 1.0).
 UL_POUT_RATIO_RANGE = (0.45, 0.85)
 UL_THD_RATIO_RANGE = (0.15, 0.93)
-CROSS_METHOD_FACTOR = 3.0  # project rule: methods agree within x3
-
-
-@pytest.fixture(scope="module")
-def el84():
-    from lm19.tube_sim import quick_pentode
-    model, pts = quick_pentode("EL84")
-    return model, pts
+CROSS_METHOD_FACTOR = 3.0  # methods agree within x3
+WARNING_SIGN = chr(0x26A0)
 
 
 def _pp_params(**kw):
@@ -72,55 +71,95 @@ def _pp_params(**kw):
     return AmpParams(**base)
 
 
-# ── ML-029: wiring pins ──────────────────────────────────────────────
+# ── wiring pins ──────────────────────────────────────────────────────
 
 class TestApplyUlTapWiring:
 
     @pytest.fixture()
     def win(self, qapp):
-        """Slim host with the two widgets the apply path touches."""
-        from unittest.mock import MagicMock
-        from app.main_window import MainWindow
-        host = MainWindow.__new__(MainWindow)
-        host.amp_control_panel = MagicMock()
-        return host
+        """The tab of a window with the widgets the apply path touches."""
+        from app.amp_winding_fields import WindingFields
+        from lm19.amp_engine import AmpParams, AmplifierEngine
+        win = window_of_tools(AmplifierEngine(), AmpParams())
+        # (a tap goes into its field by the rule of the field)
+        windings = win.panel.windings
+        windings.set_screen_tap = partial(WindingFields.set_screen_tap, windings)
+        return win
 
     def test_apply_sets_tap_spin(self, win):
-        win._apply_opt_point_to_params(300.0, 250.0, -11.0, 8.0, 9.0,
-                                       ul_tap=UL_TAP_WILLIAMSON)
-        win.amp_control_panel.ul_tap_spin.setValue.assert_called_with(43.0)
+        win.optimizer._put_on_the_panel(300.0, 250.0, -11.0, 8.0, 9.0,
+                                        ul_tap=UL_TAP_WILLIAMSON)
+        win.panel.windings.ul_tap_spin.setValue.assert_called_with(43.0)
 
     def test_apply_zero_tap_resets_spin(self, win):
         """Mirror: an optimum at tap=0 does not inherit a nonzero spin."""
-        win._apply_opt_point_to_params(300.0, 250.0, -11.0, 8.0, 9.0,
-                                       ul_tap=0.0)
-        win.amp_control_panel.ul_tap_spin.setValue.assert_called_with(0.0)
+        win.optimizer._put_on_the_panel(300.0, 250.0, -11.0, 8.0, 9.0,
+                                        ul_tap=0.0)
+        win.panel.windings.ul_tap_spin.setValue.assert_called_with(0.0)
 
-    def test_pareto_signal_carries_tap(self, qapp):
-        from app.amplifier_tab import AmplifierTab
+    def test_apply_sets_the_cathode_winding_with_the_load(self, win):
+        win.optimizer._put_on_the_panel(300.0, 250.0, -11.0, 8.0, 9.0,
+                                        ul_tap=UL_TAP_WILLIAMSON,
+                                        cathode_winding=CATHODE_WINDING)
+        win.panel.set_stage_load.assert_called_once_with(
+            8.0, cathode_winding=CATHODE_WINDING)
+
+    def test_apply_without_a_cathode_winding_clears_it(self, win):
+        """Mirror of the tap: a point computed without a cathode winding
+        must not inherit the one typed on the panel."""
+        win.optimizer._put_on_the_panel(300.0, 250.0, -11.0, 8.0, 9.0)
+        win.panel.set_stage_load.assert_called_once_with(
+            8.0, cathode_winding=0.0)
+
+    @staticmethod
+    def _point():
         from lm19.optimizer import OptPoint
-        tab = AmplifierTab()
-        pt = OptPoint(ub=300.0, ug2=250.0, ug1=-11.0, ra=8.0,
-                      thd=3.5, hd2=1.0, hd3=0.5, pout_mw=11000.0,
-                      pa_mw=10000.0, ia_0=36.0, ua_0=300.0,
-                      amp_class="AB", max_swing=9.0, half_swing=9.0,
-                      ul_tap=UL_TAP_WILLIAMSON)
-        received: List[float] = []
-        tab.pareto_clicked.connect(
-            lambda *args: received.extend(args))
-        tab.pareto_clicked.emit(pt.ub, pt.ug2, pt.ug1, pt.ra,
-                                pt.half_swing, pt.ul_tap)
-        assert received[-1] == pytest.approx(UL_TAP_WILLIAMSON)
+        return OptPoint(ub=300.0, ug2=250.0, ug1=-11.0, ra=8.0,
+                        thd=3.5, hd2=1.0, hd3=0.5, pout_mw=11000.0,
+                        pa_mw=10000.0, ia_0=36.0, ua_0=300.0,
+                        amp_class="AB", max_swing=9.0, half_swing=9.0,
+                        ul_tap=UL_TAP_WILLIAMSON,
+                        cathode_winding=CATHODE_WINDING)
 
-    def test_topn_apply_passes_tap(self, win, qapp, monkeypatch):
+    def test_pareto_signal_carries_the_point(self, qapp):
+        """Of a front of three, the one clicked, as it is; the right
+        button opens the menu of the plot and picks nothing."""
+        from dataclasses import replace
+        from types import SimpleNamespace
+
+        from PySide6.QtCore import QPointF, Qt
+
+        from app.amplifier_tab import AmplifierTab
+        from lm19.optimizer import OptimizerResult
+        middle = self._point()
+        front = [replace(middle, thd=1.2, pout_mw=6000.0), middle,
+                 replace(middle, thd=6.0, pout_mw=14000.0)]
+        tab = AmplifierTab()
+        tab.render_pareto(OptimizerResult(
+            grid_points=front, pareto_front=front, best=middle))
+        view = tab.pareto_plot.getViewBox()
+        view.updateAutoRange()
+        received: List[object] = []
+        tab.pareto_clicked.connect(received.append)
+        for pt, button in ((front[2], Qt.MouseButton.LeftButton),
+                           (front[0], Qt.MouseButton.RightButton),
+                           (middle, Qt.MouseButton.LeftButton)):
+            # beside the mark, not on it: the hand is not that steady
+            at = view.mapViewToScene(
+                QPointF(pt.pout_mw / 1000.0 + 0.1, pt.thd - 0.1))
+            tab.pareto_plot.scene().sigMouseClicked.emit(SimpleNamespace(
+                button=lambda: button, scenePos=lambda: at))
+        assert [id(pt) for pt in received] == [id(front[2]), id(middle)]
+        tab.close()
+
+    def _applied_by(self, win, monkeypatch, path: str,
+                    screen_set: bool = True) -> Dict:
+        """What reaches the panel when ``path`` applies the point."""
         from unittest.mock import MagicMock
-        from lm19.optimizer import OptimizerResult, OptPoint
-        pt = OptPoint(ub=300.0, ug2=250.0, ug1=-11.0, ra=8.0,
-                      thd=3.5, hd2=1.0, hd3=0.5, pout_mw=11000.0,
-                      pa_mw=10000.0, ia_0=36.0, ua_0=300.0,
-                      amp_class="AB", max_swing=9.0, half_swing=9.0,
-                      ul_tap=UL_TAP_WILLIAMSON)
-        win._last_opt_result = OptimizerResult(pareto_front=[pt])
+        from lm19.optimizer import OptimizerResult
+        pt = self._point()
+        win.optimizer.result = OptimizerResult(
+            pareto_front=[pt], best=pt)
         import app.optimizer_top_n_dialog as tnd
         fake = MagicMock()
         fake.exec.return_value = 1
@@ -128,15 +167,105 @@ class TestApplyUlTapWiring:
         fake.selected_point = pt
         monkeypatch.setattr(tnd, "OptimizerTopNDialog",
                             lambda *a, **k: fake)
-        applied = {}
-        win._apply_opt_point_to_params = (
-            lambda ub, ug2, ug1, ra, swing, ul_tap=0.0:
-            applied.setdefault("tap", ul_tap))
-        win._on_amp_show_top_n()
-        assert applied.get("tap") == pytest.approx(UL_TAP_WILLIAMSON)
+        applied: Dict = {}
+
+        def record(ub, ug2, ug1, ra, swing, ul_tap=0.0, cathode_winding=0.0):
+            applied.update(ub=ub, ug2=ug2, ug1=ug1, ra=ra, swing=swing,
+                           tap=ul_tap, cathode=cathode_winding)
+            return screen_set
+
+        win.optimizer._put_on_the_panel = record
+        {"pareto": lambda: win.optimizer.apply(pt),
+         "best": win.optimizer.apply_best,
+         "top_n": win.optimizer.show_top_n}[path]()
+        return applied
+
+    @pytest.mark.parametrize("path", ("pareto", "best", "top_n"))
+    def test_every_apply_path_passes_the_whole_point(
+        self, win, qapp, monkeypatch, path,
+    ):
+        """The three ways to apply a point: none may leave a field of
+        it behind — the panel would then show another stage."""
+        applied = self._applied_by(win, monkeypatch, path)
+        assert applied == dict(
+            ub=300.0, ug2=250.0, ug1=-11.0, ra=8.0, swing=9.0,
+            tap=pytest.approx(UL_TAP_WILLIAMSON),
+            cathode=pytest.approx(CATHODE_WINDING))
+
+    @pytest.mark.parametrize("path", ("pareto", "best", "top_n"))
+    def test_every_apply_path_says_what_it_applied(
+        self, win, qapp, monkeypatch, path,
+    ):
+        self._applied_by(win, monkeypatch, path)
+        said = win.panel.optimizer.append_status.call_args[0][0]
+        from i18n_setup import t
+        assert f"{t('amp.opt_col_ul_tap')}=43%" in said
+        assert f"{t('amp.opt_col_cathode')}=10.0%" in said
+        assert WARNING_SIGN not in said
+
+    @pytest.mark.parametrize("path", ("pareto", "best", "top_n"))
+    def test_every_apply_path_says_when_the_screen_was_not_set(
+        self, win, qapp, monkeypatch, path,
+    ):
+        """The panel then shows another stage than the point."""
+        from i18n_setup import t
+        self._applied_by(win, monkeypatch, path, screen_set=False)
+        said = win.panel.optimizer.append_status.call_args[0][0]
+        assert t("amp.opt_applied_ug2_missed", ug2="250") in said
+
+    def test_a_point_is_applied_as_precisely_as_the_fields_hold_it(
+        self, win,
+    ):
+        """A refined optimum often sits on an edge: rounded to a tenth
+        its swing no longer fits the data, and the panel shows another
+        stage."""
+        win.optimizer._put_on_the_panel(287.4, 0.0, -7.13, 4.37, 2.14)
+        panel = win.panel
+        panel.ub_spin.setValue.assert_called_once_with(287.4)
+        panel.ug1_spin.setValue.assert_called_once_with(-7.13)
+        panel.swing_spin.setValue.assert_called_once_with(2.14)
+        panel.set_stage_load.assert_called_once_with(
+            4.37, cathode_winding=0.0)
+
+    @staticmethod
+    def _levels(*texts: str):
+        from PySide6.QtWidgets import QComboBox
+        combo = QComboBox()
+        for text in texts:
+            combo.addItem(text, float(text))
+        return combo
+
+    def test_the_screen_voltage_goes_to_its_measured_level(self, win, qapp):
+        """The level of the point within the tolerance the analysis
+        reads a level with — not a match of two texts."""
+        win.optimizer._screen_levels = self._levels("150.2", "174.5", "250")
+        assert win.optimizer._put_on_the_panel(300.0, 174.0, -8.0, 5.0, 3.0)
+        assert win.optimizer._screen_levels.currentIndex() == 1
+        assert win.optimizer._put_on_the_panel(300.0, 251.9, -8.0, 5.0, 3.0)
+        assert win.optimizer._screen_levels.currentIndex() == 2
+
+    def test_the_nearest_of_two_levels_within_reach(self, win, qapp):
+        win.optimizer._screen_levels = self._levels("246", "252", "250")
+        assert win.optimizer._put_on_the_panel(300.0, 250.4, -8.0, 5.0, 3.0)
+        assert win.optimizer._screen_levels.currentIndex() == 2
+
+    def test_a_voltage_that_is_no_level_is_not_set(self, win, qapp):
+        win.optimizer._screen_levels = self._levels("150.2", "250")
+        win.optimizer._screen_levels.setCurrentIndex(1)
+        assert not win.optimizer._put_on_the_panel(
+            300.0, 187.0, -8.0, 5.0, 3.0)
+        assert win.optimizer._screen_levels.currentIndex() == 1
+        # the tolerance has two ends
+        assert not win.optimizer._put_on_the_panel(
+            300.0, 250.0 + UG2_ZONE_TOLERANCE + 0.5, -8.0, 5.0, 3.0)
+        assert win.optimizer._put_on_the_panel(
+            300.0, 250.0 + UG2_ZONE_TOLERANCE - 0.5, -8.0, 5.0, 3.0)
+
+    def test_a_point_without_a_screen_counts_as_set(self, win):
+        assert win.optimizer._put_on_the_panel(300.0, 0.0, -8.0, 5.0, 3.0)
 
 
-# -- ML-050 + physics: tap affects the PP panel -----------------------
+# -- physics: tap affects the PP panel --------------------------------
 
 class TestEnginePpDftRouting:
 
@@ -170,7 +299,7 @@ class TestEnginePpDftRouting:
         assert {"code": WARN_DFT_NO_MODEL} in sr.warnings
 
     def test_ul_tap_changes_pp_panel_numbers(self, el84):
-        """Core of ML-029+050: tap 0 vs 0.43 at the same operating
+        """The core: tap 0 vs 0.43 at the same operating
         point — the PP-panel numbers must differ in the documented
         direction (lower Pout, lower THD)."""
         model, pts = el84
@@ -198,7 +327,8 @@ class TestAppliedPointReproducesOptimizer:
             circuit=CIRCUIT_PP, pp_raa=8.0, pa_max_w=12.0, hd_method=HD_METHOD_DFT,
             ug1_range=(-12.0, -10.0), ra_range=(8.0, 8.0),
             ug1_steps=3, ra_steps=1, swing_steps=3,
-            ul_tap_mode="off", ul_tap_manual=UL_TAP_WILLIAMSON,
+            ul_tap_mode=TAP_SWEEP_OFF, ul_tap_manual=UL_TAP_WILLIAMSON,
+            pp_ra_dc=PP_RA_DC,
         )
         r = optimize_pp(pts, ub=300.0, constraints=c, model=model,
                         ug2_filter=250.0)
@@ -211,15 +341,16 @@ class TestAppliedPointReproducesOptimizer:
         result = eng.analyze(_pp_params(
             hd_method=HD_METHOD_DFT, ub=best.ub, pp_raa=best.ra,
             ug1_bias=best.ug1, half_swing=best.half_swing,
-            ul_tap=best.ul_tap))
+            ul_tap=best.ul_tap, pp_ra_dc=PP_RA_DC))
         assert result.pp_dist is not None
-        # Same code path (compute_distortion_dft_pp) -> close match
-        assert result.pp_dist["thd"] == pytest.approx(best.thd, rel=0.05)
+        # Same code path (compute_distortion_dft_pp), same stage: the
+        # figures of the panel are those of the point, not near them
+        assert result.pp_dist["thd"] == pytest.approx(best.thd, rel=1e-9)
         assert result.pp_dist["pout_mw"] == pytest.approx(
-            best.pout_mw, rel=0.05)
+            best.pout_mw, rel=1e-9)
 
 
-# -- Audit: CF sanity + mode-matrix + cross-method --------------------
+# -- CF sanity + mode-matrix + cross-method ---------------------------
 
 class TestOptimizerPhysicalSanityMatrix:
 
@@ -240,11 +371,11 @@ class TestOptimizerPhysicalSanityMatrix:
         assert 0.0 < r_cf.best.thd < MAX_SANE_THD_PCT
         assert r_cf.best.thd < r_se.best.thd
 
-    @pytest.mark.parametrize("hd_method", ["5point", "chebyshev", "dft"])
+    @pytest.mark.parametrize("hd_method", [HD_METHOD_5POINT, HD_METHOD_CHEBYSHEV, HD_METHOD_DFT])
     @pytest.mark.parametrize("circuit,extra", [
-        ("se", {}),
-        ("se_xfmr", {"ra_dc": 0.05}),
-        ("cf", {"cf_rk": 10.0, "cf_rl": 10.0}),
+        (CIRCUIT_SE, {}),
+        (CIRCUIT_SE_XFMR, {"ra_dc": 0.05}),
+        (CIRCUIT_CF, {"cf_rk": 10.0, "cf_rl": 10.0}),
     ])
     def test_mode_matrix_sanity(self, circuit, extra, hd_method):
         """Each circuit x hd_method: THD and Pout are physical, not junk."""
@@ -263,7 +394,7 @@ class TestOptimizerPhysicalSanityMatrix:
         assert r.best.pout_mw > 0
 
     def test_cross_method_agreement(self):
-        """Project rule: different methods agree on THD within x3."""
+        """Different methods agree on THD within x3."""
         from lm19.optimizer import OptimizerConstraints, optimize_measurements
         from lm19.tube_sim import quick_triode
         model, pts = quick_triode("12AU7")
@@ -281,30 +412,40 @@ class TestOptimizerPhysicalSanityMatrix:
         assert hi / max(lo, 1e-9) < CROSS_METHOD_FACTOR, thds
 
 
-# -- ML-028: collapsible preserves state visibility -------------------
+# -- collapsible preserves state visibility ---------------------------
 
 class TestCollapsiblePreservesStateVisibility:
 
     def test_expand_restores_hidden_flags(self, qapp):
-        from PySide6.QtWidgets import QGroupBox, QLabel, QVBoxLayout
-        from app.amp_control_panel import (
-            _finalize_collapsible, _collapsible_group,
-            _toggle_group_content,
-        )
-        gb = _collapsible_group("g", collapsed=False)
+        from PySide6.QtWidgets import QLabel, QVBoxLayout
+        from app.collapsible import CollapsibleGroup
+        gb = CollapsibleGroup("g", collapsed=False)
         lay = QVBoxLayout(gb)
         shown = QLabel("shown", gb)
         state_hidden = QLabel("state-hidden", gb)
         lay.addWidget(shown)
         lay.addWidget(state_hidden)
-        _finalize_collapsible(gb)
+        gb.is_filled()
         state_hidden.hide()  # state-driven hiding (e.g. SE circuit)
-        _toggle_group_content(gb, False)  # collapse
-        _toggle_group_content(gb, True)   # expand
+        gb.setChecked(False)  # collapse
+        gb.setChecked(True)   # expand
         assert not shown.isHidden()
         assert state_hidden.isHidden(), \
             "expand must NOT resurrect state-hidden widgets"
 
 
-if __name__ == "__main__":
-    pytest.main([__file__, "-v"])
+class TestTheWindowHearsThePlots:
+    """What the tab tells of a click reaches the panel: the window connects
+    the two."""
+
+    def test_the_plot_of_the_load(self, window: MainWindow) -> None:
+        window.amplifier_tab.ra_clicked.emit(6.4)
+        assert window.amp_control_panel.ra_spin.value() == pytest.approx(6.4)
+
+    def test_the_front_of_the_optimizer(self, window: MainWindow) -> None:
+        window.amplifier_tab.pareto_clicked.emit(OptPoint(
+            ub=280.0, ug2=0.0, ug1=-6.5, ra=5.6, thd=3.0, hd2=2.8, hd3=0.6, pout_mw=2100.0,
+            pa_mw=9000.0, ia_0=36.0, ua_0=250.0, amp_class="A", max_swing=6.0, half_swing=4.2))
+        panel = window.amp_control_panel
+        assert [spin.value() for spin in (panel.ub_spin, panel.ug1_spin, panel.ra_spin, panel.swing_spin)] == (
+            pytest.approx([280.0, -6.5, 5.6, 4.2]))

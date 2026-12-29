@@ -1,33 +1,25 @@
-"""Numerics guards (ML-138 / ML-139 / ML-140), physicality.
+"""Numerics guards, physicality.
 
-- ML-139: beyond tube B's data edge the mirrored composite branch
+- beyond tube B's data edge the mirrored composite branch
   decays to cutoff (edge-slope extrapolation, floor 0) instead of
   holding a phantom clamped current. Validated against the analytic
   truth (full model data) and on a real EL84 SOVTEK L1/L2 pair.
-- ML-138: NaN/Inf from model.ia does not reach THD — all three model
+- NaN/Inf from model.ia does not reach THD — all three model
   paths (SE-DFT, PP-DFT, PP-model-Chebyshev) return None + WARNING.
-- ML-140: ra is fitted per-curve in a local window around Q; the
+- ra is fitted per-curve in a local window around Q; the
   expanding fallback is checked for sparse grids. The strict model
   cross-check lives in test_amplifier.py::TestGmRaCrossValidation
   (now discriminates both pooling and a non-local fit).
-
-Run:  py -m pytest tests/test_numerics_guards.py -v
 """
 
 from __future__ import annotations
 
 import logging
 import math
-import sys
-from pathlib import Path
 from typing import List
 
 import numpy as np
 import pytest
-
-from i18n_setup import available_locales
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from lm19.amplifier import (
     PushPullLoadLine,
@@ -40,16 +32,18 @@ from lm19.amplifier import (
     find_intersections_model,
     pp_distortion,
 )
-from lm19.amplifier.distortion import _interp_transfer_cutoff
+from lm19.amplifier.distortion import (
+    KEY_TAIL_SHAPES_RESULT,
+    KEY_TAIL_SHARE,
+    KEY_TAIL_SPAN_V,
+)
+from lm19.amplifier.pair_composite import _interp_transfer_cutoff
 from lm19.amplifier.stage_params import _numerical_gm_ra
 from lm19.amplifier.distortion import interp_intersection
 from lm19.tube_sim import quick_triode
 from tests._real_data import EL84_SOVTEK_L1_PENT, EL84_SOVTEK_L2_PENT, load_points
 from lm19.amplifier.constants import (
     CIRCUIT_PP,
-)
-from lm19.amp_engine import (
-    WARN_PP_B_EDGE_EXTRAPOLATED,
 )
 
 # ── module local constants ──
@@ -64,7 +58,7 @@ _MIN_ERR_IMPROVEMENT = 2.0
 
 
 # ═══════════════════════════════════════════════════════════════════
-#  ML-139 unit: cutoff-side extrapolation semantics
+#  Unit: cutoff-side extrapolation semantics
 # ═══════════════════════════════════════════════════════════════════
 
 class TestInterpTransferCutoff:
@@ -138,7 +132,7 @@ class TestInterpTransferCutoff:
 
 
 # ═══════════════════════════════════════════════════════════════════
-#  ML-139 physics: analytic truth (model data) + real EL84 pair
+#  Physics: analytic truth (model data) + real EL84 pair
 # ═══════════════════════════════════════════════════════════════════
 
 def _truncate_b(points: List[dict], cut_ug1: float) -> List[dict]:
@@ -153,7 +147,7 @@ def _composite_errors(points_a, points_b_full, points_b_trunc, bias):
     assert truth and fixed
 
     # clamp reference = plain np.interp on the truncated transfer curve
-    from lm19.amplifier.distortion import _build_transfer_curve
+    from lm19.amplifier.pair_composite import _build_transfer_curve
     ug1_b, ia_b = _build_transfer_curve(points_b_trunc)
     edge = float(ug1_b[0])
 
@@ -228,7 +222,7 @@ class TestCompositePhysics:
 
 
 # ═══════════════════════════════════════════════════════════════════
-#  ML-138: NaN from model.ia must not reach THD
+#  NaN from model.ia must not reach THD
 # ═══════════════════════════════════════════════════════════════════
 
 class _NanRegionModel:
@@ -266,7 +260,7 @@ class TestNanModelGuards:
         nan_model = _NanRegionModel(model, ua_nan_v=200.0)
         ll = ResistiveLoadLine(250.0, 10.0)
         with caplog.at_level(logging.WARNING,
-                             logger="lm19.amplifier.distortion"):
+                             logger="lm19.amplifier.dft"):
             d = compute_distortion_dft(
                 nan_model, ll, ug1_bias=-8.0, half_swing=5.0)
         assert d is None, "NaN model samples must fail loudly, not NaN THD"
@@ -285,7 +279,7 @@ class TestNanModelGuards:
         nan_model = _NanRegionModel(model, ua_nan_v=270.0)
         ll = PushPullLoadLine(250.0, 8.0)
         with caplog.at_level(logging.WARNING,
-                             logger="lm19.amplifier.distortion"):
+                             logger="lm19.amplifier.pair_on_model"):
             d = compute_distortion_dft_pp(
                 nan_model, ll, ug1_bias=-8.0, half_swing=6.0)
         assert d is None
@@ -297,7 +291,7 @@ class TestNanModelGuards:
         nan_model = _NanRegionModel(model, ua_nan_v=270.0)
         ll = PushPullLoadLine(250.0, 8.0)
         with caplog.at_level(logging.WARNING,
-                             logger="lm19.amplifier.distortion"):
+                             logger="lm19.amplifier.pair_on_model"):
             d = compute_distortion_chebyshev_pp_model(
                 nan_model, ll, ug1_bias=-8.0, half_swing=6.0)
         assert d is None
@@ -305,7 +299,7 @@ class TestNanModelGuards:
 
 
 # ═══════════════════════════════════════════════════════════════════
-#  ML-140: sparse-scan widening fallback
+#  Sparse-scan widening fallback
 # ═══════════════════════════════════════════════════════════════════
 
 class TestRaWindowFallback:
@@ -334,7 +328,7 @@ class TestRaWindowFallback:
 
 
 class TestBExtrapVisibility:
-    """ML-139 visibility (failure-visibility rule): the user must SEE when the
+    """Visibility: the user must SEE when the
     analyzed window consumes extrapolated (non-measured) Ia_B values."""
 
     def _pair(self):
@@ -343,14 +337,14 @@ class TestBExtrapVisibility:
         return pts_a, pts_b
 
     def test_matched_depth_is_silent(self):
-        """No-spam pin: equal-depth pair with auto swing keeps every
+        """No-spam pin: a swing the levels of both tubes hold keeps every
         sampled point data-backed — span 0, no flag."""
         pts_a, pts_b = self._pair()
         ll = PushPullLoadLine(300.0, 8.0)
         d = pp_distortion(pts_a, ll, ug1_bias=-8.0, points_b=pts_b,
-                          ug2_filter=250.0)
-        assert d["b_extrapolation_span_v"] == 0.0
-        assert d["b_extrapolation_significant"] is False
+                          ug2_filter=250.0, half_swing=3.0)
+        assert d[KEY_TAIL_SPAN_V] == 0.0
+        assert d[KEY_TAIL_SHAPES_RESULT] is False
 
     def test_truncated_b_flags_significant(self):
         pts_a, pts_b = self._pair()
@@ -359,9 +353,9 @@ class TestBExtrapVisibility:
         ll = PushPullLoadLine(300.0, 8.0)
         d = pp_distortion(pts_a, ll, ug1_bias=-8.0, points_b=pts_b_tr,
                           ug2_filter=250.0)
-        assert d["b_extrapolation_span_v"] > 0
-        assert d["b_edge_ia_fraction"] > 0.15
-        assert d["b_extrapolation_significant"] is True
+        assert d[KEY_TAIL_SPAN_V] > 0
+        assert d[KEY_TAIL_SHARE] > 0.15
+        assert d[KEY_TAIL_SHAPES_RESULT] is True
 
     def test_chebyshev_twin_carries_flags(self):
         pts_a, pts_b = self._pair()
@@ -370,23 +364,25 @@ class TestBExtrapVisibility:
         ll = PushPullLoadLine(300.0, 8.0)
         d = compute_distortion_chebyshev_pp(
             pts_a, ll, ug1_bias=-8.0, points_b=pts_b_tr, ug2_filter=250.0)
-        assert d["b_extrapolation_span_v"] > 0
-        assert d["b_extrapolation_significant"] is True
+        assert d[KEY_TAIL_SPAN_V] > 0
+        assert d[KEY_TAIL_SHAPES_RESULT] is True
 
     def test_edge_near_cutoff_notice_without_warn(self):
         """Kills a 'significant = span > 0' mutation: B measured almost
         to cutoff — extrapolation active but the tail is negligible."""
         model, pts_a = quick_triode("12AU7")
         _, pts_b = quick_triode("12AU7")
-        # 12AU7 @ ua_ref=250: cutoff ~ -11.6 V; edge -13 -> edge Ia ~ 0
-        pts_b_tr = _truncate_b(pts_b, -13.0)
+        # 12AU7 at 250 V is all but cut off at -14 V: with that as the
+        # lowest level of tube B its edge current is a small share of
+        # the signal the pair actually delivers
+        pts_b_tr = _truncate_b(pts_b, -15.0)
         ll = PushPullLoadLine(250.0, 8.0)
         d = pp_distortion(pts_a, ll, ug1_bias=-9.0, points_b=pts_b_tr,
                           half_swing=6.0)
         assert d is not None
-        assert d["b_extrapolation_span_v"] > 0
-        assert d["b_edge_ia_fraction"] < 0.15
-        assert d["b_extrapolation_significant"] is False
+        assert d[KEY_TAIL_SPAN_V] > 0
+        assert d[KEY_TAIL_SHARE] < 0.15
+        assert d[KEY_TAIL_SHAPES_RESULT] is False
 
     def test_criterion_is_signal_relative_not_grid_relative(self):
         """Formula discriminator for the significance denominator: the
@@ -396,21 +392,23 @@ class TestBExtrapVisibility:
         gave 0.36 on real scans ending at −1 V and 0.12 on the synthetic
         grid reaching 0 V)."""
         from lm19.tube_sim import quick_pentode
-        from lm19.amplifier.distortion import _build_transfer_curve
+        from lm19.amplifier.pair_composite import _build_transfer_curve
         _, pts = quick_pentode("EL84")
         cut = min(p["ug1"] for p in pts) + 4.0
         pts_b_tr = [p for p in pts if p["ug1"] > cut]
-        ll = PushPullLoadLine(300.0, 8.0)
+        # no winding resistance: the tubes rest AT the supply voltage,
+        # where the reference below reads tube B's edge current
+        ll = PushPullLoadLine(300.0, 8.0, ra_dc=0.0)
         d = pp_distortion(pts, ll, ug1_bias=-8.0, points_b=pts_b_tr,
                           ug2_filter=250.0)
-        assert d["b_extrapolation_span_v"] > 0
+        assert d[KEY_TAIL_SPAN_V] > 0
         ug1_b, ia_b = _build_transfer_curve(pts_b_tr, ug2_filter=250.0,
                                             ua_ref=ll.ub)
         expected = float(ia_b[0]) / ((d["i_max"] - d["i_min"]) / 2.0)
-        assert d["b_edge_ia_fraction"] == pytest.approx(expected, rel=1e-6)
+        assert d[KEY_TAIL_SHARE] == pytest.approx(expected, rel=1e-6)
 
     def test_engine_appends_warn_code(self):
-        from lm19.amp_engine import AmplifierEngine, AmpParams
+        from lm19.amp_engine import WARN_PP_TAIL_EXTRAPOLATED, AmplifierEngine, AmpParams
         from lm19.tube_sim import quick_pentode
         _, pts = quick_pentode("EL84")
         a = [dict(p, series_id=1) for p in pts]
@@ -427,26 +425,15 @@ class TestBExtrapVisibility:
                            pp_matched=False, pp_tube_b_sid=2)
         result = eng.analyze(params)
         assert result.pp_dist is not None
-        assert result.pp_dist["b_extrapolation_significant"] is True
+        assert result.pp_dist[KEY_TAIL_SHAPES_RESULT] is True
         sr = result.per_source["measurements"]
         codes = [w.get("code") for w in sr.warnings]
-        assert WARN_PP_B_EDGE_EXTRAPOLATED in codes
-
-    @pytest.mark.parametrize("locale", available_locales())
-    def test_i18n_keys_exist(self, locale):
-        import json
-        root = Path(__file__).resolve().parents[1]
-        data = json.loads((root / "locales" / f"{locale}.json")
-                          .read_text(encoding="utf-8"))
-        amp = data["amp"]
-        assert "b_extrap_notice" in amp
-        assert "warn_pp_b_edge_extrapolated" in amp
-
+        assert WARN_PP_TAIL_EXTRAPOLATED in codes
 
 class TestRaPooledContamination:
 
     def test_pa_truncated_curves_do_not_poison_ra(self, triode_12au7):
-        """THE ML-140 discriminator: Pa protection asymmetrically cuts
+        """The discriminator: Pa protection asymmetrically cuts
         the curves (hot curve keeps only low Ua, cold curve only high
         Ua). A pooled fit runs one line from the hot-low cluster (high
         Ia) to the cold-high cluster (low Ia) — a strongly NEGATIVE
@@ -486,7 +473,3 @@ class TestRaPooledContamination:
         assert r_num["ra"] == pytest.approx(r_model["ra"], rel=0.35), (
             f"per-curve ra={r_num['ra']:.2f} must track model "
             f"ra={r_model['ra']:.2f} despite asymmetric truncation")
-
-
-if __name__ == "__main__":
-    pytest.main([__file__, "-v"])

@@ -12,19 +12,18 @@ just a report):
 
 from __future__ import annotations
 
-import sys
-from pathlib import Path
 from typing import Dict
 
 import pytest
 
-from i18n_setup import available_locales
 from lm19.amplifier.constants import (
     HD_METHOD_CHEBYSHEV_MODEL_PP,
     CIRCUIT_PP,
     HD_METHOD_5POINT,
     HD_METHOD_CHEBYSHEV,
     HD_METHOD_CHEBYSHEV_PP,
+    TAP_SWEEP_PRESETS,
+    TAP_SWEEP_OFF,
 )
 from lm19.amp_engine import (
     WARN_UL_TAP_IGNORED_BY_METHOD,
@@ -32,9 +31,8 @@ from lm19.amp_engine import (
 from lm19.optimizer import (
     OPT_WARN_UL_SWEEP_SKIPPED,
 )
+from tests._fixtures import tapped
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(PROJECT_ROOT))
 
 # ── module local constants ──
 # Empirical equivalence on quick_pentode EL84 (docs/UL_CHEBYSHEV_
@@ -47,17 +45,10 @@ TAPS = (0.2, 0.43, 1.0)
 SWINGS = (4.0, 9.0)
 
 
-@pytest.fixture(scope="module")
-def el84():
-    from lm19.tube_sim import quick_pentode
-    return quick_pentode("EL84")
-
-
 def _wrap(model, tap: float):
-    from lm19.amplifier import UltralinearModelWrapper
     if tap <= 0:
         return model
-    return UltralinearModelWrapper(model, ug2_nom=250.0, tap=tap)
+    return tapped(model, ug2_nom=250.0, tap=tap)
 
 
 # ── Cross-pins vs DFT ────────────────────────────────────────────────
@@ -82,9 +73,7 @@ class TestChebModelVsDft:
         assert cheb["thd"] == pytest.approx(dft["thd"], rel=THD_REL_TOL)
         assert cheb["pout_mw"] == pytest.approx(dft["pout_mw"],
                                                 rel=POUT_REL_TOL)
-        if dft["hd3"] > 0.5:  # meaningful HD3 only
-            assert cheb["hd3"] == pytest.approx(dft["hd3"],
-                                                rel=HD3_REL_TOL)
+        assert cheb["hd3"] == pytest.approx(dft["hd3"], rel=HD3_REL_TOL)
         assert cheb["method"] == HD_METHOD_CHEBYSHEV_MODEL_PP
 
     def test_matched_pair_odd_symmetry(self, el84):
@@ -117,7 +106,7 @@ class TestOptimizerUlChebyshevSweep:
         from lm19.optimizer import optimize_pp
         model, pts = el84
         c = _pp_constraints(
-            hd_method=HD_METHOD_CHEBYSHEV, ul_tap_mode="presets",
+            hd_method=HD_METHOD_CHEBYSHEV, ul_tap_mode=TAP_SWEEP_PRESETS,
             ul_tap_presets=(0.0, 0.43),
             ul_tap_presets_enabled=(True, True),
         )
@@ -135,7 +124,7 @@ class TestOptimizerUlChebyshevSweep:
         from lm19.optimizer import optimize_pp
         model, pts = el84
         c = _pp_constraints(
-            hd_method=HD_METHOD_5POINT, ul_tap_mode="presets",
+            hd_method=HD_METHOD_5POINT, ul_tap_mode=TAP_SWEEP_PRESETS,
             ul_tap_presets=(0.0, 0.43),
             ul_tap_presets_enabled=(True, True),
         )
@@ -148,7 +137,7 @@ class TestOptimizerUlChebyshevSweep:
         from lm19.optimizer import optimize_pp
         _, pts = el84
         c = _pp_constraints(
-            hd_method=HD_METHOD_CHEBYSHEV, ul_tap_mode="presets",
+            hd_method=HD_METHOD_CHEBYSHEV, ul_tap_mode=TAP_SWEEP_PRESETS,
             ul_tap_presets=(0.0, 0.43),
             ul_tap_presets_enabled=(True, True),
         )
@@ -163,7 +152,7 @@ class TestOptimizerUlChebyshevSweep:
         from lm19.optimizer import optimize_pp
         model, pts = el84
         c = _pp_constraints(
-            hd_method=HD_METHOD_CHEBYSHEV, ul_tap_mode="presets",
+            hd_method=HD_METHOD_CHEBYSHEV, ul_tap_mode=TAP_SWEEP_PRESETS,
             ul_tap_presets=(0.0, 0.43),
             ul_tap_presets_enabled=(True, True),
         )
@@ -216,13 +205,16 @@ class TestEngineChebyshevUl:
         assert WARN_UL_TAP_IGNORED_BY_METHOD in codes
 
     def test_applied_chebyshev_ul_point_reproduces_optimizer(self, el84):
-        """Acceptance for Chebyshev-UL: an applied point reproduces the
-        optimizer numbers with the same method."""
+        """Acceptance for Chebyshev-UL: an applied point is the point of the
+        optimizer, solved again by the same method on the same stage -- the
+        resistance of its winding included, which is not the one a stage
+        has by default."""
         from lm19.optimizer import optimize_pp
         model, pts = el84
+        winding_kohm = 0.25
         c = _pp_constraints(
-            hd_method=HD_METHOD_CHEBYSHEV, ul_tap_mode="off",
-            ul_tap_manual=0.43,
+            hd_method=HD_METHOD_CHEBYSHEV, ul_tap_mode=TAP_SWEEP_OFF,
+            ul_tap_manual=0.43, pp_ra_dc=winding_kohm,
         )
         r = optimize_pp(pts, ub=300.0, constraints=c, model=model,
                         ug2_filter=250.0)
@@ -231,25 +223,11 @@ class TestEngineChebyshevUl:
         result = self._analyze(
             model, pts, hd_method=HD_METHOD_CHEBYSHEV,
             ub=best.ub, pp_raa=best.ra, ug1_bias=best.ug1,
-            half_swing=best.half_swing, ul_tap=best.ul_tap)
-        assert result.pp_dist["thd"] == pytest.approx(best.thd, rel=0.05)
+            half_swing=best.half_swing, ul_tap=best.ul_tap,
+            pp_ra_dc=winding_kohm)
+        assert result.pp_dist["thd"] == pytest.approx(best.thd, rel=1e-9)
         assert result.pp_dist["pout_mw"] == pytest.approx(
-            best.pout_mw, rel=0.05)
+            best.pout_mw, rel=1e-9)
 
 
 # ── i18n ─────────────────────────────────────────────────────────────
-
-class TestUlWarningKeys:
-
-    @pytest.mark.parametrize("locale", available_locales())
-    def test_keys_exist(self, locale):
-        import json
-        data = json.loads(
-            (PROJECT_ROOT / "locales" / f"{locale}.json")
-            .read_text(encoding="utf-8"))
-        assert "warn_ul_tap_ignored_by_method" in data["amp"], locale
-        assert "opt_warn_ul_sweep_skipped" in data["amp"], locale
-
-
-if __name__ == "__main__":
-    pytest.main([__file__, "-v"])

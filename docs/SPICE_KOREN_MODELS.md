@@ -39,6 +39,7 @@ in LM19 tube tester. Based on Norman Koren's original publications (1996-2003).
    - 6.2 [Pentode Subcircuit](#62-pentode-subcircuit)
    - 6.3 [SPICE Functions: PWR, PWRS, LOG, EXP](#63-spice-functions-pwr-pwrs-log-exp)
 7. [Published Parameters](#7-published-parameters)
+   - 7.1 [The Program's Reference Sets](#71-the-programs-reference-sets)
 8. [Python Implementation](#8-python-implementation)
    - 8.1 [Triode Model Function](#81-triode-model-function)
    - 8.2 [Pentode Model Function](#82-pentode-model-function)
@@ -233,7 +234,9 @@ It controls the curvature in the "knee" region where plate current first
 begins to flow (low Ep, high Eg). It also modulates how the grid voltage
 influence depends on plate voltage.
 
-- **Small-signal triodes:** Kvb = 100 — 500 (12AX7: 300, 12AU7: 300)
+- **Small-signal triodes:** Kvb = 100 — 500 (12AX7: 300, 12AU7: 300) in
+  Koren's table; a set fitted to the whole family of curves of a high-mu
+  triode ends at 2 000 — 11 000 (12AX7: 10 000)
 - **Power tubes:** Kvb = 10 — 50 (EL34: 24, 6550: 24)
 
 **In the equation:** The term `Eg / sqrt(Kvb + Ep²)` means:
@@ -288,7 +291,10 @@ Ia = 2 * E1^Ex / Kg1
    ≈ 0.95 mA
 ```
 
-This matches published 12AX7 data very well (datasheet ~1.0 mA at this point).
+The Philips ECC83 sheet prints 1.2 mA at this point. Koren's set is made
+for the large swing of a stage at a high supply voltage and is 20 % low
+here; at 100 V and −1 V it gives 0.10 mA where the sheet prints 0.5 mA. The
+set the program uses for the tube is another one (section 7.1).
 
 ### 3.4 Reduction to Classical Form
 
@@ -548,7 +554,7 @@ and pentode modes. Then Kvb and Kg2 are adjusted to fit pentode-mode data.
 | **Ig2 formula**        | N/A                                              | `(Eg+Eg2/mu)^Ex / Kg2`                           |
 | **Parameters**         | mu, Ex, Kg1, Kp, Kvb (5)                        | mu, Ex, Kg1, Kg2, Kp, Kvb (6)                    |
 | **Kvb meaning**        | V² — modulates grid influence                    | V — plate knee location                           |
-| **Kvb range**          | 5 — 3000 V²                                     | 1 — 500 V                                        |
+| **Kvb range**          | 0.5 — 20 000 V²                                 | 1 — 500 V                                        |
 | **Controlling voltage**| Plate (Ep)                                       | Screen grid (Eg2)                                 |
 | **SPICE pins**         | A, G, K                                          | A, G, K, G2                                       |
 | **Tube types**         | Triodes (12AX7, 6SN7, 6SL7...)                  | Pentodes, beam tetrodes (EL34, 6L6, KT88...)     |
@@ -693,6 +699,98 @@ From Norman Koren's Table 1 and tube.lib:
 - Kg2 is estimated from published screen current data at a single
   operating point.
 
+### 7.1 The Program's Reference Sets
+
+`config/tube_params.json` holds a set for every tube the program can draw,
+simulate, compute an amplifier with or complete a SPICE file for before
+anything is measured. Such a set stands for "the tube of the book", so it
+has to give the currents the book prints. A published set need not: those
+of the table above were made for one purpose each, and a community set is
+often a copy of another tube's.
+
+**What a set is made of.** Five numbers (six for a pentode) cannot be found
+from the one to four static points of a data sheet: a set fitted to them
+alone goes through the points and bends anywhere between. Two sources are
+joined:
+
+- the **shape** of the curves — the model of one measured tube in a public
+  library (Reefman's TubeLib.inc, Tube_IM.lib), or points read off the
+  curves the sheet itself prints;
+- the **level** — current, transconductance, amplification factor, screen
+  current — the static points of the sheet, as `config/tube_catalog.json`
+  holds them.
+
+The library's curves are scaled to the sheet's current; the sheet's own
+values weigh more. Voltages are counted from the cathode: where a sheet
+prints them against ground with a cathode resistor (the Soviet handbooks,
+and sheets that name the supply voltage), the drop across the resistor is
+taken off first. Three things a Koren pentode cannot do are left alone: its
+Ri (the curves above the knee are too flat for a real tube), the dependence
+of Ig2 on the anode voltage, and the end of the screen current. The formula
+stops it at Ug1 = −Ug2/μ, while the anode current goes on; a real screen
+goes on with it. An EL34 that rests in class B at 394 V on the screen and
+−36 V on the grid draws 30 and 4 mA by its sheet, 35 and 0 by the set.
+
+**The screen current** has one number, Kg2, for all bias voltages. It is
+the geometric mean of what every screen current of the sheet asks for: the
+printed ones and, for KT88, KT77, KT66 and 6AC7, those read off the curve
+the sheet draws at zero bias. (The sheets of 6L6GC, 6V6, 6AQ5 and 6550 draw
+it too: their sets were made from the printed points alone and give between
+0.66 and 1.6 of the curve.) For most tubes they agree; a KT88 draws 3 mA at
+its nominal point and 48 mA at 0 V on the grid, and its set stands between
+the two — 2.5 times over the first, half of the second. Made for the first
+alone, it drew a fifth of the real current where a screen is overloaded.
+
+Nine sets that stood near the points of their sheets already are kept as
+they were (12AU7, 6SL7, EF86, 6550, KT120 and the four directly heated
+triodes). The `source` of a set made by the tool names its curves and its
+sheet; that of a kept one says where it was taken from.
+
+**How it is made again.** `py tools/refit_reference_models.py` holds a
+recipe for each of the other 43 and prints the old and the new set against
+the points of the sheet (`--json` — the sets themselves, `--dempwolf` — the
+two Dempwolf sets of power tubes, fitted the same way). It only reads: the
+numbers go into the file by hand.
+
+**What it is checked against** (`tests/test_reference_models_follow_the_sheets.py`):
+
+- every static point of a single tube on every sheet in the catalogue (177
+  points of 51 sets, not only those a set was made from): anode current within
+  0.70…1.32 of the printed one — the sheets of one tube differ among
+  themselves by that much —, transconductance within 0.8…1.3, screen current
+  within 0.4…1.75 (the KT88 apart) and never less than half of the sheet's
+  at zero bias;
+- the curves a set was read off, where it was: within 20 % rms, typically 4
+  to 14 %;
+- the current one tube rests at in the push-pull stages the sheets print
+  with their bias (47 of them, none taken into a fit, at up to 1250 V):
+  within 0.75…1.30 for a pentode, 0.70…1.75 with the screen on the anode,
+  0.75…1.25 for a triode — and half for a 211 all but cut off;
+- the resistance-coupled stages the Philips sheets print (ECC83, ECC82,
+  ECL86, ECL82 — 33 of them): current within 8 %, gain within 15 %, and the
+  distortion over a sheet within a quarter. No set was fitted to them, so
+  they tell whether the curvature is right. Koren's published 12AX7 gives
+  45 % more distortion than the Philips tables; the set used here 10 %.
+  The triode of the ECL82 stays 1.6 times above its sheet;
+- the card of every tube the tester can measure: the current at the card's
+  point within a quarter.
+
+A tube without a set of its own may use that of a close one (6Н2П uses
+12AX7, PCC88 uses 6DJ8, 7027 uses 6L6). The program says so wherever the
+model is shown, and an exported `.sub` names the tube the capacitances are
+from.
+
+An ECC83 shows what the two sources give together. Its set has an exponent
+of 1.09 with a Kvb of 10 000: above about 1 mA the tube is nearly linear,
+unlike the 3/2 law the exponent of 1.4 was chosen after.
+
+| Ua, V | Ug1, V | Philips ECC83, mA | Koren's 12AX7, mA | the program's 12AX7, mA |
+|------:|-------:|------------------:|------------------:|------------------------:|
+| 250 | 0 | 5.75 | 6.81 | 5.66 |
+| 250 | −2 | 1.2 | 0.95 | 1.18 |
+| 250 | −3 | 0.17 | 0.09 | 0.18 |
+| 100 | −1 | 0.5 | 0.10 | 0.50 |
+
 ---
 
 ## 8. Python Implementation
@@ -713,7 +811,7 @@ def _koren_ia_triode(ua, ug1, mu, ex, kg1, kp, kvb):
     """
     ua = np.maximum(ua, 0.01)                    # avoid division by zero
     arg = kp * (1.0 / mu + ug1 / np.sqrt(kvb + ua * ua))
-    arg = np.clip(arg, -50, 50)                  # prevent exp overflow
+    arg = np.clip(arg, -700, 700)                # prevent exp overflow
     e1 = (ua / kp) * np.log1p(np.exp(arg))       # log1p = log(1+x), better precision
     abs_e1 = np.maximum(np.abs(e1), 0.0)
     pwr = np.power(abs_e1, ex)                    # |E1|^Ex
@@ -746,7 +844,7 @@ def _koren_ia_pentode(ua, ug1, ug2, mu, ex, kg1, kp, kvb):
     ug2 = np.maximum(ug2, 0.01)                   # prevent division by zero
 
     arg = kp * (1.0 / mu + ug1 / ug2)
-    arg = np.clip(arg, -50, 50)
+    arg = np.clip(arg, -700, 700)
     e1 = (ug2 / kp) * np.log1p(np.exp(arg))
 
     abs_e1 = np.maximum(np.abs(e1), 0.0)
@@ -790,7 +888,7 @@ def _koren_ig2_pentode(ug1, ug2, mu, ex, kg2):
 |-------------------------|--------------------------------------------|----------------------------------------|
 | Ua = 0                  | `ua = max(ua, 0.01)`                       | Prevents E1=0 and numerical instability|
 | Ug2 = 0 (pentode)      | `ug2 = max(ug2, 0.01)`                     | Prevents division by zero in E1        |
-| exp() overflow          | `arg = clip(arg, -50, 50)`                 | `exp(50) ≈ 5e21`, safe for float64    |
+| exp() overflow          | `arg = clip(arg, -700, 700)`               | float64 overflows at `exp(709)`        |
 | log of negative         | Use `np.maximum(v, 0)` before power        | Pentode Ig2: v can be negative         |
 | arctan normalization    | None needed — absorbed into Kg1             | `arctan(∞) = π/2 ≈ 1.571`             |
 | Very small E1           | `np.maximum(abs(e1), 0.0)` before power    | Prevents negative base in power()      |
@@ -815,14 +913,17 @@ def _koren_ig2_pentode(ug1, ug2, mu, ex, kg2):
 
 ### 9.2 Triode Fitting
 
-Current implementation uses:
-1. **scipy.optimize.least_squares** (preferred) — Trust Region Reflective
-   method, bounded optimization, up to 5000 function evaluations
-2. **numpy fallback** — Coordinate descent with golden-section line search,
-   30 outer iterations, 5 params x 40 line search steps
+Current implementation uses **scipy.optimize.least_squares** — Trust Region
+Reflective method, bounded optimization, up to 5000 function evaluations.
 
-Initial guess: from tube_params.json reference values, or estimated from
-voltage ratios with 12AX7 defaults.
+Initial guess of a triode: the fit starts from several sets — one read off
+the plane of the readings themselves (mu from the grid voltages that give
+one current at two anode voltages), the reference values of
+tube_params.json, and one estimated from voltage ratios with 12AX7
+defaults — and the set that ends nearest to the readings is taken: from the
+defaults alone, mu 100, a scan of a tube of mu 4 never came to it. Every
+reference set lies within the bounds of section 9.5: one outside them would
+be cut before the fit starts.
 
 ### 9.3 Pentode Fitting — Two-Phase Approach
 
@@ -875,8 +976,12 @@ from the reference database.
      Ex:   [0.8,    3.5]
      Kg1:  [10.0,   50000.0]
      Kp:   [20.0,   3000.0]
-     Kvb:  [5.0,    3000.0]   (V²)
+     Kvb:  [0.5,    20000.0]  (V²)
 ```
+
+These are the bounds of a fit that starts at mu ≥ 30. A lower start narrows
+two of them: mu < 30 — mu to [2, 100], Kp to [10, 1000]; mu < 8 — mu to
+[1.5, 15], Kp to [5, 200].
 
 **Pentode:**
 
@@ -884,12 +989,16 @@ from the reference database.
      mu:   [2.0,    500.0]
      Ex:   [0.8,    3.5]
      Kg1:  [10.0,   50000.0]
-     Kg2:  [500.0,  20000.0]
+     Kg2:  [100.0,  20000.0]
      Kp:   [10.0,   3000.0]
      Kvb:  [1.0,    500.0]    (V)
 ```
 
 Note: Kvb bounds differ significantly between triode (V²) and pentode (V).
+The triode's reach 20 000 for high-mu tubes, Kg2 goes down to 100 for
+pentodes with a steep screen current (a 6AC7 has 400). Both fitters take
+them from one place (`_triode_ranges`, `_PENTODE_RANGES` in
+`lm19/koren.py`).
 
 ### 9.6 Kg2 — Special Handling
 
@@ -943,6 +1052,15 @@ max_error = max(|diff_mA|)
 - Power triode: RMS < 1 mA, Max < 5 mA
 - Power pentode: RMS < 2 mA, Max < 10 mA
 
+**A small error is not yet a good model.** A score of points close to one
+another leaves the numbers of the model free: the search then ends at the
+limit of one of them (µ, Ex, Kg1, Kg2; for Reefman the same, for Dempwolf µ, G
+and γ), with next to no error over the points and curves that may be anything
+beside them. Such a fit says so, with the number it was stopped at
+(`tube_model_base.stopped_by_a_range`). The limits of the numbers of a bend —
+Kvb, Kp, the knee — are no such sign: at them the tube has no such bend, and good
+tubes come to them.
+
 For pentode, additionally:
 ```python
 ig2_pred = _koren_ig2_pentode(ug1, ug2, mu, ex, kg2)
@@ -978,7 +1096,10 @@ Auto-detection logic:
 ## 13. Edge Cases and Numerical Safety
 
 1. **Division by zero:** Ua=0 → `max(ua, 0.01)`, Ug2=0 → `max(ug2, 0.01)`
-2. **Exp overflow:** `clip(arg, -50, 50)` → `exp(50) ≈ 5.18e21` (safe)
+2. **Exp overflow:** `clip(arg, -700, 700)` — float64 overflows at
+   `exp(709)`. A narrower clip is no safer and flattens the model: with a
+   Kp of hundreds the argument passes 50 near zero bias, and beyond the clip
+   the current would not follow the grid any more
 3. **Log domain:** Use `np.maximum(v, 0)` + `np.power()` instead of
    `exp(n*log(v))` for negative v
 4. **arctan range:** `arctan(Ua/Kvb)` ranges 0..π/2; the factor 2/π is
@@ -992,6 +1113,9 @@ Auto-detection logic:
 ---
 
 ## 14. Verification Examples
+
+Arithmetic of the equations with Koren's published sets. How far these sets
+are from the data sheets is another matter: see the table in section 7.1.
 
 ### 12AX7 (Triode)
 
@@ -1070,3 +1194,31 @@ external sources (all entries, statuses, local copies) — `SOURCES_INDEX.md`.
   correlation, Ig2 independent of Va, pentode-as-triode inconsistency.
   Companion page with parameter tables saved as
   koren_improved_tube_models.html.
+
+### TubeLib.inc — ExtractModel SPICE library
+- url: <https://www.dos4ever.com/uTracer3/TubeLib.inc>
+- type: data
+- local_copy: `external_sources/data/TubeLib.inc`
+- role in this document: the shape of the curves of most reference sets
+  (section 7.1)
+- note: 213 subcircuits of 164 tube types fitted by ExtractModel to uTracer
+  measurements (Reefman and others, January 2016).
+
+### Tube_IM.lib — Next-Tube (Eugene Karpov) tube library
+- url: <https://next-tube.com/libs.php>
+- type: data
+- local_copy: `external_sources/data/Tube_IM.lib`
+- role in this document: the shape of the curves of the Soviet tubes the
+  library above lacks (section 7.1)
+- note: 116 subcircuits dated 29.03.2007, Koren equations; the part used
+  here is Eugene Karpov's section for tubes made in the USSR.
+
+### Philips ECC83 data sheet (1970)
+- url: <https://frank.pocnet.net/sheets/010/e/ECC83.pdf>
+- type: datasheet
+- local_copy: `external_sources/lamp_datasheets/12AX7_philips.pdf`
+- role in this document: the printed currents of the 12AX7 in sections 3.3
+  and 7.1
+- note: p. 2 — static points at 100 V and 250 V; p. 3 — fifteen
+  resistance-coupled stages with gain, output and distortion; p. 6 — mutual
+  characteristics.

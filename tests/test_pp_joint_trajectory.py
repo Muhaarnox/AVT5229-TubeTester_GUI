@@ -3,7 +3,9 @@
 PP + model: line, intersection markers and swing geometry all come
 from the joint pair solve REGARDLESS of the HD method; every plot
 feeds from existing view fields (polyline/intersections/geometry).
-No model / mismatched pair / diverged solve: display line + UI note.
+No model / mismatched pair: the same solve on the measured curves — the
+path between the measured levels. No solve to take a path from: the
+constructed display line. The line says which of the three it is.
 
 The stub model does not depend on Ua (Ia = gm*(Ug1 - cutoff)):
 trajectory slopes are analytically exact and discriminate a straight
@@ -18,28 +20,37 @@ Pins:
       hd_method=5POINT (data) — not only for dft.
   3.  polyline/intersections/swing_geometry substituted (markers ON
       the trajectory, DIFFERENT from the straight line).
-  4-5. Fallbacks (display + note); controller kink item + info line.
+  4-5. The path on the measured curves and the display line;
+      controller kink item + info line.
 """
 
 from __future__ import annotations
 
-import os
-import sys
 from pathlib import Path
 from typing import Dict, List
-from unittest.mock import MagicMock
 
-import numpy as np
 import pytest
 
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-
-from lm19.amplifier import pp_joint_trajectory
-from lm19.amplifier.constants import CIRCUIT_PP, HD_METHOD_5POINT
+from lm19.amplifier import interp_intersection, pp_joint_trajectory
+from lm19.amplifier.distortion import cut_off_below
+from lm19.amplifier.constants import (
+    CIRCUIT_PP,
+    CIRCUIT_SE_XFMR,
+    HD_METHOD_5POINT,
+    HD_METHOD_DFT,
+)
 from lm19.amplifier.loadlines import PushPullLoadLine
-from lm19.amp_engine import AmplifierEngine, AmpParams, WorkingLineView
+from lm19.amp_engine import (
+    PP_LINE_CURVES,
+    PP_LINE_DISPLAY,
+    PP_LINE_MODEL,
+    PP_LINE_SOURCES,
+    AmplifierEngine,
+    AmpParams,
+    WorkingLineView,
+)
 from lm19.constants import TOPOLOGY_PENTODE, TOPOLOGY_TRIODE
+from tests._plots import line_renderer, live_line
 
 pytestmark = [pytest.mark.smoke_analysis]
 
@@ -75,12 +86,6 @@ def _traj(swing: float, n: int = 65):
 
 def _slope(p0: Dict, p1: Dict) -> float:
     return (p1["ua"] - p0["ua"]) / (p1["ia"] - p0["ia"])
-
-
-@pytest.fixture(scope="module")
-def qapp():
-    from PySide6.QtWidgets import QApplication
-    return QApplication.instance() or QApplication([])
 
 
 # ======================================================================
@@ -158,6 +163,22 @@ class _QuadraticTube:
         return cls.C * d * d
 
 
+class _PowerTube(_QuadraticTube):
+    """The same law at ten times the current: 50 mA at rest."""
+
+    name = "quadratic stub of a power tube"
+    C = 0.5
+
+
+def _the_partner_goes_at(tube: _QuadraticTube, drives: List[float], kink: float) -> bool:
+    """The kink stands at the first of ``drives`` that leaves the partner no more
+    than the current at which a tube counts as cut off -- the one threshold the
+    class of the stage goes by."""
+    before = drives[drives.index(kink) - 1]
+    partner, partner_before = (tube.ia(UB, 2.0 * BIAS - ug1) for ug1 in (kink, before))
+    return partner <= cut_off_below(tube.ia(UB, BIAS)) < partner_before
+
+
 class TestJointVsAnalyticKink:
     """Joint must beat the analytic polyline on a nonlinear tube."""
 
@@ -199,6 +220,13 @@ class TestJointVsAnalyticKink:
         assert 15.0 < kink["ia"] <= 20.5, kink["ia"]
         assert abs(kink["ia"] - 10.0) > 5.0                  # not 2*Iq
 
+    @pytest.mark.parametrize("tube", [_QuadraticTube(), _PowerTube()], ids=lambda tube: tube.name)
+    def test_the_kink_is_where_the_class_of_the_stage_changes(self, tube: _QuadraticTube) -> None:
+        """At a figure in milliamperes that of a power tube stood a volt further
+        than the drive the panel called the end of class A."""
+        out = pp_joint_trajectory(tube, _ll(), BIAS, 12.0)
+        assert _the_partner_goes_at(tube, [p["ug1"] for p in out["points"]], out["kink"]["ug1"])
+
 
 # ======================================================================
 # 2-4. Engine: variant-3 routing
@@ -227,6 +255,101 @@ def _pp_params(**kw) -> AmpParams:
                 half_swing=8.0, hd_method=HD_METHOD_5POINT, series_id=0)
     base.update(kw)
     return AmpParams(**base)
+
+
+OFF_LEVEL_BIAS = -11.0   # between the measured levels -10 V and -14 V
+# ... where the root of the current is read along a straight line, and that of
+# this straight tube bends
+READ_BETWEEN_MA = 0.25
+
+
+def _rest_current(bias: float) -> float:
+    return _GM * (bias - _CUTOFF)
+
+
+class TestTheRestCrossStandsOnTheLine:
+    """The rest point of the 2D line belongs to whatever drew the line.
+    A bias between two measured levels shows it: read off the nearest
+    measured curve, the cross stands 2 mA away from the line and from
+    the rest current of the results."""
+
+    def test_a_model_gives_the_rest_point_of_its_pair(self):
+        view = _engine().compute_working_line(
+            _pp_params(ug1_bias=OFF_LEVEL_BIAS))
+        assert view.pp_line_source == PP_LINE_MODEL
+        assert view.q_ia == pytest.approx(_rest_current(OFF_LEVEL_BIAS))
+        assert abs(view.q_ia - _rest_current(BIAS)) > 1.0
+        geo = view.swing_geometry
+        assert (view.q_ua, view.q_ia) == pytest.approx(
+            (geo["ua_0"], geo["ia_0"]), abs=0.05)
+
+    def test_a_model_gives_the_rest_point_of_its_single_ended_stage(self):
+        """The AC line is drawn through the rest point: it has to pass
+        through the markers, which the model gave."""
+        view = _engine().compute_working_line(AmpParams(
+            circuit=CIRCUIT_SE_XFMR, ub=UB, ra=5.0, ra_dc=0.1,
+            ug1_bias=OFF_LEVEL_BIAS, half_swing=4.0,
+            hd_method=HD_METHOD_5POINT, series_id=0))
+        assert view.q_ia == pytest.approx(_rest_current(OFF_LEVEL_BIAS))
+        on_markers = interp_intersection(view.intersections, OFF_LEVEL_BIAS)
+        assert (view.q_ua, view.q_ia) == pytest.approx(
+            (on_markers["ua"], on_markers["ia"]), abs=0.05)
+        (ua_0, ia_0), (ua_1, ia_1) = view.polyline[0], view.polyline[-1]
+        on_line = ia_0 + (view.q_ua - ua_0) * (ia_1 - ia_0) / (ua_1 - ua_0)
+        assert on_line == pytest.approx(view.q_ia, abs=0.05)
+
+    def test_without_a_model_the_measured_curves_give_it(self):
+        """Nothing but the curves drew this line: the curve of the
+        level next to the bias is its rest point."""
+        view = _engine(with_model=False).compute_working_line(AmpParams(
+            circuit=CIRCUIT_SE_XFMR, ub=UB, ra=5.0, ra_dc=0.1,
+            ug1_bias=BIAS, half_swing=4.0,
+            hd_method=HD_METHOD_5POINT, series_id=0))
+        assert view.q_ia == pytest.approx(_rest_current(BIAS))
+        assert view.q_ua == pytest.approx(UB - 0.1 * view.q_ia)
+
+    def test_a_pair_on_its_curves_rests_where_its_solve_rests_it(self):
+        view = _engine(with_model=False).compute_working_line(
+            _pp_params(ug1_bias=OFF_LEVEL_BIAS))
+        assert view.pp_line_source == PP_LINE_CURVES
+        # read between the levels -10 V and -14 V, not off the nearer
+        assert view.q_ia == pytest.approx(_rest_current(OFF_LEVEL_BIAS), abs=READ_BETWEEN_MA)
+        assert abs(view.q_ia - _rest_current(BIAS)) > 1.0
+        assert view.q_ia == pytest.approx(view.hd["iq_per_tube"])
+        assert view.q_ua == pytest.approx(UB - 0.1 * view.q_ia, abs=0.01)
+        # the drawn path passes through it, and it is not a marker
+        assert pytest.approx((view.q_ua, view.q_ia)) in view.polyline
+        assert OFF_LEVEL_BIAS not in [p["ug1"] for p in view.intersections]
+        geo = view.swing_geometry
+        assert (geo["ua_0"], geo["ia_0"]) == pytest.approx(
+            (view.q_ua, view.q_ia))
+
+    def test_a_clamped_swing_is_marked_as_it_was_used(self):
+        """Asked for 12 V where the measured levels leave 8 V: the
+        numbers are those of 8 V, and so are the marks of the swing."""
+        view = _engine(with_model=False).compute_working_line(
+            _pp_params(half_swing=12.0))
+        assert view.hd["manual_swing_clamped"]
+        used = view.hd["half_swing"]
+        assert used == pytest.approx(8.0)
+        geo = view.swing_geometry
+        assert geo["pt_pos"]["ug1"] == pytest.approx(BIAS + used)
+        assert geo["pt_neg"]["ug1"] == pytest.approx(BIAS - used)
+        ends = (view.pp_trajectory[0]["ug1"], view.pp_trajectory[-1]["ug1"])
+        assert ends == pytest.approx((BIAS - used, BIAS + used))
+
+    def test_a_swing_the_data_takes_whole_is_marked_as_asked(self):
+        view = _engine(with_model=False).compute_working_line(
+            _pp_params(half_swing=6.0))
+        assert not view.hd.get("manual_swing_clamped")
+        assert view.swing_geometry["pt_pos"]["ug1"] == pytest.approx(
+            BIAS + 6.0)
+
+    def test_a_bias_on_a_measured_level_adds_no_point(self):
+        view = _engine(with_model=False).compute_working_line(_pp_params())
+        assert [p["ug1"] for p in view.pp_trajectory] == [
+            -18.0, -14.0, -10.0, -6.0, -2.0]
+        assert pytest.approx((view.q_ua, view.q_ia)) in view.polyline
 
 
 class TestEngineVariant3:
@@ -272,14 +395,117 @@ class TestEngineVariant3:
         assert geo["pt_pos"]["ua"] == pytest.approx(184.0, abs=2.0)
         assert geo["pt_low_half"]["ug1"] == pytest.approx(BIAS - 4.0)
 
-    def test_no_model_falls_back_to_display(self):
-        view = _engine(with_model=False).compute_working_line(_pp_params())
-        assert view.pp_trajectory == []
-        assert view.pp_kink is None
-        # Display polyline has 2-3 vertices (through Q), not 65 points.
-        assert len(view.polyline) <= 3
+    def test_the_line_of_a_model_says_so(self):
+        view = _engine().compute_working_line(_pp_params())
+        assert view.pp_line_source == PP_LINE_MODEL
 
-    def test_mismatched_pair_falls_back_to_display(self):
+    def test_no_model_takes_the_path_of_the_curves(self):
+        """The pair solved on its measured curves: the same closed
+        forms as the model path, read at the measured levels."""
+        view = _engine(with_model=False).compute_working_line(_pp_params())
+        assert view.pp_line_source == PP_LINE_CURVES
+        assert view.pp_kink is None             # pure class A at 8 V
+        # the measured levels inside the swing, and nothing else
+        assert [p["ug1"] for p in view.intersections] == [
+            -18.0, -14.0, -10.0, -6.0, -2.0]
+        assert view.polyline == [(p["ua"], p["ia"])
+                                 for p in view.pp_trajectory]
+        # class A: ua = ua_q - Zaa/2 * dIa = 248 - 4*8 at drive +4; the
+        # straight Zaa/4 line through Q would give 248 - 2*8
+        p6 = next(p for p in view.intersections if p["ug1"] == -6.0)
+        assert p6["ua"] == pytest.approx(216.0, abs=0.5)
+        assert p6["ia"] == pytest.approx(28.0, abs=1e-6)
+        geo = view.swing_geometry
+        assert geo["pt_neg"]["ua"] == pytest.approx(312.0, abs=0.5)
+        assert geo["pt_pos"]["ua"] == pytest.approx(184.0, abs=0.5)
+        assert geo["pt_low_half"]["ug1"] == pytest.approx(BIAS - 4.0)
+        assert geo["ua_0"] == pytest.approx(248.0, abs=0.5)
+
+    def test_the_path_ends_where_the_swing_does(self):
+        """A swing that ends between two measured levels: the path is
+        read there, the markers stay on the levels."""
+        view = _engine(with_model=False).compute_working_line(
+            _pp_params(half_swing=6.0))
+        assert [p["ug1"] for p in view.intersections] == [-14.0, -10.0, -6.0]
+        ends = (view.pp_trajectory[0], view.pp_trajectory[-1])
+        assert [p["ug1"] for p in ends] == pytest.approx([-16.0, -4.0])
+        # ua = 248 -/+ 4 kOhm * 12 mA
+        assert [p["ua"] for p in ends] == pytest.approx(
+            [296.0, 200.0], abs=0.5)
+        assert len(view.pp_trajectory) == 5
+        # what is drawn is that path, not the tube at every level
+        assert view.polyline == [(p["ua"], p["ia"])
+                                 for p in view.pp_trajectory]
+        assert max(ua for ua, _ia in view.polyline) < 300.0
+
+    def test_the_level_at_the_end_of_the_swing_is_on_it(self):
+        """Driven to the level "-14", which the tester has read at -14.04 V: the
+        line ended a level before the swing it is drawn for."""
+        engine = AmplifierEngine()
+        engine.set_data([dict(p, ug1=p["ug1"] - 0.04) for p in _grid_points()], is_triode=True)
+        view = engine.compute_working_line(_pp_params(half_swing=4.0))
+        assert view.pp_line_source == PP_LINE_CURVES
+        assert [p["ug1"] for p in view.intersections] == pytest.approx([-14.04, -10.04, -6.04])
+
+    def test_the_swing_marks_stand_on_the_path_of_the_curves(self):
+        """Square-law tube, no model: the half primary carries v = 4 V
+        per volt of drive, so at the bottom of an 8 V swing the anode
+        stands 32 V above rest and at its half 16 V. The crossings of
+        the curves with the constructed line stay lower there (19 V and
+        13 V): on a linear tube the two coincide and tell nothing."""
+        pts = []
+        for ug1 in [-2.0, -6.0, -10.0, -14.0, -18.0]:
+            for ua in range(50, 425, 25):
+                pts.append({"ua": float(ua), "ug1": ug1,
+                            "ia": _QuadraticTube.ia(ua, ug1),
+                            "ug2": 0.0, "series_id": 0})
+        eng = AmplifierEngine()
+        eng.set_data(pts, is_triode=True)
+        view = eng.compute_working_line(_pp_params())
+        assert view.pp_line_source == PP_LINE_CURVES
+        geo = view.swing_geometry
+        rest = geo["ua_0"]
+        assert geo["pt_neg"]["ug1"] == pytest.approx(BIAS - 8.0)
+        assert geo["pt_neg"]["ua"] == pytest.approx(rest + 32.0, abs=1.0)
+        assert geo["pt_low_half"]["ua"] == pytest.approx(rest + 16.0, abs=1.0)
+        assert geo["pt_pos"]["ua"] == pytest.approx(rest - 32.0, abs=1.0)
+        marker = next(p for p in view.intersections if p["ug1"] == -18.0)
+        assert marker["ua"] == pytest.approx(rest + 32.0, abs=1.0)
+
+    def test_the_curves_find_the_partner_cut_off(self):
+        """Driven past the cut-off of the partner (drive +10 V): the
+        first measured level beyond it carries the kink, and the tube
+        works on a quarter of the load from there on."""
+        points = []
+        for ug1 in [float(g) for g in range(-24, 5, 2)]:
+            for ua in range(50, 425, 25):
+                points.append({"ua": float(ua), "ug1": ug1,
+                               "ia": max(0.0, _GM * (ug1 - _CUTOFF)),
+                               "ug2": 0.0, "series_id": 0})
+        eng = AmplifierEngine()
+        eng.set_data(points, is_triode=True)
+        view = eng.compute_working_line(_pp_params(half_swing=14.0))
+        assert view.pp_line_source == PP_LINE_CURVES
+        assert view.pp_kink is not None
+        assert view.pp_kink["ug1"] == pytest.approx(0.0)
+        beyond = [p for p in view.pp_trajectory if p["ug1"] >= 0.0]
+        assert len(beyond) >= 2
+        assert _slope(beyond[0], beyond[-1]) == pytest.approx(
+            -RAA / 4.0, rel=1e-3)
+
+    @pytest.mark.parametrize("tube", [_QuadraticTube(), _PowerTube()], ids=lambda tube: tube.name)
+    def test_the_curves_find_it_by_the_same_threshold(self, tube: _QuadraticTube) -> None:
+        levels = [step / 2.0 for step in range(-48, 9)]
+        eng = AmplifierEngine()
+        eng.set_data([{"ua": float(ua), "ug1": ug1, "ia": tube.ia(ua, ug1), "ug2": 0.0, "series_id": 0}
+                      for ug1 in levels for ua in range(50, 425, 25)], is_triode=True)
+        view = eng.compute_working_line(_pp_params(half_swing=12.0))
+        assert view.pp_line_source == PP_LINE_CURVES
+        assert _the_partner_goes_at(tube, levels, view.pp_kink["ug1"])
+
+    def test_a_mismatched_pair_takes_the_path_of_its_curves(self):
+        """The model path solves a MATCHED pair; two different tubes
+        are solved on their own curves."""
         pts = _grid_points() + [
             {**p, "series_id": 2, "ia": p["ia"] * 0.5}
             for p in _grid_points()]
@@ -288,10 +514,33 @@ class TestEngineVariant3:
                      series_models={0: _LinearTube()})
         view = eng.compute_working_line(
             _pp_params(pp_matched=False, pp_tube_b_sid=2))
-        assert view.pp_trajectory == []
+        assert view.pp_line_source == PP_LINE_CURVES
+        p6 = next(p for p in view.intersections if p["ug1"] == -6.0)
+        # tube A carries 28 mA, tube B — at the mirror level, with half
+        # the slope — 6 mA; a quarter of the load takes what their
+        # difference is over that at rest, 20 mA less 10. Both rest 0.1 kOhm
+        # of winding below the supply, each by its own current.
+        rest_a = UB - 0.1 * 20.0
+        assert p6["ia"] == pytest.approx(28.0, abs=1e-6)
+        assert p6["ua"] == pytest.approx(
+            rest_a - (RAA / 4.0) * ((28.0 - 6.0) - (20.0 - 10.0)), abs=0.5)
+
+    def test_without_a_solve_the_line_is_the_constructed_one(self):
+        """A single measured level leaves nothing to solve a pair on."""
+        eng = AmplifierEngine()
+        eng.set_data([p for p in _grid_points() if p["ug1"] == BIAS],
+                     is_triode=True)
+        view = eng.compute_working_line(_pp_params())
+        assert view.pp_line_source == PP_LINE_DISPLAY
+        assert view.pp_trajectory == [] and view.pp_kink is None
+        assert len(view.polyline) <= 3
 
     def test_kink_flows_into_view(self):
-        view = _engine().compute_working_line(_pp_params(half_swing=12.0))
+        """A method that takes the 12 V whole (the model does; five
+        ordinates off the curves stop at the 8 V the levels leave)."""
+        view = _engine().compute_working_line(
+            _pp_params(half_swing=12.0, hd_method=HD_METHOD_DFT))
+        assert not view.hd.get("manual_swing_clamped")
         assert view.pp_kink is not None
         assert view.pp_kink["ug1"] == pytest.approx(0.0, abs=0.5)
 
@@ -340,6 +589,12 @@ class _Ug2SensitiveTube:
     def ia(ua: float, ug1: float, ug2: float = 0.0) -> float:
         return max(0.0, 2.0 * (ug1 + 20.0) + 0.05 * ug2)
 
+    @staticmethod
+    def ig2(ua: float, ug1: float, ug2: float = 0.0) -> float:
+        # a tapped screen sends its current through the winding, so the
+        # stage model asks for it; this stub draws none
+        return 0.0
+
 
 class TestUlJointInteraction:
     """UL tap>0: the joint trajectory must be computed with the WRAPPED
@@ -384,30 +639,6 @@ class TestUlJointInteraction:
 # ======================================================================
 
 
-def _make_renderer():
-    import pyqtgraph as pg
-
-    from app.plotting import PlotRenderer
-
-    r = PlotRenderer(
-        plot=pg.PlotWidget(),
-        contour_plot=pg.PlotWidget(),
-        contour_image=pg.ImageItem(),
-        transfer_plot=pg.PlotWidget(),
-        curves_plot=pg.PlotWidget(),
-    )
-    r.is_triode = True
-    r.track_sids = set()
-    return r
-
-
-def _controller(r):
-    from app.working_line import WorkingLineController
-    return WorkingLineController(
-        plot=r.plot, engine=MagicMock(),
-        get_params=lambda: None, renderer=r)
-
-
 @pytest.mark.usefixtures("qapp")
 class TestControllerJoint:
 
@@ -425,8 +656,8 @@ class TestControllerJoint:
         return view
 
     def test_kink_item_set_and_cleared(self):
-        r = _make_renderer()
-        wl = _controller(r)
+        r = line_renderer()
+        wl = live_line(r)
         wl._visible = True
         wl._render_view(self._joint_view(kink=True))
         xs, _ = wl._kink_item.getData()
@@ -436,18 +667,45 @@ class TestControllerJoint:
         assert xs is None or len(xs) == 0
 
     def test_info_line_labels_line_source(self):
-        r = _make_renderer()
-        wl = _controller(r)
-        joint = wl._info_text(self._joint_view())
-        display = wl._info_text(WorkingLineView(circuit=CIRCUIT_PP))
-        assert "joint" in joint
-        assert "joint" not in display and "Za-a/2" in display
+        from app.working_line import PP_LINE_KEYS
+        from i18n_setup import t
+
+        r = line_renderer()
+        wl = live_line(r)
+        assert set(PP_LINE_KEYS) == PP_LINE_SOURCES
+        labels = {}
+        for source in sorted(PP_LINE_SOURCES):
+            view = self._joint_view()
+            view.pp_line_source = source
+            text = wl._info_text(view)
+            labels[source] = t(PP_LINE_KEYS[source])
+            assert labels[source] in text
+            for other in PP_LINE_SOURCES - {source}:
+                assert t(PP_LINE_KEYS[other]) not in text
+        assert len(set(labels.values())) == len(PP_LINE_SOURCES)
+        # a view nobody solved a pair for is the constructed line
+        assert labels[PP_LINE_DISPLAY] in wl._info_text(
+            WorkingLineView(circuit=CIRCUIT_PP))
+
+    def test_every_language_names_every_line_source(self):
+        import json
+
+        from app.working_line import PP_LINE_KEYS
+
+        folder = Path(__file__).resolve().parents[1] / "locales"
+        files = sorted(folder.glob("*.json"))
+        assert len(files) >= 2
+        for file in files:
+            plot = json.loads(file.read_text(encoding="utf-8"))["plot"]
+            texts = [plot[key.split(".", 1)[1]]
+                     for key in PP_LINE_KEYS.values()]
+            assert all(texts) and len(set(texts)) == len(texts), file.name
 
     def test_bent_polyline_reaches_controller_line_item(self):
         """The 65-vertex trajectory is drawn by the existing line item
         (architectural invariant: the controller needs no new code)."""
-        r = _make_renderer()
-        wl = _controller(r)
+        r = line_renderer()
+        wl = live_line(r)
         wl._visible = True
         wl._render_view(self._joint_view())
         xs, _ = wl._line_item.getData()

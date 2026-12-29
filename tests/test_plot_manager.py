@@ -1,39 +1,26 @@
 """Tests for PlotManager state management and selector wiring.
 
-Pure helpers (filter_by_series, filter_by_ug2_display, filter_by_calc_series)
-are covered by ``test_selectors.py``.  This file targets the methods on the
-PlotManager class itself: triode state propagation, ug2-tracking sid
+Pure helpers (filter_by_series, filter_by_calc_series) are covered by
+``test_selectors.py``.  This file targets the methods on the PlotManager
+class itself: triode state propagation, ug2-tracking sid
 resolution, display/calc combo refresh (with prev-selection restoration),
 and render-dispatch logic.
 
-PlotManager is constructed via ``object.__new__`` (skipping __init__) and
-populated with MagicMock UI widgets — same approach as
-``test_load_line_ug2_filter.py``.
+The manager is a real one (``_plots.plot_manager``) on a renderer that
+only listens; its widgets are stand-ins that hold what a test puts there.
 """
 
-import os
-import sys
-import unittest
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-
+from app.checkable_combo import CheckableComboBox
 from app.plot_manager import PlotManager
+from lm19.plotting.grids import GridSteps
+from tests._plots import checked, holding, plot_manager, series_of
+from PySide6.QtCore import QObject
 
 
 # ── Module local helpers ──
-
-def _val(v):
-    w = MagicMock()
-    w.value.return_value = v
-    return w
-
-
-def _check(v):
-    w = MagicMock()
-    w.isChecked.return_value = v
-    return w
-
 
 def _pt(ua: float, ug1: float, ia: float, ug2: float = 0.0,
         series_id: int = 0) -> dict:
@@ -46,26 +33,9 @@ def _pt(ua: float, ug1: float, ia: float, ug2: float = 0.0,
 def _make_pm(*, is_triode: bool = False,
              ug2_track_checked: bool = False,
              series_ug2_track: dict = None) -> PlotManager:
-    """Build a PlotManager with mocked renderer and minimal widget set."""
-    pm = object.__new__(PlotManager)
-    pm.points = []
-    pm.is_triode = is_triode
-    pm.legend_hidden = False
-    pm.series_labels = {}
-    pm.series_colors = {}
-    pm.series_ug2_track = series_ug2_track or {}
-    pm.series_models = {}
-    pm.series_grids = {}
-    pm.current_curve_points = []
-    pm.labeled_ug1 = set()
-    pm.working_line_reattach = None
-
-    pm.renderer = MagicMock()
-    pm.renderer.is_triode = is_triode
-    pm.renderer.ug2_cluster_thr = 2.0
-
-    pm.w = {
-        "ug2_track_radio": _check(ug2_track_checked),
+    """A manager whose widgets are the boxes named here."""
+    pm = plot_manager({
+        "ug2_track_radio": checked(ug2_track_checked),
         "lamp_display_combo": None,
         "lamp_calc_combo": None,
         "ug2_display_combo": None,
@@ -74,7 +44,8 @@ def _make_pm(*, is_triode: bool = False,
         "_calc_lamp_label": None,
         "_ug2_display_label": None,
         "_ug2_calc_label": None,
-    }
+    }, is_triode=is_triode, series_ug2_track=series_ug2_track or {})
+    pm.renderer.ug2_cluster_thr = 2.0
     return pm
 
 
@@ -83,13 +54,12 @@ def _make_pm(*, is_triode: bool = False,
 # ----------------------------------------------------------------------
 
 
-class TestSetTriode(unittest.TestCase):
+class TestSetTriode:
 
-    def test_propagates_to_renderer_and_invalidates_cache(self):
+    def test_is_kept_and_the_plots_are_grouped_anew(self):
         pm = _make_pm(is_triode=False)
         pm.set_triode(True)
-        self.assertTrue(pm.is_triode)
-        self.assertTrue(pm.renderer.is_triode)
+        assert pm.is_triode
         pm.renderer.invalidate_cache.assert_called_once()
 
     def test_invalidate_cache_delegates(self):
@@ -103,39 +73,39 @@ class TestSetTriode(unittest.TestCase):
 # ----------------------------------------------------------------------
 
 
-class TestTrackSidResolution(unittest.TestCase):
+class TestTrackSidResolution:
 
     def test_main_scan_triode_is_tracking(self):
         pm = _make_pm(is_triode=True)
-        self.assertTrue(pm._is_sid_ug2_track(0))
+        assert pm.series.follows(0)
 
     def test_main_scan_pentode_with_radio_checked_is_tracking(self):
         pm = _make_pm(is_triode=False, ug2_track_checked=True)
-        self.assertTrue(pm._is_sid_ug2_track(0))
+        assert pm.series.follows(0)
 
     def test_main_scan_pentode_with_radio_unchecked_is_not_tracking(self):
         pm = _make_pm(is_triode=False, ug2_track_checked=False)
-        self.assertFalse(pm._is_sid_ug2_track(0))
+        assert not pm.series.follows(0)
 
     def test_overlay_uses_series_ug2_track_dict(self):
         pm = _make_pm(series_ug2_track={1: True, 2: False})
-        self.assertTrue(pm._is_sid_ug2_track(1))
-        self.assertFalse(pm._is_sid_ug2_track(2))
+        assert pm.series.follows(1)
+        assert not pm.series.follows(2)
         # Unknown series defaults to False
-        self.assertFalse(pm._is_sid_ug2_track(99))
+        assert not pm.series.follows(99)
 
     def test_get_track_sids_returns_only_tracking_series(self):
         pm = _make_pm(is_triode=False, ug2_track_checked=False,
                       series_ug2_track={1: True, 2: False})
         points = [_pt(100, -1, 5, 250, sid) for sid in (0, 1, 2)]
-        track = pm._get_track_sids(points)
-        self.assertEqual(track, {1})
+        track = pm.series.following(points)
+        assert track == {1}
 
     def test_sync_track_sids_pushes_to_renderer(self):
         pm = _make_pm(series_ug2_track={1: True})
         pm.points = [_pt(100, -1, 5, 250, 1)]
         pm._sync_track_sids()
-        self.assertEqual(pm.renderer.track_sids, {1})
+        assert pm.renderer.track_sids == {1}
 
 
 # ----------------------------------------------------------------------
@@ -143,49 +113,11 @@ class TestTrackSidResolution(unittest.TestCase):
 # ----------------------------------------------------------------------
 
 
-class _StubModel:
-    """Minimal QStandardItemModel-shaped stub for CheckableComboBox."""
-
-    def __init__(self) -> None:
-        self.rows = []
-
-    def clear(self) -> None:
-        self.rows = []
-
-    def appendRow(self, item) -> None:
-        self.rows.append(item)
-
-    def rowCount(self) -> int:
-        return len(self.rows)
-
-
-class _StubCheckable:
-    """Minimal stand-in for the CheckableComboBox display widget."""
-
-    def __init__(self) -> None:
-        self._model = _StubModel()
-        self._updating = False
-        self._signals_blocked = False
-        self._visible = False
-        self._text_updates = 0
-
-    def blockSignals(self, b: bool) -> None:
-        self._signals_blocked = b
-
-    def setVisible(self, v: bool) -> None:
-        self._visible = v
-
-    def isVisible(self) -> bool:
-        return self._visible
-
-    def _update_text(self) -> None:
-        self._text_updates += 1
-
-
-class _StubCalcCombo:
+class _StubCalcCombo(QObject):
     """Minimal stand-in for the lamp_calc QComboBox."""
 
     def __init__(self) -> None:
+        super().__init__()
         self._items = []  # (text, userData)
         self._current = -1
         self._visible = False
@@ -196,6 +128,12 @@ class _StubCalcCombo:
 
     def setVisible(self, v: bool) -> None:
         self._visible = v
+
+    def setEnabled(self, _enabled: bool) -> None:
+        pass
+
+    def setToolTip(self, _text: str) -> None:
+        pass
 
     def clear(self) -> None:
         self._items = []
@@ -236,11 +174,11 @@ class _StubCalcCombo:
             self._current = i
 
 
-class TestRefreshLampCombos(unittest.TestCase):
+class TestRefreshLampCombos:
 
     def _setup(self, *, with_overlay: bool = False):
         pm = _make_pm()
-        pm.w["lamp_display_combo"] = _StubCheckable()
+        pm.w["lamp_display_combo"] = CheckableComboBox()
         pm.w["lamp_calc_combo"] = _StubCalcCombo()
         pm.w["_source_label"] = MagicMock()
         pm.w["_calc_lamp_label"] = MagicMock()
@@ -254,18 +192,18 @@ class TestRefreshLampCombos(unittest.TestCase):
         pm = self._setup(with_overlay=True)
         pm.refresh_lamp_combos()
         display = pm.w["lamp_display_combo"]
-        self.assertEqual(display._model.rowCount(), 2)
+        assert display.count() == 2
         # Always visible (UI no-jump policy)
-        self.assertTrue(display._visible)
+        assert not display.isHidden()
 
     def test_calc_combo_populated_with_user_data(self):
         pm = self._setup(with_overlay=True)
         pm.refresh_lamp_combos()
         calc = pm.w["lamp_calc_combo"]
-        self.assertEqual(calc.count(), 2)
+        assert calc.count() == 2
         # Each item carries its series_id as userData
         sids = {calc.itemData(i) for i in range(calc.count())}
-        self.assertEqual(sids, {0, 1})
+        assert sids == {0, 1}
 
     def test_calc_combo_restores_previous_selection(self):
         """Previous data selection survives refresh when still present."""
@@ -279,7 +217,7 @@ class TestRefreshLampCombos(unittest.TestCase):
                 break
         # Refresh again — selection sid=1 must remain
         pm.refresh_lamp_combos()
-        self.assertEqual(calc.currentData(), 1)
+        assert calc.currentData() == 1
 
     def test_calc_combo_falls_back_to_first_when_prev_gone(self):
         """When the previously-selected series disappears, default to index 0."""
@@ -294,7 +232,7 @@ class TestRefreshLampCombos(unittest.TestCase):
         pm.points = [_pt(100, -1, 5, 250, 0)]
         pm.series_labels.pop(1, None)
         pm.refresh_lamp_combos()
-        self.assertEqual(calc.currentData(), 0)
+        assert calc.currentData() == 0
 
 
 # ----------------------------------------------------------------------
@@ -302,21 +240,22 @@ class TestRefreshLampCombos(unittest.TestCase):
 # ----------------------------------------------------------------------
 
 
-class _StubUg2Display:
+class _StubUg2Display(QObject):
     """Stand-in for the ug2_display CheckableComboBox."""
 
     def __init__(self) -> None:
+        super().__init__()
         self._items = []
         self._visible = False
 
-    def set_items(self, values: list) -> None:
+    def set_items(self, values: list, **_choice: object) -> None:
         self._items = list(values)
 
     def setVisible(self, v: bool) -> None:
         self._visible = v
 
 
-class TestRefreshUg2Combos(unittest.TestCase):
+class TestRefreshUg2Combos:
 
     def _setup(self):
         pm = _make_pm()
@@ -336,7 +275,7 @@ class TestRefreshUg2Combos(unittest.TestCase):
         ]
         pm.refresh_ug2_combos(pts)
         display = pm.w["ug2_display_combo"]
-        self.assertEqual(len(display._items), 2)
+        assert len(display._items) == 2
 
     def test_skips_tracking_series_from_ug2_options(self):
         """Series marked as ug2-tracking shouldn't contribute Ug2 setpoints."""
@@ -351,58 +290,49 @@ class TestRefreshUg2Combos(unittest.TestCase):
         ]
         pm.refresh_ug2_combos(pts)
         display = pm.w["ug2_display_combo"]
-        self.assertEqual(display._items, [250.0])
+        assert display._items == [250.0]
 
     def test_empty_points_still_makes_combos_visible(self):
         """No-data state must not hide combos (UI no-jump policy)."""
         pm = self._setup()
         pm.refresh_ug2_combos([])
-        self.assertTrue(pm.w["ug2_display_combo"]._visible)
-        self.assertTrue(pm.w["ug2_calc_combo"]._visible)
-
-    def test_calc_combo_preserves_text_selection_across_refresh(self):
-        pm = self._setup()
-        pts1 = [_pt(100, -1, 5, 100.0), _pt(100, -1, 5, 250.0)]
-        pm.refresh_ug2_combos(pts1)
-        calc = pm.w["ug2_calc_combo"]
-        # Select 250 V
-        idx = calc.findText("250")
-        self.assertGreaterEqual(idx, 0)
-        calc.setCurrentIndex(idx)
-        # Refresh with same set → selection survives
-        pm.refresh_ug2_combos(pts1)
-        self.assertEqual(calc.currentText(), "250")
+        assert pm.w["ug2_display_combo"]._visible
+        assert pm.w["ug2_calc_combo"]._visible
 
 
 # ----------------------------------------------------------------------
-# select_ug2_calc — defensive parsing
+# the screen level of the calculations
 # ----------------------------------------------------------------------
 
 
-class TestSelectUg2Calc(unittest.TestCase):
+class TestSelectUg2Calc:
 
     def test_returns_zero_when_combo_missing(self):
         pm = _make_pm()
-        self.assertEqual(pm.select_ug2_calc([]), 0.0)
+        assert pm.select_ug2_calc([]) == 0.0
 
     def test_returns_zero_when_combo_empty(self):
         pm = _make_pm()
         pm.w["ug2_calc_combo"] = _StubCalcCombo()
-        self.assertEqual(pm.select_ug2_calc([]), 0.0)
+        assert pm.select_ug2_calc([]) == 0.0
 
-    def test_parses_current_text(self):
+    def test_is_what_the_list_holds_and_not_how_it_is_written(self):
+        """Read back off its text, a level written otherwise was 0 V."""
         pm = _make_pm()
-        calc = _StubCalcCombo()
-        calc.addItem("250")
-        pm.w["ug2_calc_combo"] = calc
-        self.assertEqual(pm.select_ug2_calc([]), 250.0)
+        pm.w["ug2_calc_combo"] = calc = _StubCalcCombo()
+        pm.points = [_pt(100, -1, 5, 249.6, 0), _pt(150, -1, 6, 250.4, 0)]
+        pm.refresh_ug2_combos(pm.points)
+        assert (calc.itemText(0), calc.count()) == ("250", 1)
+        assert pm.ug2_calc_level() == pm.select_ug2_calc([]) == 250.0
+        calc.addItem("two hundred", userData=200.0)
+        calc.setCurrentIndex(1)
+        assert pm.ug2_calc_level() == pm.select_ug2_calc([]) == 200.0
 
-    def test_returns_zero_when_text_unparseable(self):
+    def test_of_data_without_one_is_none(self):
         pm = _make_pm()
-        calc = _StubCalcCombo()
-        calc.addItem("not-a-number")
-        pm.w["ug2_calc_combo"] = calc
-        self.assertEqual(pm.select_ug2_calc([]), 0.0)
+        assert pm.ug2_calc_level() is None
+        pm.w["ug2_calc_combo"] = _StubCalcCombo()
+        assert pm.ug2_calc_level() is None
 
 
 # ----------------------------------------------------------------------
@@ -410,7 +340,7 @@ class TestSelectUg2Calc(unittest.TestCase):
 # ----------------------------------------------------------------------
 
 
-class TestRenderDispatchers(unittest.TestCase):
+class TestRenderDispatchers:
 
     def _setup(self, *, with_points: bool = True):
         pm = _make_pm()
@@ -421,7 +351,7 @@ class TestRenderDispatchers(unittest.TestCase):
             setattr(pm, name, MagicMock())
         # A few zone widgets touched by render_all when no points
         for k in ("pa_max_cb", "ua_max_cb", "ia_max_limit_cb", "load_line_cb"):
-            pm.w[k] = _check(False)
+            pm.w[k] = checked(False)
         if with_points:
             pm.points = [_pt(100, -1, 5, 250, 0)]
         return pm
@@ -429,6 +359,8 @@ class TestRenderDispatchers(unittest.TestCase):
     def test_render_all_skips_everything_when_no_points_and_no_overlays(self):
         pm = self._setup(with_points=False)
         pm.render_all()
+        # every plot is emptied, not left as it was
+        pm.renderer.clear.assert_called_once_with()
         pm._render_2d.assert_not_called()
         pm._render_transfer.assert_not_called()
         # Amplifier tab still updated so it can show "no data"
@@ -439,7 +371,7 @@ class TestRenderDispatchers(unittest.TestCase):
         The line is no longer a renderer overlay (controller items) —
         the guard counts pa/ua/ia limit lines."""
         pm = self._setup(with_points=False)
-        pm.w["pa_max_cb"] = _check(True)
+        pm.w["pa_max_cb"] = checked(True)
         pm.render_all()
         pm._render_2d.assert_called_once_with([])
 
@@ -453,7 +385,6 @@ class TestRenderDispatchers(unittest.TestCase):
         pm._render_gm_rp.assert_called_once()
         pm._render_pa_map.assert_called_once()
         pm._render_curves.assert_called_once()
-        pm.renderer.draw_qpoint_all.assert_called_once()
 
     def test_render_curves_only_calls_only_curves(self):
         pm = self._setup(with_points=True)
@@ -471,10 +402,10 @@ class TestRenderDispatchers(unittest.TestCase):
         pm._render_curves.assert_not_called()
 
 
-class TestRender2dTrackSidsCallSite(unittest.TestCase):
+class TestRender2dTrackSidsCallSite:
     """``_render_2d`` must hand the renderer the RECORDED track sids.
 
-    Pinning ``_is_sid_ug2_track`` alone does not prove the call site
+    Pinning ``series.follows`` alone does not prove the call site
     forwards its verdict: the scenario below is one where the recorded
     flag and the scan-setup radio DISAGREE, so a call site that re-read
     the radio (or passed nothing) produces a different argument.
@@ -485,10 +416,10 @@ class TestRender2dTrackSidsCallSite(unittest.TestCase):
         for k in ("zone_ua_min", "zone_ua_max", "zone_ug1_min", "zone_ug1_max",
                   "pa_max_input", "pg2_max_input", "ua_max_input",
                   "ia_max_limit_input", "plot_line_width"):
-            pm.w[k] = _val(1.0)
+            pm.w[k] = holding(1.0)
         for k in ("pa_max_cb", "pg2_max_cb", "ua_max_cb", "ia_max_limit_cb",
                   "ug2_mode_series"):
-            pm.w[k] = _check(False)
+            pm.w[k] = checked(False)
         overlay = MagicMock()
         overlay.currentIndex.return_value = 0
         pm.w["overlay_pen_style"] = overlay
@@ -499,22 +430,20 @@ class TestRender2dTrackSidsCallSite(unittest.TestCase):
         pm = self._setup(ug2_track_checked=False)
         pm.set_scan_ug2_track(True)
         pm._render_2d(pm.points)
-        kwargs = pm.renderer.render_plot_2d.call_args.kwargs
-        self.assertEqual(kwargs["track_sids"], {0})
+        assert series_of(pm.renderer.render_plot_2d).following == {0}
 
     def test_recorded_pentode_reaches_renderer_despite_checked_radio(self):
         pm = self._setup(ug2_track_checked=True)
         pm.set_scan_ug2_track(False)
         pm._render_2d(pm.points)
-        kwargs = pm.renderer.render_plot_2d.call_args.kwargs
-        self.assertEqual(kwargs["track_sids"], set())
+        assert series_of(pm.renderer.render_plot_2d).following == set()
 
     def test_sync_track_sids_uses_recorded_flag(self):
         """The renderer attribute (read by incremental/marker paths) too."""
         pm = self._setup(ug2_track_checked=False)
         pm.set_scan_ug2_track(True)
         pm._sync_track_sids()
-        self.assertEqual(pm.renderer.track_sids, {0})
+        assert pm.renderer.track_sids == {0}
 
 
 # ----------------------------------------------------------------------
@@ -522,7 +451,7 @@ class TestRender2dTrackSidsCallSite(unittest.TestCase):
 # ----------------------------------------------------------------------
 
 
-class TestReplaceOverlaySeries(unittest.TestCase):
+class TestReplaceOverlaySeries:
     """The swap replaces overlays only — the current scan keeps its own
     points AND its bookkeeping, and dropped model overlays take their
     model/grid entries with them."""
@@ -543,31 +472,30 @@ class TestReplaceOverlaySeries(unittest.TestCase):
         new_pts = [_pt(150, -3, 7, 300, 1), _pt(250, -3, 11, 300, 1)]
         pm.replace_overlay_series(new_pts, {1: "new"}, {1: "#333333"},
                                   {1: True})
-        self.assertEqual([p["series_id"] for p in pm.points], [0, 0, 1, 1])
-        self.assertEqual([p["ua"] for p in pm.points if p["series_id"] == 1],
-                         [150, 250])
+        assert [p["series_id"] for p in pm.points] == [0, 0, 1, 1]
+        assert [p["ua"] for p in pm.points if p["series_id"] == 1] == [150, 250]
 
     def test_scan_track_flag_survives_the_swap(self):
         """Discriminator: the incoming dict has no sid 0, and the radio
         says "not tracking" — a wholesale replace would flip the scan."""
         pm = self._make()
         pm.replace_overlay_series([], {1: "new"}, {}, {1: True})
-        self.assertIs(pm.series_ug2_track[0], True)
-        self.assertTrue(pm._is_sid_ug2_track(0))
+        assert pm.series_ug2_track[0] is True
+        assert pm.series.follows(0)
 
     def test_scan_label_and_color_survive_the_swap(self):
         pm = self._make()
         pm.replace_overlay_series([], {1: "new"}, {1: "#333333"}, {1: True})
-        self.assertEqual(pm.series_labels[0], "scan")
-        self.assertEqual(pm.series_colors[0], "#111111")
+        assert pm.series_labels[0] == "scan"
+        assert pm.series_colors[0] == "#111111"
 
     def test_overlay_metadata_fully_replaced(self):
         pm = self._make()
         pm.replace_overlay_series([], {2: "new"}, {2: "#333333"}, {2: True})
-        self.assertEqual(pm.series_labels.get(1), None)
-        self.assertEqual(pm.series_labels[2], "new")
-        self.assertEqual(pm.series_colors[2], "#333333")
-        self.assertIs(pm.series_ug2_track[2], True)
+        assert pm.series_labels.get(1) is None
+        assert pm.series_labels[2] == "new"
+        assert pm.series_colors[2] == "#333333"
+        assert pm.series_ug2_track[2] is True
 
     def test_model_bookkeeping_dropped_for_reused_sids(self):
         """A stale series_models entry would render an incoming compare
@@ -575,8 +503,8 @@ class TestReplaceOverlaySeries(unittest.TestCase):
         pm = self._make()
         pm.replace_overlay_series([_pt(150, -3, 7, 300, 1)], {1: "new"},
                                   {}, {1: False})
-        self.assertEqual(pm.series_models, {})
-        self.assertEqual(pm.series_grids, {})
+        assert pm.series_models == {}
+        assert pm.series_grids == {}
 
     def test_model_on_an_untouched_sid_survives(self):
         """A fitted model is a result of its own — still an analysis
@@ -588,8 +516,8 @@ class TestReplaceOverlaySeries(unittest.TestCase):
         pm.series_grids = {5: grid}
         pm.replace_overlay_series([_pt(150, -3, 7, 300, 1)], {1: "new"},
                                   {}, {1: False})
-        self.assertIs(pm.series_models[5], model)
-        self.assertIs(pm.series_grids[5], grid)
+        assert pm.series_models[5] is model
+        assert pm.series_grids[5] is grid
 
     def test_model_dropped_when_only_the_label_claims_the_sid(self):
         """The incoming set can claim a sid with no points yet (labels
@@ -598,13 +526,13 @@ class TestReplaceOverlaySeries(unittest.TestCase):
         pm.series_models = {7: object()}
         pm.series_grids = {7: object()}
         pm.replace_overlay_series([], {7: "new"}, {}, {7: False})
-        self.assertNotIn(7, pm.series_models)
-        self.assertNotIn(7, pm.series_grids)
+        assert 7 not in pm.series_models
+        assert 7 not in pm.series_grids
 
     def test_missing_track_dict_does_not_erase_scan_flag(self):
         pm = self._make()
         pm.replace_overlay_series([], {1: "new"}, {}, None)
-        self.assertIs(pm.series_ug2_track[0], True)
+        assert pm.series_ug2_track[0] is True
 
     def test_no_scan_bookkeeping_leaves_no_sid0_entries(self):
         """Nothing is invented when the plot has no current scan."""
@@ -614,9 +542,9 @@ class TestReplaceOverlaySeries(unittest.TestCase):
         pm.series_colors = {}
         pm.series_ug2_track = {1: False}
         pm.replace_overlay_series([], {2: "new"}, {}, {2: True})
-        self.assertNotIn(0, pm.series_labels)
-        self.assertNotIn(0, pm.series_colors)
-        self.assertNotIn(0, pm.series_ug2_track)
+        assert 0 not in pm.series_labels
+        assert 0 not in pm.series_colors
+        assert 0 not in pm.series_ug2_track
 
 
 # ----------------------------------------------------------------------
@@ -624,7 +552,7 @@ class TestReplaceOverlaySeries(unittest.TestCase):
 # ----------------------------------------------------------------------
 
 
-class TestSelectorCallbacks(unittest.TestCase):
+class TestSelectorCallbacks:
 
     def test_on_display_filter_changed_propagates_visibility(self):
         pm = _make_pm()
@@ -653,5 +581,14 @@ class TestSelectorCallbacks(unittest.TestCase):
         pm.render_all.assert_called_once()
 
 
-if __name__ == "__main__":
-    unittest.main()
+def test_the_sweep_of_the_load_is_of_what_is_on_the_plots(monkeypatch) -> None:
+    """... by the settings of the program, with the loads of the plot of the tab
+    and what the run of the series set its grid to."""
+    handed = []
+    monkeypatch.setattr("app.plot_manager.show_ra_sweep", lambda *told, run: handed.append((told, run)))
+    config, parent, stage = object(), object(), SimpleNamespace(series_id=1)
+    pm = plot_manager({"app_config": config}, points=[{"ua": 100.0, "ug1": -5.0, "ia": 20.0}])
+    pm.scan_grid_steps, of_series = GridSteps(-10.0, 1.0), GridSteps(-12.3, 1.0)
+    monkeypatch.setattr(pm.series, "grid_steps", lambda: {0: pm.scan_grid_steps, 1: of_series})
+    pm.show_ra_sweep(parent, stage, (4.0, 8.0))
+    assert handed == [((parent, pm.points, stage, config, (4.0, 8.0)), of_series)]

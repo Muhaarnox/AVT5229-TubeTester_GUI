@@ -3,11 +3,9 @@
 Runs the PRODUCTION fitters — Koren, Dempwolf v2 and Reefman
 (lm19.reefman.fit_reefman, which tries both Derk and DerkE splitting and
 returns the better variant) — on the same measurement data and compares
-RMS/max errors. ML-137: the former local Derk/DerkE copy had drifted from
-the production fitter; the table now shows exactly what the app ships.
+RMS/max errors: the table shows exactly what the app ships.
 
-Usage:
-    cd d:/work/AVR/AVT5229/lm19_app
+Usage, from the application folder:
     py tools/compare_models.py                 # list available tube types and exit
     py tools/compare_models.py --all           # explicitly run on all tube types
     py tools/compare_models.py EL84            # only EL84 subfolder
@@ -23,6 +21,7 @@ import numpy as np
 
 # Add project to path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from lm19.constants import TOPOLOGY_PENTODE, TOPOLOGY_TRIODE
 
 
 # ---------------------------------------------------------------------------
@@ -33,13 +32,13 @@ def load_measurement(filepath: str) -> Tuple[str, List[Dict]]:
     """Load measurement file, return (topology, points)."""
     with open(filepath, "r", encoding="utf-8") as f:
         data = json.load(f)
-    topology = data.get("topology", "triode")
+    topology = data.get("topology", TOPOLOGY_TRIODE)
     points = data.get("points", [])
     return topology, points
 
 
 # ---------------------------------------------------------------------------
-# Reefman row — production fitter (single source, ML-137)
+# Reefman row — production fitter (single source)
 # ---------------------------------------------------------------------------
 
 def fit_reefman_row(points: List[Dict]) -> Dict:
@@ -51,7 +50,7 @@ def fit_reefman_row(points: List[Dict]) -> Dict:
     """
     from lm19.reefman import fit_reefman
 
-    r = fit_reefman(points, "pentode")
+    r = fit_reefman(points, TOPOLOGY_PENTODE)
     variant = str(r.model.params_dict().get("type", ""))
     variant = variant.replace("BTetrode", "") or "?"
     return {
@@ -76,7 +75,7 @@ def run_comparison(filepath: str):
     print(f"Topology: {topology}, Points: {len(points)}")
     print(f"{'='*72}")
 
-    if topology == "triode":
+    if topology == TOPOLOGY_TRIODE:
         print("  (triode — Derk/DerkE not applicable, skipping)")
         # Only Koren and Dempwolf
         from lm19.tube_sim import fit_koren
@@ -119,7 +118,7 @@ def run_comparison(filepath: str):
         print(f"  Dempwolf FAILED: {e}")
 
     # Reefman needs true pentode data (independent Ug2)
-    if topology == "pentode":
+    if topology == TOPOLOGY_PENTODE:
         # 3. Reefman (production fitter; picks the better of D/DE)
         try:
             rf = fit_reefman_row(points)
@@ -130,7 +129,7 @@ def run_comparison(filepath: str):
     else:
         print("  (triode_connected — Reefman requires independent Ug2, skipping)")
 
-    has_ig2 = topology == "pentode"
+    has_ig2 = topology == TOPOLOGY_PENTODE
     _print_results(results, has_ig2)
 
 

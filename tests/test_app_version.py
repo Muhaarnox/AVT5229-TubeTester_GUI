@@ -8,44 +8,27 @@ text, and no raw placeholder may survive).
 Pins:
 - APP_VERSION shape and single-source-of-truth (the literal lives in
   exactly one module);
-- every locale carries the ``%{version}`` placeholder in both consuming
-  keys (read from the JSON files directly — ``translator_for`` would
-  hide a dropped key behind the en fallback);
 - window title renders the version;
 - all three PDF documents (scan report, matched-tubes certificate,
   amplifier report) render it in their footer.
 """
 
-import json
-import os
 import re
-import sys
 from pathlib import Path
 
-import pytest
 
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from PySide6.QtWidgets import QApplication
-
-from i18n_setup import translator_for
 from lm19.version import APP_VERSION
 
-_ROOT = Path(__file__).resolve().parents[1]
-_LOCALES_DIR = _ROOT / "locales"
+# a page whose footer is asked for: not the first one
+PAGE = 3
 
-# Keys that interpolate the app version, and where each lives.
-_VERSION_KEYS = (("app", "Window_title"), ("report", "Footer"))
+_ROOT = Path(__file__).resolve().parents[1]
+
 
 # Source trees scanned by the single-source ratchet (tests may name the
 # version freely; production code must import it).
 _SOURCE_DIRS = ("app", "lm19", "tools")
-
-
-@pytest.fixture(scope="module")
-def qapp():
-    return QApplication.instance() or QApplication([])
 
 
 class TestVersionConstant:
@@ -68,44 +51,13 @@ class TestVersionConstant:
             f"APP_VERSION literal {APP_VERSION!r} duplicated in: {offenders}")
 
 
-class TestLocaleTemplates:
-    """Placeholder presence is read from the locale FILES: a key dropped
-    from one translation would otherwise fall back to en and render a
-    correct version in a test while the real locale shows none."""
-
-    @pytest.mark.parametrize(
-        "locale_path", sorted(_LOCALES_DIR.glob("*.json")),
-        ids=lambda p: p.stem)
-    def test_every_locale_interpolates_version(self, locale_path: Path):
-        data = json.loads(locale_path.read_text(encoding="utf-8"))
-        for section, key in _VERSION_KEYS:
-            template = data.get(section, {}).get(key)
-            assert template is not None, (locale_path.stem, section, key)
-            assert "%{version}" in template, (locale_path.stem, section, key)
-
-    def test_rendered_text_carries_version_in_every_locale(self):
-        for locale_path in sorted(_LOCALES_DIR.glob("*.json")):
-            tr = translator_for(locale_path.stem)
-            for section, key in _VERSION_KEYS:
-                text = tr(f"{section}.{key}", version=APP_VERSION,
-                          date="2026-01-01", page=1)
-                assert APP_VERSION in text, (locale_path.stem, key, text)
-                assert "%{" not in text, (locale_path.stem, key, text)
-
-
 class TestWindowTitle:
 
-    def test_title_shows_version(self, qapp, monkeypatch):
-        from app.main_window import MainWindow
+    def test_title_shows_version(self, window):
 
-        monkeypatch.setattr("app.main_window.list_ports.comports", lambda: [])
-        window = MainWindow()
-        try:
-            title = window.windowTitle()
-            assert APP_VERSION in title, title
-            assert "%{" not in title, title
-        finally:
-            window.close()
+        title = window.windowTitle()
+        assert APP_VERSION in title, title
+        assert "%{" not in title, title
 
 
 class TestPdfFooters:
@@ -146,11 +98,14 @@ class TestPdfFooters:
         captured: dict = {}
         monkeypatch.setattr(
             pdf_doc, "print_html_pdf",
-            lambda path, fragments, images, tail="": captured.update(tail=tail))
+            lambda path, fragments, images, footer=None: captured.update(
+                tail=footer(PAGE)))
         generate_certificate_pdf(str(tmp_path / "cert.pdf"),
                                  fragments=["<p>body</p>"])
         assert APP_VERSION in captured["tail"], captured
         assert "%{" not in captured["tail"], captured
+        # the footer of a page carries the number of that page
+        assert f"p. {PAGE}" in captured["tail"], captured
 
     def test_amp_report_footer(self, qapp, tmp_path, monkeypatch):
         import app.pdf_doc as pdf_doc
@@ -159,9 +114,11 @@ class TestPdfFooters:
         captured: dict = {}
         monkeypatch.setattr(
             pdf_doc, "print_html_pdf",
-            lambda path, fragments, images, tail="": captured.update(tail=tail))
+            lambda path, fragments, images, footer=None: captured.update(
+                tail=footer(PAGE)))
         generate_amp_pdf_report(str(tmp_path / "amp.pdf"), tube_type="EL84",
                                 header_lines=["line"], results_html="<p>x</p>",
                                 images=[])
         assert APP_VERSION in captured["tail"], captured
         assert "%{" not in captured["tail"], captured
+        assert f"p. {PAGE}" in captured["tail"], captured

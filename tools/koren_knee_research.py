@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Research tool: EL84 Koren-knee quality (see docs/KOREN_KNEE_RESEARCH.md).
+"""Research tool: EL84 Koren-knee quality.
 
 Question: EL84 PP gave 11.8 W against the "17 W datasheet" figure —
 the Koren model knee was suspected of understating power.
@@ -14,7 +14,7 @@ Primary source: Philips EL84 datasheet, January 1969
   - Ia(Va) family at Vg2=300 (p.8 bottom) — knee anchors read off
     the chart manually, +/-5-8 mA (_KNEE_ANCHORS_MA below).
 
-Findings (details in docs/KOREN_KNEE_RESEARCH.md):
+Findings:
   1. "11.8 vs 17 W" compared different things: peak-based pout_mw
      instead of the P1 fundamental, +/-9 V drive instead of the
      datasheet +/-14.14 V, and a "~9-10%" THD reference instead of
@@ -25,7 +25,7 @@ Findings (details in docs/KOREN_KNEE_RESEARCH.md):
      kvb=48 is ~3x too high; kvb~16-24 (+kg1 rescale preserving the
      grid region) lands both the knee anchors and the 17 W @ 4% row.
 
-Run (from lm19_app/): py tools/koren_knee_research.py [--section NAME]
+Run, from the application folder: py tools/koren_knee_research.py [--section NAME]
 Sections: ref, drive, kvb, data, fit, others (default: all).
 Read-only: prints tables, writes nothing.
 """
@@ -47,6 +47,7 @@ import numpy as np
 from lm19.amplifier import PushPullLoadLine, compute_distortion_dft_pp
 from lm19.tube_model_base import model_ia_array
 from lm19.tube_sim import load_model
+from lm19.constants import MODEL_TYPE_DEMPWOLF, MODEL_TYPE_KOREN, TOPOLOGY_PENTODE
 
 # ── module local constants ──
 # Knee anchors: Philips p.8, Vg2=300 V family, read off the chart
@@ -188,18 +189,18 @@ def section_fit() -> None:
     print(f"  knee sample: {len(knee_pts)} pts (ua<=80, ia>=40)")
 
     results = {}
-    kr = fit_koren(pts, topology="pentode")
+    kr = fit_koren(pts, topology=TOPOLOGY_PENTODE)
     results["koren"] = kr
     print(f"  fit_koren: kvb={kr.model.koren.kvb:.1f} "
           f"rms={kr.rms_error:.2f} mA")
-    dr = fit_dempwolf(pts, topology="pentode")
+    dr = fit_dempwolf(pts, topology=TOPOLOGY_PENTODE)
     results["dempwolf"] = dr
     print(f"  fit_dempwolf: rms={dr.rms_error:.2f} mA")
 
     print(f"  {'point':>28} {'meas':>6} {'koren':>6} {'dempw':>6}")
     for p in sorted(knee_pts, key=lambda q: -q["ia"])[:8]:
         row = []
-        for key in ("koren", "dempwolf"):
+        for key in (MODEL_TYPE_KOREN, MODEL_TYPE_DEMPWOLF):
             m = results[key].model
             got = float(model_ia_array(
                 m, np.array([p["ua"]]), np.array([p["ug1"]]),
@@ -210,7 +211,7 @@ def section_fit() -> None:
               f"{row[0]:6.1f} {row[1]:6.1f}")
 
     # mean in-sample bias over the knee points
-    for key in ("koren", "dempwolf"):
+    for key in (MODEL_TYPE_KOREN, MODEL_TYPE_DEMPWOLF):
         m = results[key].model
         errs = []
         for p in knee_pts:

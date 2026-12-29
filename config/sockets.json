@@ -1,0 +1,81 @@
+{
+  "_schema_version": 1,
+  "_comment": "The tester's socket panel (AVT1694): which tester signal reaches which pin of each socket, the series resistors on the panel, where each socket sits on the front, and the order of the signals on the external connector. Pins are numbered as on the tube base (bottom view). K and SCR are ground. Read by lm19/tube_catalog.py; format in docs/TUBE_REFERENCE.md.",
+  "panel": {
+    "name": "AVT1694",
+    "source": {
+      "url": "https://serwis.avt.pl/manuals/AVT1694.pdf",
+      "page": 1,
+      "doc": "AVT1694, Elektronika Praktyczna 8/2012, Rysunek 1"
+    }
+  },
+  "sockets": {
+    "A": {
+      "base": "octal",
+      "pins": {"1": "K", "2": "H1", "3": "A1", "4": "G2", "5": "G1", "7": "H2", "8": "K"},
+      "series_ohm": {"A1": 10, "G2": 100, "G1": 10000},
+      "column": 0,
+      "row": 0.5
+    },
+    "B": {
+      "base": "noval",
+      "pins": {"2": "G1", "3": "K", "4": "H1", "5": "H2", "7": "A1", "9": "G2"},
+      "series_ohm": {"G1": 10000, "A1": 10, "G2": 100},
+      "column": 1,
+      "row": 0
+    },
+    "C": {
+      "base": "noval",
+      "pins": {"3": "K", "4": "H1", "5": "H2", "6": "A1", "7": "G1", "9": "G2"},
+      "series_ohm": {"A1": 10, "G1": 10000, "G2": 100},
+      "column": 1,
+      "row": 1
+    },
+    "D": {
+      "base": "octal",
+      "pins": {"2": "H1", "3": "K", "4": "G1", "5": "K", "6": "G2", "7": "H2", "8": "A1"},
+      "series_ohm": {"G1": 10000, "G2": 100, "A1": 10},
+      "column": 2,
+      "row": 0.5
+    },
+    "E": {
+      "base": "noval",
+      "pins": {"1": "G2", "2": "K", "3": "K", "4": "H1", "5": "H2", "6": "A1", "7": "K", "8": "K", "9": "G1"},
+      "series_ohm": {"G2": 100, "A1": 10, "G1": 10000},
+      "column": 3,
+      "row": 0
+    },
+    "F": {
+      "base": "b7g",
+      "pins": {"1": "G1", "2": "K", "3": "H1", "4": "H2", "5": "A1", "6": "G2", "7": "G1"},
+      "series_ohm": {"G1": 10000, "A1": 10, "G2": 100},
+      "column": 3,
+      "row": 1
+    },
+    "G": {
+      "base": "noval",
+      "pins": {"1": "A1", "2": "G1", "3": "K", "4": "H1", "5": "H2", "6": "A2", "7": "G1", "8": "K"},
+      "series_ohm": {"A1": 10, "A2": 10, "G1": 10000},
+      "column": 4,
+      "row": 0
+    },
+    "H": {
+      "base": "noval",
+      "pins": {"1": "A1", "2": "G1", "3": "A1", "4": "H1", "5": "H2", "6": "A1", "7": "G1", "8": "A1", "9": "K"},
+      "series_ohm": {"G1": 10000, "A1": 10},
+      "column": 4,
+      "row": 1
+    },
+    "I": {
+      "base": "octal",
+      "pins": {"1": "G1", "2": "A1", "3": "K", "4": "G1", "5": "A2", "6": "K", "7": "H1", "8": "H2"},
+      "series_ohm": {"G1": 10000, "A1": 10, "A2": 10},
+      "column": 5,
+      "row": 0.5
+    }
+  },
+  "external": {
+    "letter": "J",
+    "signals": ["A2", "A1", "G2", "SCR", "G1", "K", "H1", "H2"]
+  }
+}

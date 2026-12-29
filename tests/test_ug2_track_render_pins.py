@@ -2,7 +2,7 @@
 
 These go through the real ``PlotRenderer`` (offscreen Qt) via
 ``PlotManager.render_2d_only`` — the whole chain recorded flag →
-``_get_track_sids`` → ``render_plot_2d`` → grouping — and count what
+``series.following`` → ``render_plot_2d`` → grouping — and count what
 actually reached the plot.
 
 The discriminating case is a triode-connected scan (Ug2 = Ua + offset).
@@ -15,24 +15,17 @@ mode switch is the usual trigger for the re-render, never the cause.
 
 from __future__ import annotations
 
-import os
-import sys
-import unittest
 from unittest.mock import MagicMock
 
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-
-ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-if ROOT not in sys.path:
-    sys.path.insert(0, ROOT)
-
 import pyqtgraph as pg
-from PySide6.QtWidgets import QApplication
+import pytest
 
 from app.plot_manager import PlotManager
 from app.plotting.renderer import PlotRenderer
+from lm19.curve_data import CURVE_IA
+from tests._plots import curves_on
 
-_qapp = QApplication.instance() or QApplication([])
+pytestmark = pytest.mark.usefixtures("qapp")
 
 
 # ── module local constants ──
@@ -134,16 +127,9 @@ def _make_pm(*, ug2_track_checked: bool, ug2_mode_series: bool = False,
 
 
 def _line_and_dot_counts(pm: PlotManager) -> tuple:
-    """(polylines with >= 2 points, isolated single-point items)."""
-    lines = dots = 0
-    for item in pm.renderer.plot.listDataItems():
-        xs = item.getData()[0]
-        n = 0 if xs is None else len(xs)
-        if n >= 2:
-            lines += 1
-        elif n == 1:
-            dots += 1
-    return lines, dots
+    """(curves with >= 2 points, isolated points)."""
+    lengths = [len(curve.x) for curve in curves_on(pm.renderer.plot)]
+    return sum(n >= 2 for n in lengths), lengths.count(1)
 
 
 def _render_both_modes(pm: PlotManager) -> list:
@@ -156,7 +142,7 @@ def _render_both_modes(pm: PlotManager) -> list:
     return out
 
 
-class TestFixtureIsDiscriminating(unittest.TestCase):
+class TestFixtureIsDiscriminating:
     """The fixtures must be able to expose the failure at all."""
 
     def test_triode_connected_ug2_is_unique_per_point(self):
@@ -164,9 +150,9 @@ class TestFixtureIsDiscriminating(unittest.TestCase):
         accidentally work and the pins below would prove nothing."""
         pts, n_curves = _triode_connected_points()
         per_curve = len(pts) / n_curves
-        self.assertGreater(per_curve, 2)
+        assert per_curve > 2
         ug2_spread = max(p["ug2"] for p in pts) - min(p["ug2"] for p in pts)
-        self.assertGreater(ug2_spread, _UA_STEP_V)
+        assert ug2_spread > _UA_STEP_V
 
     def test_pentode_fixture_has_several_ug2_per_ug1(self):
         """Needed for the twin pin: merging Ug2 levels must be visible."""
@@ -174,8 +160,8 @@ class TestFixtureIsDiscriminating(unittest.TestCase):
         by_ug1 = {}
         for p in pts:
             by_ug1.setdefault(p["ug1"], set()).add(p["ug2"])
-        self.assertGreater(max(len(v) for v in by_ug1.values()), 1)
-        self.assertGreater(n_curves, len(by_ug1))
+        assert max(len(v) for v in by_ug1.values()) > 1
+        assert n_curves > len(by_ug1)
 
     def test_pentode_ug2_levels_reach_different_ug1_depths(self):
         """Needed for the sliced-surface pins: if every level held the
@@ -186,10 +172,10 @@ class TestFixtureIsDiscriminating(unittest.TestCase):
         for p in pts:
             by_ug2.setdefault(p["ug2"], set()).add(p["ug1"])
         depths = {len(v) for v in by_ug2.values()}
-        self.assertGreater(len(depths), 1)
+        assert len(depths) > 1
 
 
-class TestTriodeConnectedScanSurvivesRearming(unittest.TestCase):
+class TestTriodeConnectedScanSurvivesRearming:
     """A triode-connected scan stays curves after the next run is armed
     as a Ug2 sweep — the state that used to shatter it into symbols."""
 
@@ -198,8 +184,8 @@ class TestTriodeConnectedScanSurvivesRearming(unittest.TestCase):
         pm.points, expected = _triode_connected_points()
         pm.set_scan_ug2_track(True)
         for lines, dots in _render_both_modes(pm):
-            self.assertEqual(lines, expected)
-            self.assertEqual(dots, 0)
+            assert lines == expected
+            assert dots == 0
 
     def test_curves_survive_switching_the_scan_radio_to_sweep(self):
         pm = _make_pm(ug2_track_checked=True)
@@ -209,8 +195,8 @@ class TestTriodeConnectedScanSurvivesRearming(unittest.TestCase):
         # User arms the next run as a pentode sweep of the same tube.
         pm.w["ug2_track_radio"].isChecked.return_value = False
         for lines, dots in _render_both_modes(pm):
-            self.assertEqual(lines, expected)
-            self.assertEqual(dots, 0)
+            assert lines == expected
+            assert dots == 0
 
     def test_curves_survive_selecting_a_pentode_lamp_afterwards(self):
         """The other widget feeding the old fallback: the lamp selector."""
@@ -220,19 +206,19 @@ class TestTriodeConnectedScanSurvivesRearming(unittest.TestCase):
         pm.set_triode(False)
         pm.w["ug2_track_radio"].isChecked.return_value = False
         for lines, dots in _render_both_modes(pm):
-            self.assertEqual(lines, expected)
-            self.assertEqual(dots, 0)
+            assert lines == expected
+            assert dots == 0
 
     def test_without_the_record_the_radio_still_decides(self):
         """Fallback pin: before any scan the widgets are all there is."""
         pm = _make_pm(ug2_track_checked=True)
         pm.points, expected = _triode_connected_points()
         lines, dots = _render_both_modes(pm)[0]
-        self.assertEqual(lines, expected)
-        self.assertEqual(dots, 0)
+        assert lines == expected
+        assert dots == 0
 
 
-class TestPentodeScanSurvivesRearming(unittest.TestCase):
+class TestPentodeScanSurvivesRearming:
     """The twin case: a pentode scan must not collapse into Ug1-only
     curves when the next run is armed as triode-connected (Ug2 levels
     would merge into one zig-zag polyline per Ug1)."""
@@ -242,8 +228,8 @@ class TestPentodeScanSurvivesRearming(unittest.TestCase):
         pm.points, expected = _pentode_points()
         pm.set_scan_ug2_track(False)
         for lines, dots in _render_both_modes(pm):
-            self.assertEqual(lines, expected)
-            self.assertEqual(dots, 0)
+            assert lines == expected
+            assert dots == 0
 
     def test_curves_survive_switching_the_scan_radio_to_track(self):
         pm = _make_pm(ug2_track_checked=False)
@@ -252,8 +238,8 @@ class TestPentodeScanSurvivesRearming(unittest.TestCase):
         pm.render_2d_only()
         pm.w["ug2_track_radio"].isChecked.return_value = True
         for lines, dots in _render_both_modes(pm):
-            self.assertEqual(lines, expected)
-            self.assertEqual(dots, 0)
+            assert lines == expected
+            assert dots == 0
 
     def test_curves_survive_selecting_a_triode_lamp_afterwards(self):
         pm = _make_pm(ug2_track_checked=False)
@@ -261,11 +247,11 @@ class TestPentodeScanSurvivesRearming(unittest.TestCase):
         pm.set_scan_ug2_track(False)
         pm.set_triode(True)
         for lines, dots in _render_both_modes(pm):
-            self.assertEqual(lines, expected)
-            self.assertEqual(dots, 0)
+            assert lines == expected
+            assert dots == 0
 
 
-class TestOverlaySeriesFollowsItsOwnMode(unittest.TestCase):
+class TestOverlaySeriesFollowsItsOwnMode:
     """Twin surface: an overlay series is grouped by ITS recorded mode.
 
     Compare hands every overlay its own flag, so the lamp selector must
@@ -280,8 +266,8 @@ class TestOverlaySeriesFollowsItsOwnMode(unittest.TestCase):
         pm.series_labels = {1: "L1"}
         pm.series_ug2_track = {1: False}
         for lines, dots in _render_both_modes(pm):
-            self.assertEqual(lines, expected)
-            self.assertEqual(dots, 0)
+            assert lines == expected
+            assert dots == 0
 
     def test_pentode_overlay_keeps_its_ug2_colour_gradient(self):
         """Colour twin of the pin above: grouping alone cannot catch a
@@ -297,9 +283,8 @@ class TestOverlaySeriesFollowsItsOwnMode(unittest.TestCase):
         pm.w["ug2_mode_series"].isChecked.return_value = False  # colour mode
         pm.render_2d_only()
         colours = self._curve_colours(pm)
-        self.assertGreater(len(colours), 1,
-                           "all overlay curves share one colour — Ug2 "
-                           "normalisation lost its value range")
+        assert len(colours) > 1, (
+            "all overlay curves share one colour — Ug2 normalisation lost its value range")
 
     def _curve_colours(self, pm) -> set:
         """Pen colours of items that carry actual curve data.
@@ -324,11 +309,11 @@ class TestOverlaySeriesFollowsItsOwnMode(unittest.TestCase):
         pm.series_labels = {1: "L1"}
         pm.series_ug2_track = {1: True}
         lines, dots = _render_both_modes(pm)[0]
-        self.assertEqual(lines, len(_UG1_VALUES_V))
-        self.assertEqual(dots, 0)
+        assert lines == len(_UG1_VALUES_V)
+        assert dots == 0
 
 
-class TestIncrementalRenderFollowsData(unittest.TestCase):
+class TestIncrementalRenderFollowsData:
     """Live per-curve rendering during a scan reads the same verdict.
 
     It draws each finished curve as one polyline regardless of grouping,
@@ -351,10 +336,10 @@ class TestIncrementalRenderFollowsData(unittest.TestCase):
         for ug2 in (_UG2_LEVELS_V[0], _UG2_LEVELS_V[-1]):
             pm.current_curve_points = [p for p in pts
                                        if p["ug1"] == ug1 and p["ug2"] == ug2]
-            self.assertTrue(pm.current_curve_points)
+            assert pm.current_curve_points
             pm.render_curve_incremental({"ug1": ug1, "ug2": ug2})
             colours.append(self._last_pen_colour(pm))
-        self.assertNotEqual(colours[0], colours[1])
+        assert colours[0] != colours[1]
 
     def test_track_scan_curves_get_per_ug1_palette_colours(self):
         """Other end: a recorded track scan colours by Ug1, so two curves
@@ -369,10 +354,10 @@ class TestIncrementalRenderFollowsData(unittest.TestCase):
             pm.current_curve_points = curve
             pm.render_curve_incremental({"ug1": ug1, "ug2": curve[0]["ug2"]})
             colours.append(self._last_pen_colour(pm))
-        self.assertNotEqual(colours[0], colours[1])
+        assert colours[0] != colours[1]
 
 
-class TestSlicedSurfacesFollowTheData(unittest.TestCase):
+class TestSlicedSurfacesFollowTheData:
     """Heatmaps and the Curves tab keep their Ug2 slice/families after a
     triode lamp is picked.
 
@@ -385,7 +370,7 @@ class TestSlicedSurfacesFollowTheData(unittest.TestCase):
     """
 
     def _ug1_rows_of_contour(self, pm) -> int:
-        grid = pm.renderer._marker_contour._z_grid
+        grid = pm.renderer.maps[CURVE_IA].marker._z_grid
         return 0 if grid is None else grid.shape[0]
 
     def test_contour_stays_a_single_ug2_slice(self):
@@ -397,24 +382,24 @@ class TestSlicedSurfacesFollowTheData(unittest.TestCase):
         # A slice cannot hold every Ug1 the whole scan has: the lower
         # screen levels cut off earlier (fixture is guarded below).
         all_ug1 = len({p["ug1"] for p in pm.points})
-        self.assertGreater(sliced_rows, 0)
-        self.assertLess(sliced_rows, all_ug1)
+        assert sliced_rows > 0
+        assert sliced_rows < all_ug1
 
         pm.set_triode(True)          # user picks a triode lamp afterwards
         pm.render_slice_plots()
-        self.assertEqual(self._ug1_rows_of_contour(pm), sliced_rows)
+        assert self._ug1_rows_of_contour(pm) == sliced_rows
 
     def test_curves_tab_keeps_its_ug2_families(self):
         pm = _make_pm(ug2_track_checked=False)
         pm.points, _ = _pentode_points()
         pm.set_scan_ug2_track(False)
         pm.render_curves_only()
-        families = sorted(pm.renderer._ug2_curves_items)
-        self.assertEqual(len(families), len(_UG2_LEVELS_V))
+        families = sorted(pm.renderer.on_curves.by_screen)
+        assert len(families) == len(_UG2_LEVELS_V)
 
         pm.set_triode(True)
         pm.render_curves_only()
-        self.assertEqual(sorted(pm.renderer._ug2_curves_items), families)
+        assert sorted(pm.renderer.on_curves.by_screen) == families
 
     def test_true_triode_scan_still_uses_the_whole_set(self):
         """Other end: a recorded triode scan has no Ug2 axis to slice, so
@@ -424,15 +409,15 @@ class TestSlicedSurfacesFollowTheData(unittest.TestCase):
         pm.set_scan_ug2_track(True)
         pm.render_slice_plots()
         rows = self._ug1_rows_of_contour(pm)
-        self.assertEqual(rows, len({p["ug1"] for p in pm.points}))
+        assert rows == len({p["ug1"] for p in pm.points})
 
         pm.set_triode(False)
         pm.w["ug2_track_radio"].isChecked.return_value = False
         pm.render_slice_plots()
-        self.assertEqual(self._ug1_rows_of_contour(pm), rows)
+        assert self._ug1_rows_of_contour(pm) == rows
 
 
-class TestModeToggleIsStable(unittest.TestCase):
+class TestModeToggleIsStable:
     """Repeated Ug2 families ↔ colour switches must not degrade the plot:
     the mode is a drawing choice, the grouping is not part of it."""
 
@@ -443,9 +428,5 @@ class TestModeToggleIsStable(unittest.TestCase):
         counts = []
         for _ in range(3):
             counts.extend(_render_both_modes(pm))
-        self.assertEqual(len(set(counts)), 1, counts)
-        self.assertEqual(counts[0], (expected, 0))
-
-
-if __name__ == "__main__":
-    unittest.main()
+        assert len(set(counts)) == 1, counts
+        assert counts[0] == (expected, 0)

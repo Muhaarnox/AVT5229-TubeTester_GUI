@@ -11,6 +11,16 @@ from typing import Optional
 import numpy as np
 
 
+# A cell of no width at all is taken for one this wide.
+_LEAST_CELL = 1e-12
+
+
+def _beside_itself(axis: np.ndarray) -> np.ndarray:
+    """The axis of a lone row (column) laid beside itself: the values between
+    the two are the ones it has."""
+    return np.array([axis[0], axis[0] + 1.0])
+
+
 def interp_bilinear(z_grid: np.ndarray, x_vals: np.ndarray,
                     y_vals: np.ndarray, mx: float, my: float
                     ) -> Optional[float]:
@@ -27,15 +37,18 @@ def interp_bilinear(z_grid: np.ndarray, x_vals: np.ndarray,
 
     Returns:
         Interpolated value, or None if out of range or insufficient data.
+        A map of one row (or column) is read along it: the Gm map of a scan
+        with two grid levels is one row of cells between them.
     """
     if x_vals is None or y_vals is None or z_grid is None:
         return None
-    nx = len(x_vals)
-    ny = len(y_vals)
-    if nx < 2 or ny < 2:
+    if z_grid.size == 0 or z_grid.shape != (len(y_vals), len(x_vals)):
         return None
-    if z_grid.shape != (ny, nx):
-        return None
+    if len(y_vals) == 1:
+        z_grid, y_vals = np.repeat(z_grid, 2, axis=0), _beside_itself(y_vals)
+    if len(x_vals) == 1:
+        z_grid, x_vals = np.repeat(z_grid, 2, axis=1), _beside_itself(x_vals)
+    nx, ny = len(x_vals), len(y_vals)
 
     # Check bounds
     if mx < x_vals[0] or mx > x_vals[-1]:
@@ -61,32 +74,15 @@ def interp_bilinear(z_grid: np.ndarray, x_vals: np.ndarray,
     q01 = z_grid[iy + 1, ix]
     q11 = z_grid[iy + 1, ix + 1]
 
-    # If any corner is NaN, try nearest non-NaN
     corners = np.array([q00, q10, q01, q11])
     if np.any(np.isnan(corners)):
-        valid = corners[~np.isnan(corners)]
-        if len(valid) == 0:
-            return None
-        # Fallback: nearest valid corner
-        dx = (mx - x0) / max(x1 - x0, 1e-12)
-        dy = (my - y0) / max(y1 - y0, 1e-12)
-        # ML-141: distance from the query point (dx, dy) to each corner —
-        # the old formulas were inverted (q00 used the distance to q11
-        # etc.), so the fallback picked the FARTHEST valid corner.
-        # q00 sits at (0, 0), q10 at (1, 0), q01 at (0, 1), q11 at (1, 1).
-        dists = [
-            dx ** 2 + dy ** 2,                # q00: bottom-left  (0, 0)
-            (1 - dx) ** 2 + dy ** 2,          # q10: bottom-right (1, 0)
-            dx ** 2 + (1 - dy) ** 2,          # q01: top-left     (0, 1)
-            (1 - dx) ** 2 + (1 - dy) ** 2,    # q11: top-right    (1, 1)
-        ]
-        best_val = None
-        best_dist = float('inf')
-        for i, (c, d) in enumerate(zip(corners, dists)):
-            if not np.isnan(c) and d < best_dist:
-                best_dist = d
-                best_val = float(c)
-        return best_val
+        # beside a cell that was not measured: the nearest corner that was
+        dx = (mx - x0) / max(x1 - x0, _LEAST_CELL)
+        dy = (my - y0) / max(y1 - y0, _LEAST_CELL)
+        away = np.array([dx ** 2 + dy ** 2, (1 - dx) ** 2 + dy ** 2,
+                         dx ** 2 + (1 - dy) ** 2, (1 - dx) ** 2 + (1 - dy) ** 2])
+        nearest = int(np.argmin(np.where(np.isnan(corners), np.inf, away)))
+        return None if np.isnan(corners[nearest]) else float(corners[nearest])
 
     # Bilinear interpolation
     dx = (mx - x0) / (x1 - x0)

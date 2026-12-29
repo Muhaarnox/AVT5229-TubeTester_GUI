@@ -2,8 +2,8 @@
 
 Provides a visual marker (dot) that snaps to the nearest curve on the plot,
 crosshair lines, and a tooltip showing interpolated values. The marker
-slides along curves as the mouse moves horizontally, with click to switch
-curves and Ctrl+click to freeze/unfreeze.
+slides along curves as the mouse moves horizontally; a click switches
+curves.
 
 Pure data structures (CurveData, FIELDS_*, build_compare_curves, …) live
 in :mod:`lm19.curve_data`.
@@ -16,19 +16,20 @@ Usage:
 
 from __future__ import annotations
 
-from typing import Dict, List, Optional
+import math
+from html import escape
+from typing import Dict, List, Optional, Sequence
 
 import numpy as np
 import pyqtgraph as pg
-from PySide6.QtCore import Qt, QPointF
-from PySide6.QtWidgets import QLabel
+from PySide6.QtCore import QPointF, Qt
+from pyqtgraph.GraphicsScene.mouseEvents import MouseClickEvent
 
+from app.plot_tooltip import PointMark, place_under
+from i18n_setup import t
 from lm19.constants import EPS, MW_PER_W
-from lm19.curve_data import CurveData, FIELDS_2D
+from lm19.curve_data import CURVE_IG2, CURVE_UG2, FIELDS_2D, CurveData
 from lm19.label_formats import format_label
-from lm19.plot_style import (
-    COLOR_QPOINT, COLOR_TOOLTIP_BG, COLOR_TOOLTIP_BORDER, COLOR_ZONE,
-)
 
 
 class CurveMarker:
@@ -56,41 +57,8 @@ class CurveMarker:
         self._curves: List[CurveData] = []
         self._current_curve_idx: int = -1
         self._locked: bool = False
-        self._visible: bool = False
-        self._enabled: bool = True  # False → suppress all mouse handling
-
-        # --- Visual items (created once, survive reattach) ---
-        pen_cross = pg.mkPen(COLOR_ZONE, width=1,
-                             style=Qt.PenStyle.DashLine)
-        self._vline = pg.InfiniteLine(angle=90, movable=False, pen=pen_cross)
-        self._hline = pg.InfiniteLine(angle=0, movable=False, pen=pen_cross)
-        self._vline.setVisible(False)
-        self._hline.setVisible(False)
-        # High Z-values so crosshair/marker render on top of data curves
-        self._vline.setZValue(1000)
-        self._hline.setZValue(1000)
-
-        self._scatter = pg.ScatterPlotItem(
-            size=12, brush=pg.mkBrush(COLOR_QPOINT),
-            pen=pg.mkPen("w", width=2),
-        )
-        self._scatter.setVisible(False)
-        self._scatter.setZValue(1001)  # above crosshair
-
-        # Add items to plot
-        plot_widget.addItem(self._vline, ignoreBounds=True)
-        plot_widget.addItem(self._hline, ignoreBounds=True)
-        plot_widget.addItem(self._scatter, ignoreBounds=True)
-
-        # Tooltip label — child of viewport so it renders ON TOP of the scene
-        self._tooltip = QLabel(plot_widget.viewport())
-        self._tooltip.setStyleSheet(
-            f"background-color: {COLOR_TOOLTIP_BG};"
-            f" border: 1px solid {COLOR_TOOLTIP_BORDER};"
-            " padding: 4px; font-size: 11px;"
-        )
-        self._tooltip.setTextFormat(Qt.TextFormat.RichText)
-        self._tooltip.hide()
+        # (made once: it survives reattach)
+        self.mark = PointMark(plot_widget)
 
         # --- Connect signals once ---
         self._proxy = pg.SignalProxy(
@@ -110,46 +78,19 @@ class CurveMarker:
         Call this instead of creating a new CurveMarker to avoid
         accumulating signal connections.
         """
-        self._plot.addItem(self._vline, ignoreBounds=True)
-        self._plot.addItem(self._hline, ignoreBounds=True)
-        self._plot.addItem(self._scatter, ignoreBounds=True)
-        self._curves = []
-        self._current_curve_idx = -1
-        self._locked = False
-        self.hide()
+        self.mark.attach()
+        self.clear()
 
     def set_curves(self, curves: List[CurveData]) -> None:
         """Set new curve data. Resets current curve selection."""
         self._curves = curves
         self._current_curve_idx = -1
         self._locked = False
-        self.hide()
+        self.mark.hide()
 
     def clear(self) -> None:
         """Remove all curves and hide marker."""
-        self._curves = []
-        self._current_curve_idx = -1
-        self._locked = False
-        self.hide()
-
-    def hide(self) -> None:
-        """Hide all visual elements."""
-        self._visible = False
-        self._vline.setVisible(False)
-        self._hline.setVisible(False)
-        self._scatter.setVisible(False)
-        self._tooltip.hide()
-
-    def set_enabled(self, enabled: bool) -> None:
-        """Enable or disable mouse tracking.
-
-        When disabled, the marker ignores all mouse events and hides.
-        Use this to suppress the marker during live scanning so it
-        doesn't snap to partially-built curves.
-        """
-        self._enabled = enabled
-        if not enabled:
-            self.hide()
+        self.set_curves([])
 
     def set_fields(self, fields: Dict) -> None:
         """Change tooltip field configuration."""
@@ -159,82 +100,54 @@ class CurveMarker:
     # Internal: mouse handling
     # ------------------------------------------------------------------
 
-    def _on_mouse_move(self, evt) -> None:
+    def _on_mouse_move(self, evt: Sequence[QPointF]) -> None:
         """Track mouse: locked → slide along curve, free → snap to nearest."""
-        if not self._enabled or not self._curves:
+        if not self._curves:
             return
-
-        pos = evt[0]
-        if not self._plot.sceneBoundingRect().contains(pos):
+        at = place_under(self._plot, evt[0])
+        if at is None:
             if not self._locked:
-                self.hide()
+                self.mark.hide()
             return
-
-        vb = self._plot.getPlotItem().vb
-        mouse_point = vb.mapSceneToView(pos)
-        mx = mouse_point.x()
-        my = mouse_point.y()
-
+        x, y = at
         if self._locked and self._current_curve_idx >= 0:
-            # Locked: slide along the locked curve
-            curve = self._curves[self._current_curve_idx]
-            yi = self._interp_y(curve, mx)
-            if yi is None:
-                return  # outside X range — keep last position
-            self._show_at(mx, yi, curve, vb)
-        else:
-            # Free: snap to nearest curve
-            best_idx = self._find_nearest_curve(mx, my)
-            if best_idx < 0:
-                self.hide()
-                return
-            self._current_curve_idx = best_idx
-            curve = self._curves[best_idx]
-            yi = self._interp_y(curve, mx)
-            if yi is None:
-                self.hide()
-                return
-            self._show_at(mx, yi, curve, vb)
+            # Locked: slide along the locked curve; outside its X range the
+            # mark keeps its last position
+            self._show_on(self._current_curve_idx, x)
+            return
+        # Free: snap to nearest curve
+        nearest = self._find_nearest_curve(x, y)
+        if nearest >= 0:
+            self._current_curve_idx = nearest
+        if nearest < 0 or not self._show_on(nearest, x):
+            self.mark.hide()
 
-    def _on_mouse_click(self, evt) -> None:
+    def _on_mouse_click(self, evt: MouseClickEvent) -> None:
         """Left click: lock to curve / cycle through overlapping curves.
 
         Lock only activates when the click is close to the nearest curve
         (within _lock_px pixels).
         """
-        if not self._enabled or not self._curves:
+        if not self._curves or evt.button() != Qt.MouseButton.LeftButton:
             return
-        if evt.button() != Qt.MouseButton.LeftButton:
+        at = place_under(self._plot, evt.scenePos())
+        if at is None:
             return
-
-        pos = evt.scenePos()
-        if not self._plot.sceneBoundingRect().contains(pos):
-            return
-
-        vb = self._plot.getPlotItem().vb
-        mouse_point = vb.mapSceneToView(pos)
-        mx = mouse_point.x()
-        my = mouse_point.y()
-
+        x, y = at
+        current = self._current_curve_idx
         if self._locked:
-            if self._is_near_curve(mx, my, self._current_curve_idx):
-                # Click near locked curve → cycle to next curve at this X
-                next_idx = self._find_next_curve(mx, my, self._current_curve_idx)
-                if next_idx >= 0 and next_idx != self._current_curve_idx:
-                    self._current_curve_idx = next_idx
-                    curve = self._curves[next_idx]
-                    yi = self._interp_y(curve, mx)
-                    if yi is not None:
-                        self._show_at(mx, yi, curve, vb)
-                else:
-                    # Only one curve here → unlock
-                    self._locked = False
-            else:
-                # Click away from curve → unlock
+            # Near the locked curve → the next one at this X; away from it, or
+            # with no other curve there → unlock
+            following = (self._find_next_curve(x, y, current)
+                         if self._is_near_curve(x, y, current) else -1)
+            if following in (-1, current):
                 self._locked = False
-        elif self._visible and self._current_curve_idx >= 0:
+            else:
+                self._current_curve_idx = following
+                self._show_on(following, x)
+        elif self.mark.visible and current >= 0:
             # Free → lock only if click is close to the current curve
-            if self._is_near_curve(mx, my, self._current_curve_idx):
+            if self._is_near_curve(x, y, current):
                 self._locked = True
 
     # ------------------------------------------------------------------
@@ -256,14 +169,16 @@ class CurveMarker:
 
     @staticmethod
     def _interp_y(curve: CurveData, x_val: float) -> Optional[float]:
-        """Interpolate Y value on curve at given X. Returns None if out of range."""
+        """Interpolate Y value on curve at given X. Returns None if out of range
+        and in a gap of the curve."""
         xarr = curve.x
         yarr = curve.y
         if len(xarr) < 2:
             return None
         if x_val < xarr[0] or x_val > xarr[-1]:
             return None
-        return float(np.interp(x_val, xarr, yarr))
+        value = float(np.interp(x_val, xarr, yarr))
+        return value if math.isfinite(value) else None
 
     def _find_nearest_curve(self, mx: float, my: float) -> int:
         """Find curve index nearest to (mx, my) by normalized 2D distance."""
@@ -287,7 +202,7 @@ class CurveMarker:
                 if len(curve.x) == 0:
                     continue
                 dists = ((curve.x - mx) / x_range) ** 2 + ((curve.y - my) / y_range) ** 2
-                min_d = float(np.min(dists))
+                min_d = float(np.min(dists, initial=math.inf, where=np.isfinite(dists)))
                 if min_d < best_dist:
                     best_dist = min_d
                     best_idx = idx
@@ -324,84 +239,49 @@ class CurveMarker:
     # Internal: display
     # ------------------------------------------------------------------
 
-    def _show_at(self, x: float, y: float, curve: CurveData, vb) -> None:
-        """Position crosshair, marker and tooltip at (x, y)."""
-        self._vline.setPos(x)
-        self._hline.setPos(y)
-        self._vline.setVisible(True)
-        self._hline.setVisible(True)
+    def _show_on(self, curve_idx: int, x: float) -> bool:
+        """Mark the point of a curve at *x*; False — it has none there."""
+        curve = self._curves[curve_idx]
+        y = self._interp_y(curve, x)
+        if y is None:
+            return False
+        self._show_at(x, y, curve)
+        return True
 
-        self._scatter.setData([x], [y])
-        self._scatter.setVisible(True)
+    def _show_at(self, x: float, y: float, curve: CurveData) -> None:
+        """Mark the point (x, y) of a curve and say what is read there."""
+        self.mark.show_at(x, y, "<br>".join(self._said_of(x, y, curve)))
 
-        # Build tooltip text
+    def _said_of(self, x: float, y: float, curve: CurveData) -> List[str]:
+        """The lines of the hint: the source of the curve, the two quantities of
+        the axes, those the curve carries along, the powers."""
         f = self._fields
-        x_str = f"{f['x_name']}: {x:{f['x_fmt']}} {f['x_unit']}"
-        y_str = f"{f['y_name']}: {y:{f['y_fmt']}} {f['y_unit']}"
-
-        lines = []
-        # Line 1: source name (if any)
-        if curve.label:
-            lines.append(f"<b>{curve.label}</b>")
-        # Line 2: primary values (Y, X)
-        lines.append(f"{y_str} &nbsp; {x_str}")
-        # Line 3+: extra interpolated fields (Ug1, Ug2, Ig2, etc.)
-        extra_parts = []
-        for ef in f.get("extra", []):
-            arr = curve.extra.get(ef["key"])
-            if arr is not None and len(arr) == len(curve.x):
-                ev = self._interp_y(
-                    CurveData(x=curve.x, y=arr), x
-                )
-                if ev is not None:
-                    extra_parts.append(f"{ef['name']}: {ev:{ef['fmt']}} {ef['unit']}")
-        if extra_parts:
-            lines.append(" &nbsp; ".join(extra_parts))
-
-        # Pa = Ua * Ia / MW_PER_W (for 2D/Compare where x=Ua, y=Ia)
+        lines = [f"<b>{escape(curve.label)}</b>"] if curve.label else []
+        lines.append(f"{f['y_name']}: {y:{f['y_fmt']}} {f['y_unit']} &nbsp; "
+                     f"{f['x_name']}: {x:{f['x_fmt']}} {f['x_unit']}")
+        carried = [(ef, self._carried(curve, ef["key"], x)) for ef in f.get("extra", [])]
+        extra = [f"{ef['name']}: {ef['fmt'](value) if callable(ef['fmt']) else format(value, ef['fmt'])} {ef['unit']}"
+                 for ef, value in carried if value is not None]
+        if extra:
+            lines.append(" &nbsp; ".join(extra))
         if f.get("show_pa"):
-            pa = x * y / MW_PER_W
-            pa_pg2 = format_label("pa", pa)
-            # Pg2 = Ug2 * Ig2 / MW_PER_W (if both arrays present)
-            ug2_arr = curve.extra.get("Ug2")
-            ig2_arr = curve.extra.get("Ig2")
-            if (ug2_arr is not None and ig2_arr is not None
-                    and len(ug2_arr) == len(curve.x)
-                    and len(ig2_arr) == len(curve.x)):
-                ug2_v = self._interp_y(CurveData(x=curve.x, y=ug2_arr), x)
-                ig2_v = self._interp_y(CurveData(x=curve.x, y=ig2_arr), x)
-                if ug2_v is not None and ig2_v is not None and ug2_v > 0:
-                    pg2 = ug2_v * ig2_v / MW_PER_W
-                    pa_pg2 += " &nbsp; " + format_label("pg2", pg2)
-            lines.append(pa_pg2)
-
+            lines.append(self._powers(x, y, curve))
         if self._locked:
-            lines.append("<i>locked</i>")
+            lines.append(f"<i>{t('plot.Marker_held')}</i>")
+        return lines
 
-        self._tooltip.setText("<br>".join(lines))
-        self._tooltip.adjustSize()
+    def _carried(self, curve: CurveData, key: str, x: float) -> Optional[float]:
+        """A quantity the curve carries along, read at *x*."""
+        values = curve.extra.get(key)
+        if values is None or len(values) != len(curve.x):
+            return None
+        return self._interp_y(CurveData(x=curve.x, y=values), x)
 
-        # Position tooltip near the marker point
-        # Convert data coords → scene coords → viewport (widget) coords
-        scene_pos = vb.mapViewToScene(QPointF(x, y))
-        widget_pos = self._plot.mapFromScene(scene_pos)
-        tip_x = widget_pos.x() + 18
-        tip_y = widget_pos.y() - 10
-
-        # Keep tooltip inside viewport bounds
-        vp_rect = self._plot.viewport().rect()
-        tw = self._tooltip.width()
-        th = self._tooltip.height()
-        if tip_x + tw > vp_rect.width():
-            tip_x = widget_pos.x() - tw - 10
-        if tip_x < 5:
-            tip_x = 5
-        if tip_y + th > vp_rect.height():
-            tip_y = vp_rect.height() - th - 5
-        if tip_y < 0:
-            tip_y = 5
-
-        self._tooltip.move(int(tip_x), int(tip_y))
-        self._tooltip.raise_()
-        self._tooltip.show()
-        self._visible = True
+    def _powers(self, ua: float, ia: float, curve: CurveData) -> str:
+        """The anode power (for 2D/Compare, where x=Ua, y=Ia) and, with the
+        screen of the curve known, that of the screen."""
+        said = format_label("pa", ua * ia / MW_PER_W)
+        ug2, ig2 = (self._carried(curve, key, ua) for key in (CURVE_UG2, CURVE_IG2))
+        if ug2 is not None and ig2 is not None and ug2 > 0:
+            said += " &nbsp; " + format_label("pg2", ug2 * ig2 / MW_PER_W)
+        return said

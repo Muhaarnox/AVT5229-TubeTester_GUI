@@ -6,25 +6,25 @@ round-trip behavior.
 
 These tests are designed to catch errors during pin renaming /
 unification across models (Koren, Dempwolf, Reefman).
-
-Run:  py -m pytest tests/test_spice_subcircuit_validity.py -v
 """
 
+import dataclasses
 import re
-import sys
-from pathlib import Path
 
 import numpy as np
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-
-from lm19.spice_export import (
-    fit_and_export_spice,
-    _generate_triode_subcircuit,
+from lm19.dempwolf import load_dempwolf_model
+from lm19.ltspice_verify import subckt_pin_count
+from lm19.reefman import load_reefman_model
+from lm19.spice_export import export_spice_from_model, fit_and_export_spice, has_a_screen_pin
+from lm19.spice_export._common import SubcircuitFile
+from lm19.spice_export.koren import (
     _generate_pentode_subcircuit,
+    _generate_triode_subcircuit,
 )
-from lm19.tube_sim import quick_pentode, quick_triode
+from lm19.tube_params import KorenParams
+from lm19.tube_sim import load_model, quick_pentode, quick_triode
 from lm19.constants import (
     TOPOLOGY_PENTODE,
     TOPOLOGY_TRIODE,
@@ -34,6 +34,12 @@ from lm19.tube_model_base import (
     MODEL_TYPE_KOREN,
     MODEL_TYPE_REEFMAN,
 )
+
+_A_TRIODE = KorenParams(mu=100, ex=1.4, kg1=1060, kp=600, kvb=300)
+_ITS_FILE = SubcircuitFile("T", "T", rms_error=0.5, max_error=1.0, n_points=50, backend="test")
+_A_PENTODE = KorenParams(mu=8, ex=1.35, kg1=890, kp=60, kvb=24, kg2=4200)
+_FILE_OF_A_PENTODE = SubcircuitFile(
+    "T", "T", rms_error=5.0, max_error=15.0, n_points=30, backend="test")
 
 
 # ---------------------------------------------------------------------------
@@ -67,23 +73,6 @@ def _parse_subckt(content: str):
     v_refs = set(re.findall(r"V\((\w+),(\w+)\)", content))
 
     return pins, v_refs
-
-
-def _get_internal_nodes(content: str) -> set:
-    """Extract internal node numbers from E/RE statements (e.g. E1 7 0)."""
-    nodes = set()
-    for line in content.splitlines():
-        stripped = line.strip()
-        if not stripped or stripped.startswith(";") or stripped.startswith("*"):
-            continue
-        if stripped.startswith("+"):
-            continue
-        # Match patterns like "E1 7 0", "RE1 7 0", "E2 8 0"
-        m = re.match(r"(?:E|RE)\w*\s+(\w+)\s+(\w+)", stripped)
-        if m:
-            nodes.add(m.group(1))
-            nodes.add(m.group(2))
-    return nodes
 
 
 # ---------------------------------------------------------------------------
@@ -132,15 +121,11 @@ class TestVoltageRefValidity:
         )
 
     def test_koren_triode_vrefs(self):
-        content = _generate_triode_subcircuit(
-            "TEST", "TEST", 100, 1.4, 1060, 600, 300,
-            0.5, 1.0, 50, "test")
+        content = _generate_triode_subcircuit(_ITS_FILE, _A_TRIODE)
         self._check_vrefs(content, "Koren triode")
 
     def test_koren_pentode_vrefs(self):
-        content = _generate_pentode_subcircuit(
-            "TEST", "TEST", 8, 1.35, 890, 60, 24, 4200,
-            5.0, 15.0, 30, "test")
+        content = _generate_pentode_subcircuit(_FILE_OF_A_PENTODE, _A_PENTODE)
         self._check_vrefs(content, "Koren pentode")
 
     def test_dempwolf_pentode_vrefs(self, tmp_path, pentode_points):
@@ -172,33 +157,28 @@ class TestVoltageRefValidity:
 # 2. Pin order uniformity — all models must use the same pin convention
 # ---------------------------------------------------------------------------
 
-# Expected pin conventions (will enforce after unification):
+def _a_reefman_said_to_be_a_triode(tube):
+    return dataclasses.replace(load_reefman_model(tube), topology=TOPOLOGY_TRIODE)
+
+
 TRIODE_PINS = {"A", "G", "K"}
 PENTODE_PINS = {"A", "G", "K", "G2"}
 
 
 class TestPinUniformity:
-    """All models should use the same pin naming convention.
-
-    After unification:
+    """Every model names its pins the same way, so one symbol and one
+    schematic take the file of any of them:
       triode  → A G K
       pentode → A G K G2
-
-    Before unification, Dempwolf/Reefman use numbered pins (1 2 3 4),
-    so these tests are expected to FAIL until the code is updated.
     """
 
     def test_koren_triode_pins(self):
-        content = _generate_triode_subcircuit(
-            "T", "T", 100, 1.4, 1060, 600, 300,
-            0.5, 1.0, 50, "test")
+        content = _generate_triode_subcircuit(_ITS_FILE, _A_TRIODE)
         pins, _ = _parse_subckt(content)
         assert set(pins) == TRIODE_PINS, f"Koren triode pins: {pins}"
 
     def test_koren_pentode_pins(self):
-        content = _generate_pentode_subcircuit(
-            "T", "T", 8, 1.35, 890, 60, 24, 4200,
-            5.0, 15.0, 30, "test")
+        content = _generate_pentode_subcircuit(_FILE_OF_A_PENTODE, _A_PENTODE)
         pins, _ = _parse_subckt(content)
         assert set(pins) == PENTODE_PINS, f"Koren pentode pins: {pins}"
 
@@ -225,6 +205,19 @@ class TestPinUniformity:
             topology=TOPOLOGY_PENTODE, model_type=MODEL_TYPE_REEFMAN)
         pins, _ = _parse_subckt(out.read_text(encoding="utf-8"))
         assert set(pins) == PENTODE_PINS, f"Reefman pentode pins: {pins}"
+
+    @pytest.mark.parametrize("load, tube, of_a_pentode", [
+        (load_model, "12AX7", False), (load_model, "EL84", True),
+        (load_dempwolf_model, "12AX7", False), (load_dempwolf_model, "6L6", True),
+        (load_reefman_model, "EL84", True), (_a_reefman_said_to_be_a_triode, "EL84", True)])
+    def test_the_file_of_a_model_has_the_pins_it_is_said_to_have(
+            self, tmp_path, load, tube, of_a_pentode):
+        """Asked before it is written: one symbol in the schematic stands for
+        both tubes of a pair."""
+        model, out = load(tube), tmp_path / "x.sub"
+        export_spice_from_model(str(out), model)
+        assert has_a_screen_pin(model.model_type, model.topology) is of_a_pentode
+        assert subckt_pin_count(out) == 3 + of_a_pentode
 
 
 # ---------------------------------------------------------------------------
@@ -281,7 +274,8 @@ class TestKorenRoundTrip:
                               result.params["kp"], result.params["kvb"])
 
         # Should be identical (same params, just parsed back)
-        np.testing.assert_allclose(ia_python, ia_result, atol=1e-9,
+        # the file carries four decimals of each number
+        np.testing.assert_allclose(ia_python, ia_result, rtol=5e-4, atol=1e-9,
                                    err_msg="Triode round-trip param mismatch")
 
     def test_pentode_round_trip(self, tmp_path, pentode_points):
@@ -370,15 +364,11 @@ class TestNetlistConnections:
         )
 
     def test_koren_triode_connections(self):
-        content = _generate_triode_subcircuit(
-            "T", "T", 100, 1.4, 1060, 600, 300,
-            0.5, 1.0, 50, "test")
+        content = _generate_triode_subcircuit(_ITS_FILE, _A_TRIODE)
         self._check_connections(content, "Koren triode")
 
     def test_koren_pentode_connections(self):
-        content = _generate_pentode_subcircuit(
-            "T", "T", 8, 1.35, 890, 60, 24, 4200,
-            5.0, 15.0, 30, "test")
+        content = _generate_pentode_subcircuit(_FILE_OF_A_PENTODE, _A_PENTODE)
         self._check_connections(content, "Koren pentode")
 
     def test_dempwolf_pentode_connections(self, tmp_path, pentode_points):

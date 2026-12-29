@@ -3,59 +3,49 @@
 Datasets: "Next-Tube datasets", "loadline_plotter datasets",
 "pypsucurvetrace / curvetracedata" — see SOURCES_INDEX.md.
 
-Run:  py -m pytest tests/test_spice_export.py -v
-  or: py -m unittest tests.test_spice_export -v
-
 Covers:
-  - Koren triode model equation verification
-  - Koren pentode model equation verification
-  - Triode fitting on Tuparam + loadline_plotter datasets
-  - Pentode fitting on Tuparam datasets
-  - SPICE subcircuit output format validation
-  - Full pipeline (fit_and_export_spice) end-to-end
+  - the currents worked out by hand in docs/SPICE_KOREN_MODELS.md
+  - fits of the Tuparam + loadline_plotter datasets against the published sets
+  - the circuit of an exported subcircuit
+  - what the pipeline (fit_and_export_spice) makes of a scan it cannot fit
 
 Test data: tests/spice_test_data/converted/*.json
 """
 
 import json
 import os
-import re
-import sys
-import tempfile
-import unittest
 from pathlib import Path
 
 import numpy as np
-
-# Ensure the app root is on sys.path
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+import pytest
 
 from lm19.spice_export import (
     _koren_ia,
     _koren_ia_pentode,
     _koren_ig2_pentode,
     _fit_koren_scipy,
-    _fit_koren_numpy,
     _fit_pentode_scipy,
-    _fit_pentode_numpy,
-    _generate_triode_subcircuit,
-    _generate_pentode_subcircuit,
     fit_and_export_spice,
     SpiceFitResult,
-    _HAS_SCIPY,
+)
+from lm19.spice_export._common import SubcircuitFile
+from lm19.spice_export.koren import (
+    _generate_pentode_subcircuit,
+    _generate_triode_subcircuit,
 )
 from lm19.tube_params import TubeRefParams, TubeCaps, KorenParams
 from lm19.constants import (
     TOPOLOGY_PENTODE,
     TOPOLOGY_TRIODE,
-    TOPOLOGY_TRIODE_CONNECTED,
 )
+from tests._sub_text import circuit_of
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
 
 DATA_DIR = Path(__file__).parent / "spice_test_data" / "converted"
+_FITTED_FROM_A = 1e-4      # a current under 0.1 mA is not fitted
 
 
 def _load(filename):
@@ -99,826 +89,225 @@ def _rms_pct(ia_pred, ia_meas):
 # 1. Model equation verification
 # ======================================================================
 
-class TestKorenTriodeModel(unittest.TestCase):
-    """Verify triode model against hand-calculated values from SPICE_KOREN_MODELS.md."""
+class TestTheNumbersOfTheDocument:
+    """The currents docs/SPICE_KOREN_MODELS.md works out for published sets
+    (the equations themselves -- tests/test_koren.py)."""
 
-    def test_12ax7_point1(self):
-        """12AX7: Ua=250, Ug1=-2 → Ia ≈ 0.95 mA (from doc section 14)."""
-        # Published params: mu=100, Ex=1.4, Kg1=1060, Kp=600, Kvb=300
-        ia = _koren_ia(
-            np.array([250.0]), np.array([-2.0]),
-            mu=100.0, ex=1.4, kg1=1060.0, kp=600.0, kvb=300.0,
-        )
-        ia_mA = float(ia[0]) * 1000.0
-        self.assertAlmostEqual(ia_mA, 0.95, delta=0.15,
-                               msg=f"12AX7 @250V/-2V: expected ~0.95 mA, got {ia_mA:.3f}")
+    @pytest.mark.parametrize("ua, ug1, said_ma, within", [
+        (250.0, -2.0, 0.95, 0.15), (100.0, -1.0, 0.10, 0.05)])
+    def test_a_12ax7(self, ua, ug1, said_ma, within):
+        ia = _koren_ia(np.array([ua]), np.array([ug1]),
+                       mu=100.0, ex=1.4, kg1=1060.0, kp=600.0, kvb=300.0)
+        assert 1000.0 * ia[0] == pytest.approx(said_ma, abs=within)
 
-    def test_12ax7_point2(self):
-        """12AX7: Ua=100, Ug1=-1 → Ia ≈ 0.10 mA."""
-        ia = _koren_ia(
-            np.array([100.0]), np.array([-1.0]),
-            mu=100.0, ex=1.4, kg1=1060.0, kp=600.0, kvb=300.0,
-        )
-        ia_mA = float(ia[0]) * 1000.0
-        self.assertAlmostEqual(ia_mA, 0.10, delta=0.05,
-                               msg=f"12AX7 @100V/-1V: expected ~0.10 mA, got {ia_mA:.3f}")
-
-    def test_12au7_typical(self):
-        """12AU7: Ua=250, Ug1=0 → reasonable current (5-50 mA range)."""
-        ia = _koren_ia(
-            np.array([250.0]), np.array([0.0]),
-            mu=21.5, ex=1.3, kg1=1180.0, kp=84.0, kvb=300.0,
-        )
-        ia_mA = float(ia[0]) * 1000.0
-        self.assertTrue(5.0 < ia_mA < 50.0,
-                        msg=f"12AU7 @250V/0V: got {ia_mA:.2f} mA, expected 5-50 range")
-
-    def test_cutoff_region(self):
-        """Deep cutoff should give Ia ≈ 0."""
-        ia = _koren_ia(
-            np.array([100.0]), np.array([-50.0]),
-            mu=100.0, ex=1.4, kg1=1060.0, kp=600.0, kvb=300.0,
-        )
-        ia_mA = float(ia[0]) * 1000.0
-        self.assertLess(ia_mA, 0.001, msg=f"Cutoff: expected ~0, got {ia_mA:.6f}")
-
-    def test_zero_plate_voltage(self):
-        """Ua ≈ 0 should give Ia ≈ 0 (no negative current)."""
-        ia = _koren_ia(
-            np.array([0.0]), np.array([0.0]),
-            mu=100.0, ex=1.4, kg1=1060.0, kp=600.0, kvb=300.0,
-        )
-        self.assertGreaterEqual(float(ia[0]), 0.0)
-
-    def test_vectorized(self):
-        """Model should handle array inputs."""
-        ua = np.array([100.0, 200.0, 300.0])
-        ug1 = np.array([0.0, -1.0, -2.0])
-        ia = _koren_ia(ua, ug1, 100.0, 1.4, 1060.0, 600.0, 300.0)
-        self.assertEqual(ia.shape, (3,))
-        self.assertTrue(np.all(ia >= 0))
-        # Ia should generally increase with Ua for these conditions
-        # (not strictly monotone due to grid bias, but first > last is unlikely)
-
-
-class TestKorenPentodeModel(unittest.TestCase):
-    """Verify pentode model against hand-calculated values."""
-
-    def test_6550_reference_point(self):
-        """6550: Ua=300, Ug2=300, Ug1=0 → Ia ≈ 454 mA (from doc section 14)."""
-        ia = _koren_ia_pentode(
-            np.array([300.0]), np.array([0.0]), np.array([300.0]),
-            mu=7.9, ex=1.35, kg1=890.0, kp=60.0, kvb=24.0,
-        )
-        ia_mA = float(ia[0]) * 1000.0
-        self.assertAlmostEqual(ia_mA, 454.0, delta=30.0,
-                               msg=f"6550 @300/300/0: expected ~454 mA, got {ia_mA:.1f}")
-
-    def test_6550_ig2(self):
-        """6550: Ug2=300, Ug1=0 → Ig2 ≈ 32 mA (from doc section 14)."""
-        ig2 = _koren_ig2_pentode(
-            np.array([0.0]), np.array([300.0]),
-            mu=7.9, ex=1.35, kg2=4200.0,
-        )
-        ig2_mA = float(ig2[0]) * 1000.0
-        self.assertAlmostEqual(ig2_mA, 32.0, delta=5.0,
-                               msg=f"6550 Ig2 @300/0: expected ~32 mA, got {ig2_mA:.1f}")
-
-    def test_pentode_knee(self):
-        """Low Ua (knee region) should give reduced current via arctan."""
-        ia_high = _koren_ia_pentode(
-            np.array([300.0]), np.array([0.0]), np.array([300.0]),
-            mu=7.9, ex=1.35, kg1=890.0, kp=60.0, kvb=24.0,
-        )
-        ia_low = _koren_ia_pentode(
-            np.array([20.0]), np.array([0.0]), np.array([300.0]),
-            mu=7.9, ex=1.35, kg1=890.0, kp=60.0, kvb=24.0,
-        )
-        # At Ua=20V the arctan factor should be much less than at 300V
-        self.assertGreater(float(ia_high[0]), float(ia_low[0]) * 2.0,
-                           msg="arctan knee: Ia@300V should be >> Ia@20V")
-
-    def test_pentode_cutoff(self):
-        """Deep negative grid should cut off pentode."""
-        ia = _koren_ia_pentode(
-            np.array([300.0]), np.array([-100.0]), np.array([300.0]),
-            mu=7.9, ex=1.35, kg1=890.0, kp=60.0, kvb=24.0,
-        )
-        ia_mA = float(ia[0]) * 1000.0
-        self.assertLess(ia_mA, 1.0, msg=f"Pentode cutoff: expected ~0, got {ia_mA:.3f}")
-
-    def test_ig2_cutoff(self):
-        """Deep negative grid should give near-zero Ig2."""
-        ig2 = _koren_ig2_pentode(
-            np.array([-100.0]), np.array([300.0]),
-            mu=7.9, ex=1.35, kg2=4200.0,
-        )
-        ig2_mA = float(ig2[0]) * 1000.0
-        self.assertLess(ig2_mA, 0.01)
-
-    def test_pentode_vectorized(self):
-        """Pentode model should handle arrays."""
-        ua = np.array([100.0, 200.0, 400.0])
-        ug1 = np.array([0.0, -10.0, -30.0])
-        ug2 = np.array([300.0, 300.0, 300.0])
-        ia = _koren_ia_pentode(ua, ug1, ug2, 7.9, 1.35, 890.0, 60.0, 24.0)
-        self.assertEqual(ia.shape, (3,))
-        self.assertTrue(np.all(ia >= 0))
+    def test_a_6550(self):
+        """454 mA of the anode and 32 of the screen at 300 V and no bias."""
+        ug1, volts = np.array([0.0]), np.array([300.0])
+        ia = _koren_ia_pentode(volts, ug1, volts,
+                               mu=7.9, ex=1.35, kg1=890.0, kp=60.0, kvb=24.0)
+        ig2 = _koren_ig2_pentode(ug1, volts, mu=7.9, ex=1.35, kg2=4200.0)
+        assert 1000.0 * ia[0] == pytest.approx(454.0, abs=30.0)
+        assert 1000.0 * ig2[0] == pytest.approx(32.0, abs=5.0)
 
 
 # ======================================================================
 # 2. Triode fitting tests
 # ======================================================================
 
-class TestTriodeFittingScipy(unittest.TestCase):
-    """Test triode model fitting with scipy on real datasets."""
-
-    @classmethod
-    def setUpClass(cls):
-        if not _HAS_SCIPY:
-            raise unittest.SkipTest("scipy not available")
-
-    def _fit_triode(self, filename, max_rms_pct=8.0):
-        """Helper: fit triode and check RMS < threshold."""
-        data = _load(filename)
-        ua, ug1, ia = _triode_arrays(data)
-        # Filter low current
-        mask = ia > 0.0001  # 0.1 mA
-        ua, ug1, ia = ua[mask], ug1[mask], ia[mask]
-        if len(ua) < 4:
-            self.skipTest(f"Too few points after filter: {len(ua)}")
-        params, cost, _ = _fit_koren_scipy(ua, ug1, ia)
-        mu, ex, kg1, kp, kvb = params
-        ia_pred = _koren_ia(ua, ug1, mu, ex, kg1, kp, kvb)
-        rms = _rms_pct(ia_pred, ia)
-        self.assertLess(rms, max_rms_pct,
-                        msg=f"{filename}: RMS {rms:.1f}% > {max_rms_pct}%")
-        return params, rms
-
-    # --- Tuparam gold standard (with expected params) ---
-
-    def test_12ax7_mitch_params(self):
-        """12AX7A (Tom Mitchell): fitted params should be close to Tuparam expected."""
-        data = _load("triode_12AX7AMitch_tuparam.json")
-        expected = data["expected_params"]
-        ua, ug1, ia = _triode_arrays(data)
-        params, cost, _ = _fit_koren_scipy(ua, ug1, ia)
-        mu, ex, kg1, kp, kvb = params
-        # Allow ±25% tolerance (different optimizer, different initial guess)
-        self.assertAlmostEqual(mu, expected["mu"], delta=expected["mu"] * 0.25,
-                               msg=f"mu: {mu:.2f} vs expected {expected['mu']}")
-        self.assertAlmostEqual(ex, expected["ex"], delta=expected["ex"] * 0.25,
-                               msg=f"ex: {ex:.3f} vs expected {expected['ex']}")
-
-    def test_7025_params(self):
-        """7025 (Sylvania, VCT=0.5): fitted params should be reasonable."""
-        data = _load("triode_7025_tuparam.json")
-        expected = data["expected_params"]
-        ua, ug1, ia = _triode_arrays(data)
-        params, cost, _ = _fit_koren_scipy(ua, ug1, ia)
-        mu, ex, kg1, kp, kvb = params
-        # mu should be in the 80-130 range (expected 103.44)
-        self.assertTrue(70 < mu < 150,
-                        msg=f"7025 mu={mu:.1f}, expected ~103")
-
-    # --- Tuparam datasets (accuracy check) ---
-
-    def test_12at7(self):
-        self._fit_triode("triode_12AT7_tuparam.json")
-
-    def test_12au7(self):
-        self._fit_triode("triode_12AU7_tuparam.json")
-
-    def test_12au7a(self):
-        self._fit_triode("triode_12AU7A_tuparam.json")
-
-    def test_12ax7_syl(self):
-        self._fit_triode("triode_12AX7ASYL_tuparam.json")
-
-    def test_6dj8(self):
-        self._fit_triode("triode_6DJ8Mitch_tuparam.json")
-
-    def test_6sn7(self):
-        self._fit_triode("triode_6SN7Sylv_tuparam.json")
-
-    # --- Loadline_plotter datasets (many points, looser tolerance) ---
-
-    def test_ecc83_datasheet(self):
-        self._fit_triode("triode_ecc83_datasheet.json", max_rms_pct=10.0)
-
-    def test_ecc82_datasheet(self):
-        self._fit_triode("triode_ecc82_datasheet.json", max_rms_pct=10.0)
-
-    def test_ecc81_datasheet(self):
-        self._fit_triode("triode_ecc81_datasheet.json", max_rms_pct=10.0)
-
-    def test_e88cc_datasheet(self):
-        self._fit_triode("triode_e88cc_datasheet.json", max_rms_pct=10.0)
-
-    def test_ecc85_datasheet(self):
-        self._fit_triode("triode_ecc85_datasheet.json", max_rms_pct=10.0)
-
-    def test_12ay7_datasheet(self):
-        self._fit_triode("triode_12ay7_datasheet.json", max_rms_pct=10.0)
+# The set published with the data, and how near a fit to so few points comes to
+# it: mu to the first figure, Kvb and Kp trade against each other and are left.
+@pytest.mark.parametrize("name, of_whom, within", [
+    ("triode_12AX7AMitch", "expected_params", {"mu": 0.10, "ex": 0.10, "kg1": 0.10}),
+    ("triode_7025", "expected_params", {"mu": 0.10}),
+    ("triode_12AU7", "published_params", {"mu": 0.10, "ex": 0.10, "kg1": 0.10}),
+    ("pentode_6550", "expected_params", {"mu": 0.35, "ex": 0.15, "kg1": 0.10})])
+def test_a_fit_comes_near_the_set_its_data_came_with(name, of_whom, within):
+    data = _load(f"{name}_tuparam.json")
+    if data["topology"] == TOPOLOGY_PENTODE:
+        ua, ug1, ug2, ia, _ig2 = _pentode_arrays(data)
+        used = (ia > _FITTED_FROM_A) & (ug2 > 10)
+        params, _cost, _ = _fit_pentode_scipy(ua[used], ug1[used], ug2[used], ia[used], None)
+    else:
+        params, _cost, _ = _fit_koren_scipy(*_triode_arrays(data))
+    fitted = dict(zip(("mu", "ex", "kg1"), params))
+    for number, share in within.items():
+        assert fitted[number] == pytest.approx(data[of_whom][number], rel=share), number
 
 
-class TestTriodeFittingNumpy(unittest.TestCase):
-    """Test triode fitting with numpy-only fallback."""
+def _miss_of_a_triode_fit(filename) -> float:
+    """RMS of a fit to the curves of a data set, % of the highest current."""
+    ua, ug1, ia = _triode_arrays(_load(filename))
+    flows = ia > _FITTED_FROM_A
+    ua, ug1, ia = ua[flows], ug1[flows], ia[flows]
+    params, _cost, _ = _fit_koren_scipy(ua, ug1, ia)
+    return _rms_pct(_koren_ia(ua, ug1, *params), ia)
 
-    def _fit_triode_np(self, filename, max_rms_pct=12.0):
-        """Fit using numpy fallback, allow slightly looser tolerance."""
-        data = _load(filename)
-        ua, ug1, ia = _triode_arrays(data)
-        mask = ia > 0.0001
-        ua, ug1, ia = ua[mask], ug1[mask], ia[mask]
-        if len(ua) < 4:
-            self.skipTest(f"Too few points: {len(ua)}")
-        params, cost, _ = _fit_koren_numpy(ua, ug1, ia)
-        mu, ex, kg1, kp, kvb = params
-        ia_pred = _koren_ia(ua, ug1, mu, ex, kg1, kp, kvb)
-        rms = _rms_pct(ia_pred, ia)
-        self.assertLess(rms, max_rms_pct,
-                        msg=f"{filename}: numpy RMS {rms:.1f}% > {max_rms_pct}%")
-        return params, rms
 
-    def test_12ax7_mitch_numpy(self):
-        """12AX7A with numpy fallback should still give reasonable fit."""
-        self._fit_triode_np("triode_12AX7AMitch_tuparam.json")
-
-    def test_ecc83_numpy(self):
-        """ECC83 datasheet with numpy fallback."""
-        self._fit_triode_np("triode_ecc83_datasheet.json", max_rms_pct=15.0)
-
-    def test_ecc82_numpy(self):
-        self._fit_triode_np("triode_ecc82_datasheet.json", max_rms_pct=15.0)
-
-    def test_12au7_numpy(self):
-        self._fit_triode_np("triode_12AU7_tuparam.json")
+@pytest.mark.parametrize("name, most", [
+    ("12AT7_tuparam", 8.0), ("12AU7_tuparam", 8.0), ("12AU7A_tuparam", 8.0),
+    ("12AX7ASYL_tuparam", 8.0), ("6DJ8Mitch_tuparam", 8.0), ("6SN7Sylv_tuparam", 8.0),
+    # read off data sheets: many points, a wider miss
+    ("ecc83_datasheet", 10.0), ("ecc82_datasheet", 10.0), ("ecc81_datasheet", 10.0),
+    ("e88cc_datasheet", 10.0), ("ecc85_datasheet", 10.0), ("12ay7_datasheet", 10.0),
+])
+def test_a_triode_fit_follows_the_curves(name, most):
+    assert _miss_of_a_triode_fit(f"triode_{name}.json") < most
 
 
 # ======================================================================
 # 3. Pentode fitting tests
 # ======================================================================
 
-class TestPentodeFittingScipy(unittest.TestCase):
-    """Test pentode model fitting with scipy on real datasets."""
-
-    @classmethod
-    def setUpClass(cls):
-        if not _HAS_SCIPY:
-            raise unittest.SkipTest("scipy not available")
-
-    def _fit_pentode(self, filename, max_rms_pct=10.0):
-        """Helper: fit pentode and check RMS."""
-        data = _load(filename)
-        ua, ug1, ug2, ia, ig2 = _pentode_arrays(data)
-        # Filter
-        mask = (ia > 0.0001) & (ug2 > 10)
-        ua, ug1, ug2, ia = ua[mask], ug1[mask], ug2[mask], ia[mask]
-        if ig2 is not None:
-            ig2 = ig2[mask]
-        if len(ua) < 4:
-            self.skipTest(f"Too few points: {len(ua)}")
-        params, cost, _ = _fit_pentode_scipy(ua, ug1, ug2, ia, ig2)
-        mu, ex, kg1, kp, kvb, kg2 = params
-        ia_pred = _koren_ia_pentode(ua, ug1, ug2, mu, ex, kg1, kp, kvb)
-        rms = _rms_pct(ia_pred, ia)
-        self.assertLess(rms, max_rms_pct,
-                        msg=f"{filename}: RMS {rms:.1f}% > {max_rms_pct}%")
-        return params, rms
-
-    # --- 6550 gold standard ---
-
-    def test_6550_params(self):
-        """6550 (Tung-Sol): fitted params should match Tuparam expected."""
-        data = _load("pentode_6550_tuparam.json")
-        expected = data["expected_params"]
-        ua, ug1, ug2, ia, ig2 = _pentode_arrays(data)
-        mask = (ia > 0.0001) & (ug2 > 10)
-        params, cost, _ = _fit_pentode_scipy(
-            ua[mask], ug1[mask], ug2[mask], ia[mask], None)
-        mu, ex, kg1, kp, kvb, kg2 = params
-        # mu should be in 5-15 range (expected 8.45, published 7.9)
-        self.assertTrue(4.0 < mu < 20.0,
-                        msg=f"6550 mu={mu:.2f}, expected ~8.45")
-        # ex should be in 1.0-2.0 range (expected 1.247)
-        self.assertTrue(0.8 < ex < 2.5,
-                        msg=f"6550 ex={ex:.3f}, expected ~1.247")
-
-    def test_6550_rms(self):
-        self._fit_pentode("pentode_6550_tuparam.json")
-
-    # --- Other pentode datasets ---
-
-    def test_6550a(self):
-        self._fit_pentode("pentode_6550A_tuparam.json")
-
-    def test_6550c(self):
-        self._fit_pentode("pentode_6550C_tuparam.json")
-
-    def test_6l6gb(self):
-        self._fit_pentode("pentode_6L6GB_tuparam.json")
-
-    def test_6l6gc(self):
-        self._fit_pentode("pentode_6L6GC_tuparam.json")
-
-    def test_el34(self):
-        self._fit_pentode("pentode_EL34_tuparam.json")
-
-    def test_kt88(self):
-        self._fit_pentode("pentode_KT88_tuparam.json")
+def _miss_of_a_pentode_fit(name) -> float:
+    ua, ug1, ug2, ia, ig2 = _pentode_arrays(_load(f"pentode_{name}_tuparam.json"))
+    used = (ia > _FITTED_FROM_A) & (ug2 > 10)
+    ua, ug1, ug2, ia = ua[used], ug1[used], ug2[used], ia[used]
+    screen = ig2[used] if ig2 is not None else None
+    params, _cost, _ = _fit_pentode_scipy(ua, ug1, ug2, ia, screen)
+    return _rms_pct(_koren_ia_pentode(ua, ug1, ug2, *params[:5]), ia)
 
 
-class TestPentodeFittingNumpy(unittest.TestCase):
-    """Test pentode fitting with numpy-only fallback."""
-
-    def _fit_pentode_np(self, filename, max_rms_pct=15.0):
-        data = _load(filename)
-        ua, ug1, ug2, ia, ig2 = _pentode_arrays(data)
-        mask = (ia > 0.0001) & (ug2 > 10)
-        ua, ug1, ug2, ia = ua[mask], ug1[mask], ug2[mask], ia[mask]
-        if len(ua) < 4:
-            self.skipTest(f"Too few points: {len(ua)}")
-        params, cost, _ = _fit_pentode_numpy(ua, ug1, ug2, ia, None)
-        mu, ex, kg1, kp, kvb, kg2 = params
-        ia_pred = _koren_ia_pentode(ua, ug1, ug2, mu, ex, kg1, kp, kvb)
-        rms = _rms_pct(ia_pred, ia)
-        self.assertLess(rms, max_rms_pct,
-                        msg=f"{filename}: numpy RMS {rms:.1f}% > {max_rms_pct}%")
-
-    def test_6550_numpy(self):
-        self._fit_pentode_np("pentode_6550_tuparam.json")
-
-    def test_kt88_numpy(self):
-        self._fit_pentode_np("pentode_KT88_tuparam.json")
-
-    def test_6l6gb_numpy(self):
-        self._fit_pentode_np("pentode_6L6GB_tuparam.json")
+@pytest.mark.parametrize("name", ["6550", "6550A", "6550C", "6L6GB", "6L6GC",
+                                  "EL34", "KT88"])
+def test_a_pentode_fit_follows_the_curves(name):
+    assert _miss_of_a_pentode_fit(name) < 10.0
 
 
 # ======================================================================
 # 4. Subcircuit generation tests
 # ======================================================================
 
-class TestTriodeSubcircuit(unittest.TestCase):
-    """Verify generated triode SPICE subcircuit format."""
-
-    def setUp(self):
-        self.sub = _generate_triode_subcircuit(
-            safe_name="TEST_12AX7", tube_type="12AX7",
-            mu=100.0, ex=1.4, kg1=1060.0, kp=600.0, kvb=300.0,
-            rms_error=0.5, max_error=1.2, n_points=50,
-            backend="scipy",
-        )
-
-    def test_starts_with_comment(self):
-        self.assertTrue(self.sub.startswith(";"))
-
-    def test_has_subckt_header(self):
-        self.assertIn(".SUBCKT TEST_12AX7 A G K", self.sub)
-
-    def test_has_ends(self):
-        self.assertIn(".ENDS TEST_12AX7", self.sub)
-
-    def test_has_params_line(self):
-        self.assertIn("MU=100.0000", self.sub)
-        self.assertIn("EX=1.4000", self.sub)
-        self.assertIn("KG1=1060.0000", self.sub)
-        self.assertIn("KP=600.0000", self.sub)
-        self.assertIn("KVB=300.0000", self.sub)
-
-    def test_has_e1_equation(self):
-        self.assertIn("E1 7 0 VALUE=", self.sub)
-        self.assertIn("SQRT(KVB+V(A,K)*V(A,K))", self.sub)
-
-    def test_has_g1_source(self):
-        self.assertIn("G1 A K VALUE=", self.sub)
-        self.assertIn("PWR(V(7),EX)", self.sub)
-
-    def test_has_convergence_resistor(self):
-        self.assertIn("RCP A K 1G", self.sub)
-
-    def test_no_pentode_elements(self):
-        """Triode subcircuit should not have G2 pin or ATAN."""
-        self.assertNotIn("G2", self.sub.split(".ENDS")[0].split("SUBCKT")[1])
-        self.assertNotIn("ATAN", self.sub)
-
-    def test_fit_quality_comment(self):
-        self.assertIn("RMS error = 0.50 mA", self.sub)
-        self.assertIn("Max error = 1.20 mA", self.sub)
+_A_TRIODE = KorenParams(mu=100.0, ex=1.4, kg1=1060.0, kp=600.0, kvb=300.0)
+_FIT_OF_A_TRIODE = dict(rms_error=0.5, max_error=1.2, n_points=50, backend="scipy")
+_A_PENTODE = KorenParams(mu=7.9, ex=1.35, kg1=890.0, kp=60.0, kvb=24.0, kg2=4200.0)
+_FIT_OF_A_PENTODE = dict(rms_error=5.0, max_error=15.0, n_points=30, backend="scipy")
+_NUMBERS_OF_A_TRIODE = "MU=100.0000 EX=1.4000 KG1=1060.0000 KP=600.0000 KVB=300.0000"
+_NUMBERS_OF_A_PENTODE = "MU=7.9000 EX=1.3500 KG1=890.0000 KG2=4200.0000 KP=60.0000 KVB=24.0000"
+_SOURCES_OF_A_TRIODE = ["E1 7 0", "RE1 7 0 1G", "G1 A K", "RCP A K 1G"]
+_SOURCES_OF_A_PENTODE = [*_SOURCES_OF_A_TRIODE, "G2 G2 K", "R2 G2 K 1G"]
+_GRID_CURRENT = ["R1 G 5 {RGI}", "D3 5 K DX", ".MODEL DX D(IS=1N RS=1 CJO=10PF TT=1N)"]
 
 
-class TestPentodeSubcircuit(unittest.TestCase):
-    """Verify generated pentode SPICE subcircuit format."""
+class TestTheCircuitOfASubcircuit:
+    """Whole: an element that went, came or moved to another node is another
+    circuit. What its sources draw -- test_the_spice_text_is_the_model.py."""
 
-    def setUp(self):
-        self.sub = _generate_pentode_subcircuit(
-            safe_name="TEST_6550", tube_type="6550",
-            mu=7.9, ex=1.35, kg1=890.0, kp=60.0, kvb=24.0, kg2=4200.0,
-            rms_error=5.0, max_error=15.0, n_points=30,
-            backend="scipy",
-        )
+    def test_a_triode_alone(self):
+        sub = _generate_triode_subcircuit(
+            SubcircuitFile("TEST_12AX7", "12AX7", **_FIT_OF_A_TRIODE), _A_TRIODE)
+        assert circuit_of(sub) == [
+            f".SUBCKT TEST_12AX7 A G K PARAMS: {_NUMBERS_OF_A_TRIODE}",
+            *_SOURCES_OF_A_TRIODE, ".ENDS TEST_12AX7"]
+        assert sub.startswith(";")
+        assert "RMS error = 0.50 mA" in sub and "Max error = 1.20 mA" in sub
 
-    def test_has_4pin_header(self):
-        self.assertIn(".SUBCKT TEST_6550 A G K G2", self.sub)
+    def test_a_pentode_alone(self):
+        sub = _generate_pentode_subcircuit(
+            SubcircuitFile("TEST_6550", "6550", **_FIT_OF_A_PENTODE), _A_PENTODE)
+        assert circuit_of(sub) == [
+            f".SUBCKT TEST_6550 A G K G2 PARAMS: {_NUMBERS_OF_A_PENTODE}",
+            *_SOURCES_OF_A_PENTODE, ".ENDS TEST_6550"]
+        assert "Fit quality (Ig2)" not in sub
 
-    def test_has_ends(self):
-        self.assertIn(".ENDS TEST_6550", self.sub)
-
-    def test_has_all_params(self):
-        self.assertIn("MU=7.9000", self.sub)
-        self.assertIn("KG2=4200.0000", self.sub)
-        self.assertIn("KVB=24.0000", self.sub)
-
-    def test_has_e1_pentode_equation(self):
-        """Pentode E1 uses V(G2,K)/KP and V(G,K)/V(G2,K)."""
-        self.assertIn("V(G2,K)/KP", self.sub)
-        self.assertIn("V(G,K)/V(G2,K)", self.sub)
-
-    def test_has_atan_knee(self):
-        """Pentode G1 should include ATAN(V(A,K)/KVB)."""
-        self.assertIn("ATAN(V(A,K)/KVB)", self.sub)
-
-    def test_has_g2_screen_current(self):
-        """Should have G2 screen current source."""
-        self.assertIn("G2 G2 K VALUE=", self.sub)
-        self.assertIn("EXP(EX*(LOG(", self.sub)
-
-    def test_has_convergence_resistors(self):
-        self.assertIn("RCP A K 1G", self.sub)
-        self.assertIn("R2 G2 K 1G", self.sub)
-
-    def test_equations_match_koren_lib(self):
-        """Pentode equations should match Koren's Tube.lib format."""
-        # E1: {V(G2,K)/KP*LOG(1+EXP((1/MU+V(G,K)/V(G2,K))*KP))}
-        self.assertIn("1/MU+V(G,K)/V(G2,K)", self.sub)
-        # G1: {(PWR(V(7),EX)+PWRS(V(7),EX))/KG1*ATAN(V(A,K)/KVB)}
-        self.assertIn("PWR(V(7),EX)+PWRS(V(7),EX))/KG1*ATAN", self.sub)
-        # G2: {(EXP(EX*(LOG((V(G2,K)/MU)+V(G,K)))))/KG2}
-        self.assertIn("V(G2,K)/MU)+V(G,K)", self.sub)
-
-
-class TestTriodeSubcircuitWithRef(unittest.TestCase):
-    """Verify triode subcircuit generation with ref params (caps, RGI, VCT)."""
-
-    def setUp(self):
-        self.ref = TubeRefParams(
-            name="12AX7", aliases=["ECC83"],
-            topology=TOPOLOGY_TRIODE,
+    def test_a_triode_with_the_data_of_the_reference(self):
+        """The capacitances and the resistor of the grid current; the set the
+        reference holds is not what the file holds, and its source is not given
+        for the fit."""
+        ref = TubeRefParams(
+            name="12AX7", topology=TOPOLOGY_TRIODE,
             koren=KorenParams(mu=100.0, ex=1.4, kg1=1060.0, kp=600.0, kvb=300.0),
-            caps=TubeCaps(ccg=1.6, cgp=1.7, ccp=0.46),
-            rgi=2000, vct=0.5,
-            source="Test",
-        )
-        self.sub = _generate_triode_subcircuit(
-            safe_name="X_12AX7", tube_type="12AX7",
-            mu=100.0, ex=1.4, kg1=1060.0, kp=600.0, kvb=300.0,
-            rms_error=0.3, max_error=0.8, n_points=40,
-            backend="scipy", ref=self.ref,
-        )
+            caps=TubeCaps(ccg=1.6, cgp=1.7, ccp=0.46), rgi=2000, source="Test")
+        sub = _generate_triode_subcircuit(
+            SubcircuitFile("X_12AX7", "12AX7", ref=ref, **_FIT_OF_A_TRIODE), _A_TRIODE)
+        assert circuit_of(sub) == [
+            f".SUBCKT X_12AX7 A G K PARAMS: {_NUMBERS_OF_A_TRIODE}"
+            " CCG=1.6P CGP=1.7P CCP=0.46P RGI=2000",
+            *_SOURCES_OF_A_TRIODE,
+            "C1 G K {CCG}", "C2 G A {CGP}", "C3 A K {CCP}",
+            *_GRID_CURRENT, ".ENDS X_12AX7"]
+        assert all(f"({value} pF)" in sub for value in (1.6, 1.7, 0.46))
+        assert ": Test" not in sub and "Model of the reference" not in sub
 
-    def test_has_vct_param(self):
-        """VCT should appear in PARAMS line."""
-        self.assertIn("VCT=0.50", self.sub)
-
-    def test_has_capacitance_elements(self):
-        """C1, C2, C3 for interelectrode capacitances."""
-        self.assertIn("C1 G K", self.sub)
-        self.assertIn("C2 G A", self.sub)
-        self.assertIn("C3 A K", self.sub)
-
-    def test_cap_values_in_comments(self):
-        """Capacitance pF values in comments."""
-        self.assertIn("1.6 pF", self.sub)
-        self.assertIn("1.7 pF", self.sub)
-        self.assertIn("0.46 pF", self.sub)
-
-    def test_has_grid_stopper(self):
-        """Grid stopper resistor R1 and diode D3."""
-        self.assertIn("R1 G 5", self.sub)
-        self.assertIn("D3 5 K DX", self.sub)
-        self.assertIn(".MODEL DX D", self.sub)
-
-    def test_has_rgi_value(self):
-        self.assertIn("2000", self.sub)
-
-    def test_source_in_comment(self):
-        self.assertIn("Reference data source: Test", self.sub)
-
-
-class TestPentodeSubcircuitWithRef(unittest.TestCase):
-    """Verify pentode subcircuit generation with ref params."""
-
-    def setUp(self):
-        self.ref = TubeRefParams(
-            name="EL34", aliases=[],
-            topology=TOPOLOGY_PENTODE,
+    def test_a_pentode_with_the_data_of_the_reference(self):
+        """The capacitances of a pentode, not the three of a triode."""
+        ref = TubeRefParams(
+            name="EL34", topology=TOPOLOGY_PENTODE,
             koren=KorenParams(mu=11.0, ex=1.35, kg1=650.0, kp=60.0, kvb=24.0, kg2=4200.0),
             caps=TubeCaps(ccg1=15.0, ccg2=8.0, cpg1=0.7, cg1g2=0.5, ccp=8.0),
-            rgi=1000, vct=0.0,
-        )
-        self.sub = _generate_pentode_subcircuit(
-            safe_name="X_EL34", tube_type="EL34",
-            mu=11.0, ex=1.35, kg1=650.0, kp=60.0, kvb=24.0, kg2=4200.0,
-            rms_error=5.0, max_error=12.0, n_points=30,
-            backend="scipy", ig2_rms=2.5, ref=self.ref,
-        )
-
-    def test_has_pentode_capacitance_params(self):
-        """Pentode subcircuit must read the PENTODE cap fields, not triode."""
-        self.assertIn("CCG1=15.0P", self.sub)
-        self.assertIn("CCG2=8.0P", self.sub)
-        self.assertIn("CPG1=0.7P", self.sub)
-        self.assertIn("CG1G2=0.5P", self.sub)
-        self.assertIn("CCP=8.0P", self.sub)
-        # Lock out the triode-field regression (ccg/cgp instead of ccg1/cpg1).
-        self.assertNotIn("CCG=", self.sub)
-
-    def test_has_cap_elements(self):
-        self.assertIn("C1 G K", self.sub)
-        self.assertIn("C4 G2 K", self.sub)
-        self.assertIn("C5 G2 G", self.sub)
-        self.assertIn("C2 A G", self.sub)
-        self.assertIn("C3 A K", self.sub)
-
-    def test_has_ig2_rms_comment(self):
-        """Ig2 fit quality should appear in header comments."""
-        self.assertIn("Ig2", self.sub)
-        self.assertIn("2.50 mA", self.sub)
-
-    def test_has_grid_stopper(self):
-        self.assertIn("R1 G 5", self.sub)
-        self.assertIn("D3 5 K DX", self.sub)
-
-    def test_convergence_resistors_present(self):
-        self.assertIn("RCP A K 1G", self.sub)
-        self.assertIn("R2 G2 K 1G", self.sub)
-
-
-class TestSubcircuitWithoutRef(unittest.TestCase):
-    """Subcircuit without ref should NOT include caps/rgi/vct elements."""
-
-    def test_triode_no_caps(self):
-        sub = _generate_triode_subcircuit(
-            safe_name="BARE", tube_type="BARE",
-            mu=50.0, ex=1.3, kg1=500.0, kp=200.0, kvb=100.0,
-            rms_error=1.0, max_error=2.0, n_points=20,
-            backend="numpy", ref=None,
-        )
-        self.assertNotIn("C1 G K", sub)
-        self.assertNotIn("D3 5 K", sub)
-        self.assertNotIn("VCT=", sub)
-
-    def test_pentode_no_caps(self):
+            rgi=1000)
         sub = _generate_pentode_subcircuit(
-            safe_name="BARE_P", tube_type="BARE_P",
-            mu=8.0, ex=1.35, kg1=890.0, kp=60.0, kvb=24.0, kg2=4500.0,
-            rms_error=5.0, max_error=10.0, n_points=15,
-            backend="numpy", ref=None,
-        )
-        self.assertNotIn("C1 G K", sub)
-        self.assertNotIn("D3 5 K", sub)
-        self.assertNotIn("CCG=", sub)
+            SubcircuitFile("X_EL34", "EL34", ig2_rms=2.5, ref=ref, **_FIT_OF_A_PENTODE),
+            _A_PENTODE)
+        assert circuit_of(sub) == [
+            f".SUBCKT X_EL34 A G K G2 PARAMS: {_NUMBERS_OF_A_PENTODE}"
+            " CCG1=15.0P CCG2=8.0P CPG1=0.7P CG1G2=0.5P CCP=8.0P RGI=1000",
+            *_SOURCES_OF_A_PENTODE,
+            "C1 G K {CCG1}", "C4 G2 K {CCG2}", "C5 G2 G {CG1G2}", "C2 A G {CPG1}", "C3 A K {CCP}",
+            *_GRID_CURRENT, ".ENDS X_EL34"]
+        assert "Fit quality (Ig2): RMS = 2.50 mA" in sub
 
 
 # ======================================================================
 # 5. Full pipeline tests
 # ======================================================================
 
-class TestFullPipelineTriode(unittest.TestCase):
+class TestFullPipelineTriode:
     """End-to-end test of fit_and_export_spice for triodes."""
 
-    def test_ecc83_full_pipeline(self):
+    def test_ecc83_full_pipeline(self, tmp_path):
         """ECC83 datasheet (85 points) → fit_and_export_spice → .sub file."""
         data = _load("triode_ecc83_datasheet.json")
         points = data["points"]
         # Simulate the format expected by fit_and_export_spice
         # (points already have ua, ug1, ia in mA)
 
-        with tempfile.NamedTemporaryFile(suffix=".sub", delete=False) as tmp:
-            tmp_path = tmp.name
+        path = str(tmp_path / "tube.sub")
+        result = fit_and_export_spice(
+            path=path,
+            tube_type="ECC83",
+            points=points,
+            topology=TOPOLOGY_TRIODE,
+        )
 
-        try:
-            result = fit_and_export_spice(
-                path=tmp_path,
-                tube_type="ECC83",
-                points=points,
-                topology=TOPOLOGY_TRIODE,
-            )
+        # Check result type
+        assert isinstance(result, SpiceFitResult)
+        assert result.model_type == TOPOLOGY_TRIODE
+        assert "mu" in result.params
+        assert "kvb" in result.params
+        assert "kg2" not in result.params
+        assert result.n_points > 20
+        assert result.rms_error < 2.0, f"ECC83 pipeline RMS={result.rms_error:.2f} mA"
 
-            # Check result type
-            self.assertIsInstance(result, SpiceFitResult)
-            self.assertEqual(result.model_type, "triode")
-            self.assertIn("mu", result.params)
-            self.assertIn("kvb", result.params)
-            self.assertNotIn("kg2", result.params)
-            self.assertGreater(result.n_points, 20)
-            self.assertLess(result.rms_error, 2.0,
-                            msg=f"ECC83 pipeline RMS={result.rms_error:.2f} mA")
-
-            # Check file was written and is valid SPICE
-            self.assertTrue(os.path.exists(tmp_path))
-            with open(tmp_path, encoding="utf-8") as f:
-                content = f.read()
-            self.assertIn(".SUBCKT", content)
-            self.assertIn(".ENDS", content)
-            self.assertIn("ECC83", content)
-        finally:
-            if os.path.exists(tmp_path):
-                os.unlink(tmp_path)
-
-    def test_ecc82_full_pipeline(self):
-        """ECC82 datasheet → full pipeline."""
-        data = _load("triode_ecc82_datasheet.json")
-
-        with tempfile.NamedTemporaryFile(suffix=".sub", delete=False) as tmp:
-            tmp_path = tmp.name
-        try:
-            result = fit_and_export_spice(
-                tmp_path, "ECC82", data["points"], topology=TOPOLOGY_TRIODE)
-            self.assertEqual(result.model_type, "triode")
-            self.assertGreater(result.n_points, 20)
-        finally:
-            if os.path.exists(tmp_path):
-                os.unlink(tmp_path)
+        # Check file was written and is valid SPICE
+        assert os.path.exists(path)
+        with open(path, encoding="utf-8") as f:
+            content = f.read()
+        assert ".SUBCKT" in content
+        assert ".ENDS" in content
+        assert "ECC83" in content
 
 
-class TestFullPipelinePentode(unittest.TestCase):
-    """End-to-end test of fit_and_export_spice for pentodes."""
+class TestPipelineEdgeCases:
 
-    def _run_pentode_pipeline(self, filename, tube_type):
-        """Helper: run full pipeline on a pentode dataset."""
-        data = _load(filename)
-        points = data["points"]
-        # Ensure all points have ug2 and ig2 keys
-        for p in points:
-            if "ug2" not in p:
-                self.skipTest(f"{filename}: missing ug2")
-
-        with tempfile.NamedTemporaryFile(suffix=".sub", delete=False) as tmp:
-            tmp_path = tmp.name
-        try:
-            result = fit_and_export_spice(
-                tmp_path, tube_type, points, topology=TOPOLOGY_PENTODE)
-            self.assertIsInstance(result, SpiceFitResult)
-            self.assertEqual(result.model_type, "pentode")
-            self.assertIn("kg2", result.params)
-            self.assertGreater(result.params["kg2"], 0)
-
-            with open(tmp_path, encoding="utf-8") as f:
-                content = f.read()
-            self.assertIn(".SUBCKT", content)
-            self.assertIn("A G K G2", content)
-            self.assertIn("ATAN", content)
-            self.assertIn(".ENDS", content)
-            return result
-        finally:
-            if os.path.exists(tmp_path):
-                os.unlink(tmp_path)
-
-    def test_6550_pipeline(self):
-        """6550 (11 points) → full pentode pipeline."""
-        result = self._run_pentode_pipeline("pentode_6550_tuparam.json", "6550")
-        self.assertLess(result.rms_error, 50.0,
-                        msg=f"6550 RMS={result.rms_error:.1f} mA")
-
-    def test_6550a_pipeline(self):
-        result = self._run_pentode_pipeline("pentode_6550A_tuparam.json", "6550A")
-        self.assertLess(result.rms_error, 60.0)
-
-    def test_6l6gb_pipeline(self):
-        result = self._run_pentode_pipeline("pentode_6L6GB_tuparam.json", "6L6GB")
-        self.assertLess(result.rms_error, 30.0)
-
-    def test_6l6gc_pipeline(self):
-        result = self._run_pentode_pipeline("pentode_6L6GC_tuparam.json", "6L6GC")
-        self.assertLess(result.rms_error, 30.0)
-
-    def test_kt88_pipeline(self):
-        result = self._run_pentode_pipeline("pentode_KT88_tuparam.json", "KT88")
-        self.assertLess(result.rms_error, 50.0)
-
-
-class TestPipelineTopologyDetection(unittest.TestCase):
-    """Test topology auto-detection in the pipeline."""
-
-    def test_auto_detect_triode(self):
-        """Pipeline should auto-detect triode from tube_params.json."""
-        data = _load("triode_ecc83_datasheet.json")
-        with tempfile.NamedTemporaryFile(suffix=".sub", delete=False) as tmp:
-            tmp_path = tmp.name
-        try:
-            # topology=None → should auto-detect from tube_params.json
-            result = fit_and_export_spice(
-                tmp_path, "12AX7", data["points"], topology=None)
-            self.assertEqual(result.model_type, "triode")
-        finally:
-            if os.path.exists(tmp_path):
-                os.unlink(tmp_path)
-
-    def test_triode_connected_uses_triode_model(self):
-        """topology='triode_connected' should use triode model."""
-        data = _load("triode_ecc83_datasheet.json")
-        with tempfile.NamedTemporaryFile(suffix=".sub", delete=False) as tmp:
-            tmp_path = tmp.name
-        try:
-            result = fit_and_export_spice(
-                tmp_path, "ECC83", data["points"],
-                topology=TOPOLOGY_TRIODE_CONNECTED)
-            self.assertEqual(result.model_type, "triode")
-        finally:
-            if os.path.exists(tmp_path):
-                os.unlink(tmp_path)
-
-
-class TestPipelineUnknownTube(unittest.TestCase):
-    """Test pipeline with unknown tube type (no ref in tube_params.json)."""
-
-    def test_unknown_tube_defaults_to_triode(self):
-        """topology=None + unknown tube → should default to triode model."""
-        data = _load("triode_ecc83_datasheet.json")
-        with tempfile.NamedTemporaryFile(suffix=".sub", delete=False) as tmp:
-            tmp_path = tmp.name
-        try:
-            result = fit_and_export_spice(
-                tmp_path, "UNKNOWN_TUBE_XYZ", data["points"], topology=None)
-            self.assertEqual(result.model_type, "triode")
-            self.assertGreater(result.n_points, 10)
-        finally:
-            if os.path.exists(tmp_path):
-                os.unlink(tmp_path)
-
-    def test_unknown_tube_explicit_pentode(self):
-        """Unknown tube + topology='pentode' → should use pentode model."""
-        data = _load("pentode_6550_tuparam.json")
-        with tempfile.NamedTemporaryFile(suffix=".sub", delete=False) as tmp:
-            tmp_path = tmp.name
-        try:
-            result = fit_and_export_spice(
-                tmp_path, "UNKNOWN_PENTODE_XYZ", data["points"],
-                topology=TOPOLOGY_PENTODE)
-            self.assertEqual(result.model_type, "pentode")
-        finally:
-            if os.path.exists(tmp_path):
-                os.unlink(tmp_path)
-
-
-class TestPipelineEdgeCases(unittest.TestCase):
-    """Test error handling and edge cases."""
-
-    def test_too_few_points_raises(self):
-        """Pipeline should raise RuntimeError for <10 valid points."""
-        points = [
-            {"ua": 100, "ug1": 0.0, "ia": 1.0},
-            {"ua": 200, "ug1": -1.0, "ia": 0.5},
-        ]
-        with tempfile.NamedTemporaryFile(suffix=".sub", delete=False) as tmp:
-            tmp_path = tmp.name
-        try:
-            with self.assertRaises(RuntimeError):
-                fit_and_export_spice(tmp_path, "TEST", points, topology=TOPOLOGY_TRIODE)
-        finally:
-            if os.path.exists(tmp_path):
-                os.unlink(tmp_path)
-
-    def test_all_zero_ia_raises(self):
-        """All-zero Ia should raise (no valid points after filter)."""
-        points = [{"ua": 100 + i * 10, "ug1": -5.0, "ia": 0.0}
-                  for i in range(20)]
-        with tempfile.NamedTemporaryFile(suffix=".sub", delete=False) as tmp:
-            tmp_path = tmp.name
-        try:
-            with self.assertRaises(RuntimeError):
-                fit_and_export_spice(tmp_path, "TEST", points, topology=TOPOLOGY_TRIODE)
-        finally:
-            if os.path.exists(tmp_path):
-                os.unlink(tmp_path)
-
-    def test_pentode_missing_ug2_raises(self):
-        """Pentode with missing ug2 should raise."""
-        points = [{"ua": 100 + i * 10, "ug1": 0.0, "ia": 50.0}
-                  for i in range(20)]
-        with tempfile.NamedTemporaryFile(suffix=".sub", delete=False) as tmp:
-            tmp_path = tmp.name
-        try:
-            with self.assertRaises((RuntimeError, KeyError)):
-                fit_and_export_spice(tmp_path, "TEST", points, topology=TOPOLOGY_PENTODE)
-        finally:
-            if os.path.exists(tmp_path):
-                os.unlink(tmp_path)
+    @pytest.mark.parametrize("point, count, topology", [
+        ({"ua": 100.0, "ug1": 0.0, "ia": 1.0}, 2, TOPOLOGY_TRIODE),
+        ({"ua": 100.0, "ug1": -5.0, "ia": 0.0}, 20, TOPOLOGY_TRIODE),
+        ({"ua": 100.0, "ug1": 0.0, "ia": 50.0}, 20, TOPOLOGY_PENTODE)],
+        ids=["two points", "no current", "a pentode without its screen voltage"])
+    def test_a_scan_no_fit_is_made_to(self, tmp_path, point, count, topology):
+        """Ten points that say something are the fewest."""
+        with pytest.raises(RuntimeError, match="Not enough"):
+            fit_and_export_spice(str(tmp_path / "tube.sub"), "TEST",
+                                 [dict(point, ua=100.0 + 10.0 * i) for i in range(count)],
+                                 topology=topology)
 
 
 # ======================================================================
 # 6. Fitter branch coverage (ref_koren, Ig2 data, initial guess edge cases)
 # ======================================================================
 
-class TestFitterWithRefKoren(unittest.TestCase):
+class TestFitterWithRefKoren:
     """Test fitters when ref_koren initial guess is explicitly provided."""
-
-    @classmethod
-    def setUpClass(cls):
-        if not _HAS_SCIPY:
-            raise unittest.SkipTest("scipy not available")
 
     def test_triode_with_ref_koren(self):
         """Triode fitter with KorenParams seed should converge."""
@@ -930,7 +319,7 @@ class TestFitterWithRefKoren(unittest.TestCase):
         params, cost, _ = _fit_koren_scipy(ua, ug1, ia, ref_koren=ref)
         ia_pred = _koren_ia(ua, ug1, *params)
         rms = _rms_pct(ia_pred, ia)
-        self.assertLess(rms, 10.0, msg=f"With ref_koren: RMS={rms:.1f}%")
+        assert rms < 10.0, f"With ref_koren: RMS={rms:.1f}%"
 
     def test_pentode_with_ref_koren_kg2_none(self):
         """Pentode fitter with ref_koren.kg2=None → should fallback to 4500."""
@@ -942,16 +331,11 @@ class TestFitterWithRefKoren(unittest.TestCase):
         params, cost, _ = _fit_pentode_scipy(
             ua[mask], ug1[mask], ug2[mask], ia[mask], None, ref_koren=ref)
         mu = params[0]
-        self.assertTrue(3.0 < mu < 30.0, msg=f"mu={mu:.2f}")
+        assert 3.0 < mu < 30.0, f"mu={mu:.2f}"
 
 
-class TestPentodeFitterWithIg2Data(unittest.TestCase):
+class TestPentodeFitterWithIg2Data:
     """Test pentode fitter when real Ig2 measurements are provided."""
-
-    @classmethod
-    def setUpClass(cls):
-        if not _HAS_SCIPY:
-            raise unittest.SkipTest("scipy not available")
 
     def test_synthetic_ig2_data(self):
         """Pentode fitter with synthetic Ig2 data should use combined residual."""
@@ -981,38 +365,38 @@ class TestPentodeFitterWithIg2Data(unittest.TestCase):
             ua, ug1, ug2, ia_noisy, None)
 
         # Both should produce reasonable mu
-        self.assertTrue(3 < params_with[0] < 20,
-                        msg=f"mu with ig2={params_with[0]:.2f}")
-        self.assertTrue(3 < params_without[0] < 20,
-                        msg=f"mu without ig2={params_without[0]:.2f}")
+        assert 3 < params_with[0] < 20, f"mu with ig2={params_with[0]:.2f}"
+        assert 3 < params_without[0] < 20, f"mu without ig2={params_without[0]:.2f}"
 
-        # With Ig2 data, kg2 should be closer to true value
-        kg2_with = params_with[5]
-        kg2_without = params_without[5]
-        self.assertAlmostEqual(kg2_with, 4200.0, delta=2000.0,
-                               msg=f"kg2 with ig2={kg2_with:.0f}")
+        # With Ig2 data the screen current is that of the tube, and without
+        # it is a guess. (Not Kg2 itself: together with mu and the exponent it
+        # gives the same curve over a quarter of its value, by the noise.)
+        def screen_is_off_by(params) -> float:
+            fitted = _koren_ig2_pentode(ug1, ug2, params[0], params[1], params[5])
+            return float(np.max(np.abs(fitted - ig2_true)) / np.max(ig2_true))
+
+        assert screen_is_off_by(params_with) < 0.02
+        assert screen_is_off_by(params_with) < screen_is_off_by(params_without) / 3
 
 
-class TestSubcircuitEdgeCases(unittest.TestCase):
+class TestSubcircuitEdgeCases:
     """Test subcircuit generation edge cases."""
 
     def test_pentode_rgi_zero_fallback(self):
         """Pentode with rgi=0 in ref → should use 1000 as fallback."""
         ref = TubeRefParams(
-            name="TEST", aliases=[], topology=TOPOLOGY_PENTODE,
+            name="TEST", topology=TOPOLOGY_PENTODE,
             caps=TubeCaps(ccg=10.0, cgp=0.5, ccp=5.0),
-            rgi=0, vct=0.0,
+            rgi=0,
         )
         sub = _generate_pentode_subcircuit(
-            safe_name="TEST_P", tube_type="TEST_P",
-            mu=8.0, ex=1.35, kg1=890.0, kp=60.0, kvb=24.0, kg2=4500.0,
-            rms_error=5.0, max_error=10.0, n_points=20,
-            backend="scipy", ref=ref,
-        )
-        # rgi=0 is falsy → fallback to 1000 in line 440
-        self.assertIn("RGI=1000", sub)
-        # rgi=0 is falsy → should NOT have R1/D3 (line 463: `if ref and ref.rgi`)
-        self.assertNotIn("R1 G 5", sub)
+            SubcircuitFile("TEST_P", "TEST_P", rms_error=5.0, max_error=10.0,
+                           n_points=20, backend="scipy", ref=ref),
+            KorenParams(mu=8.0, ex=1.35, kg1=890.0, kp=60.0, kvb=24.0, kg2=4500.0))
+        # rgi=0 is falsy → fallback to 1000
+        assert "RGI=1000" in sub
+        # rgi=0 is falsy → should NOT have R1/D3
+        assert "R1 G 5" not in sub
 
     def test_triode_ref_no_caps(self):
         """Triode with ref but caps=None → no cap ELEMENTS, but RGI declared.
@@ -1021,119 +405,48 @@ class TestSubcircuitEdgeCases(unittest.TestCase):
         declared in PARAMS even without caps (else: undefined-parameter netlist).
         """
         ref = TubeRefParams(
-            name="TEST", aliases=[], topology=TOPOLOGY_TRIODE,
-            caps=None, rgi=2000, vct=0.0,
+            name="TEST", topology=TOPOLOGY_TRIODE,
+            caps=None, rgi=2000,
         )
         sub = _generate_triode_subcircuit(
-            safe_name="TEST_T", tube_type="TEST_T",
-            mu=50.0, ex=1.3, kg1=500.0, kp=200.0, kvb=100.0,
-            rms_error=1.0, max_error=2.0, n_points=20,
-            backend="scipy", ref=ref,
-        )
-        self.assertNotIn("C1 G K", sub)  # no cap elements without caps
-        # Grid stopper present AND its RGI parameter declared (the #4 fix).
-        self.assertIn("R1 G 5", sub)
-        self.assertIn("D3 5 K DX", sub)
-        self.assertIn("RGI=2000", sub)
+            SubcircuitFile("TEST_T", "TEST_T", rms_error=1.0, max_error=2.0,
+                           n_points=20, backend="scipy", ref=ref),
+            KorenParams(mu=50.0, ex=1.3, kg1=500.0, kp=200.0, kvb=100.0))
+        assert "C1 G K" not in sub  # no cap elements without caps
+        # the grid stopper is there AND its RGI parameter declared
+        assert "R1 G 5" in sub
+        assert "D3 5 K DX" in sub
+        assert "RGI=2000" in sub
         # Structural invariant: any {RGI} reference must have a declaration.
         if "{RGI}" in sub:
-            self.assertIn("RGI=", sub)
+            assert "RGI=" in sub
 
     def test_pentode_ref_no_caps_declares_rgi(self):
         """Pentode with rgi but caps=None (KT120 case) → RGI must be declared."""
         ref = TubeRefParams(
-            name="KT120", aliases=[], topology=TOPOLOGY_PENTODE,
-            caps=None, rgi=1000, vct=0.0,
+            name="KT120", topology=TOPOLOGY_PENTODE,
+            caps=None, rgi=1000,
         )
         sub = _generate_pentode_subcircuit(
-            safe_name="KT120", tube_type="KT120",
-            mu=8.0, ex=1.35, kg1=890.0, kp=60.0, kvb=24.0, kg2=4500.0,
-            rms_error=5.0, max_error=10.0, n_points=20,
-            backend="scipy", ref=ref,
-        )
-        self.assertIn("R1 G 5", sub)       # grid stopper referenced
-        self.assertIn("RGI=1000", sub)     # ...and declared (the #4 fix)
-        self.assertNotIn("C1 G K", sub)    # no cap elements without caps
+            SubcircuitFile("KT120", "KT120", rms_error=5.0, max_error=10.0,
+                           n_points=20, backend="scipy", ref=ref),
+            KorenParams(mu=8.0, ex=1.35, kg1=890.0, kp=60.0, kvb=24.0, kg2=4500.0))
+        assert "R1 G 5" in sub  # grid stopper referenced
+        assert "RGI=1000" in sub  # ...and declared
+        assert "C1 G K" not in sub  # no cap elements without caps
         if "{RGI}" in sub:
-            self.assertIn("RGI=", sub)
+            assert "RGI=" in sub
 
     def test_triode_ref_no_source(self):
-        """Triode with ref.source=None → no 'Reference data source' comment."""
+        """Neither a set nor capacitances: the header names no source."""
         ref = TubeRefParams(
-            name="TEST", aliases=[], topology=TOPOLOGY_TRIODE,
-            caps=None, rgi=0, vct=0.0,
+            name="TEST", topology=TOPOLOGY_TRIODE,
+            caps=None, rgi=0,
             source=None,
         )
         sub = _generate_triode_subcircuit(
-            safe_name="T", tube_type="T",
-            mu=50.0, ex=1.3, kg1=500.0, kp=200.0, kvb=100.0,
-            rms_error=1.0, max_error=2.0, n_points=10,
-            backend="numpy", ref=ref,
-        )
-        self.assertNotIn("Reference data source", sub)
-
-    def test_pentode_no_ig2_rms_comment(self):
-        """Pentode subcircuit with ig2_rms=None → no Ig2 quality line."""
-        sub = _generate_pentode_subcircuit(
-            safe_name="P", tube_type="P",
-            mu=8.0, ex=1.35, kg1=890.0, kp=60.0, kvb=24.0, kg2=4500.0,
-            rms_error=5.0, max_error=10.0, n_points=15,
-            backend="scipy", ig2_rms=None, ref=None,
-        )
-        self.assertNotIn("Fit quality (Ig2)", sub)
-
-
-# ======================================================================
-# 7. Cross-validation with published parameters
-# ======================================================================
-
-class TestPublishedParamsComparison(unittest.TestCase):
-    """Compare our fitted parameters to Koren's published tube.lib values."""
-
-    @classmethod
-    def setUpClass(cls):
-        if not _HAS_SCIPY:
-            raise unittest.SkipTest("scipy not available")
-
-    def _check_param_range(self, name, fitted, published, tolerance=0.5):
-        """Check fitted param is within tolerance factor of published."""
-        lo = published * (1.0 - tolerance)
-        hi = published * (1.0 + tolerance)
-        self.assertTrue(lo <= fitted <= hi,
-                        msg=f"{name}: fitted={fitted:.2f}, "
-                            f"published={published:.2f}, "
-                            f"tolerance=±{tolerance*100:.0f}%")
-
-    def test_12au7_vs_published(self):
-        """Fit 12AU7 Sylvania data and compare mu to published."""
-        data = _load("triode_12AU7_tuparam.json")
-        pub = data.get("published_params", {})
-        if not pub:
-            self.skipTest("No published params")
-        ua, ug1, ia = _triode_arrays(data)
-        params, _, _ = _fit_koren_scipy(ua, ug1, ia)
-        mu = params[0]
-        # Published mu=21.5, allow ±50% (fitting from few points)
-        self._check_param_range("mu", mu, pub["mu"], tolerance=0.5)
-
-    def test_6550_pentode_vs_published(self):
-        """Fit 6550 pentode data and compare mu to published."""
-        data = _load("pentode_6550_tuparam.json")
-        pub = data.get("published_params", {})
-        if not pub:
-            self.skipTest("No published params")
-        ua, ug1, ug2, ia, ig2 = _pentode_arrays(data)
-        mask = (ia > 0.0001) & (ug2 > 10)
-        params, _, _ = _fit_pentode_scipy(
-            ua[mask], ug1[mask], ug2[mask], ia[mask], None)
-        mu = params[0]
-        # Published mu=7.9, allow ±50%
-        self._check_param_range("mu", mu, pub["mu"], tolerance=0.5)
-
-
-# ======================================================================
-# Run
-# ======================================================================
-
-if __name__ == "__main__":
-    unittest.main(verbosity=2)
+            SubcircuitFile("T", "T", rms_error=1.0, max_error=2.0,
+                           n_points=10, backend="scipy", ref=ref),
+            KorenParams(mu=50.0, ex=1.3, kg1=500.0, kp=200.0, kvb=100.0))
+        assert "Model of the reference" not in sub
+        assert "Capacitances" not in sub

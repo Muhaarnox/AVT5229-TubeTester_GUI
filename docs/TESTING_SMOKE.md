@@ -55,15 +55,16 @@ List collected smoke tests:
 - `test_locales_have_same_keys` — parametrized over every `locales/*.json`: each
   locale must have exactly the key set of `en.json` (the reference), no missing
   and no extra keys. A new translation file is picked up automatically.
-- `test_interpolation_vars_consistent` — ensures `%{var}` placeholders match between locales.
+- The `%{var}` placeholders of every key match between locales: pinned by
+  `test_conventions_guards.py::TestLocalePlaceholderParity` (one test over every
+  locale file, every depth).
 
 ### Amplifier Control Panel (`test_amp_control_panel.py`)
 
 - Panel creation, circuit combos, parameter spins, params_snapshot per circuit type.
-- Bidirectional spin sync (MainWindow._sync_spin_pair) — no infinite loop.
 - settings_changed signal: emits on value change, suppressed during set_series_items.
 - Circuit widget visibility: SE/SE_XFMR/CF/PP show/hide correct widgets.
-- set_series_items, set_pp_tube_b_items, set_available_models (preserves unchecked state).
+- set_series_items (the source and the second tubes), set_available_models (preserves unchecked state).
 
 ### Amplifier Tab Regression (`test_amplifier_tab_regression.py`)
 
@@ -77,6 +78,23 @@ List collected smoke tests:
 - set_items (float keys), set_string_items (string keys), checked_keys.
 - set_all_checked, selectionChanged signal suppression during bulk ops.
 - _summary_text edge cases: empty, all selected, partial, none selected.
+
+### Application Theme (`test_app_theme.py`)
+
+- `configure_application` pins the Light colour scheme (spy on a fake app —
+  the offscreen platform ignores `setColorScheme`) and `main()` wires it
+  before the window is built.
+- `TestRealPlatformPalette` — subprocess on the real `windows` platform:
+  Fusion under a simulated dark scheme must be light after configure
+  (precondition: it really was dark before). win32 only; skips when no
+  desktop session can initialise the platform plugin.
+- Colour literals outside `app/ui_theme.py` / `lm19/plot_style.py` are
+  banned by `test_conventions_guards.py::TestColorLiteralsLiveInThemeModules`.
+- `test_ui_theme_styles.py` — stylesheet helpers (`text_color_style`,
+  `swatch_stylesheet`, `plot_tooltip_stylesheet`) and font factories
+  (`app_font`, `plot_label_font`, …) with their call sites: the widget's
+  live `styleSheet()` / `font()` must match the helper; `QFont(` is
+  constructed only in `app/ui_theme.py` (`app/report.py` exempt).
 
 ### AmplifierEngine (`test_amp_engine.py`)
 
@@ -94,7 +112,7 @@ List collected smoke tests:
 Compare Koren / Dempwolf / Reefman accuracy across all test datasets.
 
 ```bash
-python tools/fit_benchmark.py                    # all datasets (89 as of 2026-08-01)
+python tools/fit_benchmark.py                    # all datasets
 python tools/fit_benchmark.py EL84               # filter by tube name
 python tools/fit_benchmark.py pentode            # filter by topology
 python tools/fit_benchmark.py 6S19P 6C33C        # multiple filters (OR)
@@ -106,7 +124,7 @@ python tools/fit_benchmark.py --real --no-ref    # combine flags
 Output: table with RMS error per model, winner, Dempwolf/Koren ratio.
 Test data: `tests/spice_test_data/converted/`. Real measurements have `_real.json` suffix.
 
-Key findings (run of 2026-08-01, 89 datasets — re-run the tool rather than
+Key findings (a run on 89 of the datasets — re-run the tool rather than
 trusting these numbers, they move with every fitter change):
 
 | Topology | Datasets | Winners |
@@ -130,5 +148,5 @@ Exports model → runs LTspice batch → parses .raw → compares Ia with Python
 Requires LTspice at `C:\Program Files\ADI\LTspice\LTspice.exe`.
 
 ```bash
-python -m pytest tests/test_ltspice_roundtrip.py -v    # all 54 round-trip tests
+python -m pytest tests/test_ltspice_roundtrip.py -m ltspice -n 0 -v
 ```

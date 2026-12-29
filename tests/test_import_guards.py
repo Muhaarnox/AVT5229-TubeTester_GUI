@@ -1,35 +1,30 @@
-"""Import-parser guards (ML-055 / ML-059 / ML-070 / ML-071).
+"""Import-parser guards.
 
-- ML-055: parse_csv fills the ``stats`` out-dict so the UI can surface
+- parse_csv fills the ``stats`` out-dict so the UI can surface
   skipped-row counts (row-drop itself was fixed earlier).
-- ML-059: eTracer _strip_nan removes only TRAILING padding; an interior
+- eTracer _strip_nan removes only TRAILING padding; an interior
   NaN drops just that point, not the tail of valid data.
-- ML-070: lookup_tube tries the full name before suffix-stripping —
-  aliases like "RCA 2A3" must not be mangled to "RCA 2".
-- ML-071: parse_utd skips truncated rows instead of fabricating Ia=0.
-
-Run:  py -m pytest tests/test_import_guards.py -v
+- lookup_tube tries the full name before suffix-stripping —
+  names like "RCA 2A3" must not be mangled to "RCA 2".
+- parse_utd skips truncated rows instead of fabricating Ia=0.
 """
 
 import math
-import os
-import sys
-from pathlib import Path
 
 import pytest
-
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from lm19.csv_import import parse_csv
 from lm19.etracer_import import _strip_nan, parse_etracer_csv
 from lm19.utracer_import import parse_utd
 
+pytestmark = pytest.mark.usefixtures("qapp")
+
+
 _NAN = float("nan")
 
 
 # ═══════════════════════════════════════════════════════════════════
-#  ML-059: eTracer — trailing padding vs interior corruption
+#  ETracer — trailing padding vs interior corruption
 # ═══════════════════════════════════════════════════════════════════
 
 class TestStripNan:
@@ -108,7 +103,7 @@ class TestEtracerInteriorNan:
 
 
 # ═══════════════════════════════════════════════════════════════════
-#  ML-071: uTracer — truncated rows are skipped, not zero-filled
+#  UTracer — truncated rows are skipped, not zero-filled
 # ═══════════════════════════════════════════════════════════════════
 
 def _write_utd(tmp_path, lines):
@@ -174,7 +169,7 @@ class TestUtdShortRows:
 
 
 # ═══════════════════════════════════════════════════════════════════
-#  ML-055: CSV stats out-dict
+#  CSV stats out-dict
 # ═══════════════════════════════════════════════════════════════════
 
 class TestCsvStats:
@@ -199,19 +194,16 @@ class TestCsvStats:
 
 
 # ═══════════════════════════════════════════════════════════════════
-#  ML-070: full-name lookup before suffix stripping
+#  Full-name lookup before suffix stripping
 # ═══════════════════════════════════════════════════════════════════
 
 class TestLookupFullNameFirst:
 
-    def test_alias_ending_in_panel_pattern_resolves(self, monkeypatch):
+    def test_a_name_ending_in_the_panel_pattern_resolves(self):
         """'RCA 2A3' matches the panel-suffix regex (base 'RCA 2') — the
         as-is lookup must win before any stripping."""
         import lm19.tube_params as tp
-        tp._ensure_loaded()
-        canonical = tp._lookup.get("2A3")
-        assert canonical, "precondition: 2A3 present in tube DB"
-        monkeypatch.setitem(tp._lookup, "RCA 2A3", canonical)
+        assert tp._extract_base_type("RCA 2A3") == "RCA 2"
         ref = tp.lookup_tube("RCA 2A3")
         assert ref is not None
         assert ref is tp.lookup_tube("2A3")
@@ -232,8 +224,6 @@ class TestLookupFullNameFirst:
 class TestWarnSkipped:
 
     def _controller(self):
-        from PySide6.QtWidgets import QApplication
-        QApplication.instance() or QApplication([])
         from app.import_controller import ImportController
         return ImportController(
             parent_widget=None, compare_tab=None, tabs=None,
@@ -262,8 +252,6 @@ class TestFlowSurfacesLoss:
     _warn_skipped (the helper alone doesn't prove the wiring)."""
 
     def _controller(self, recorded):
-        from PySide6.QtWidgets import QApplication
-        QApplication.instance() or QApplication([])
         from app.import_controller import ImportController
         ctrl = ImportController(
             parent_widget=None, compare_tab=None, tabs=None,
@@ -331,7 +319,3 @@ class TestFlowSurfacesLoss:
         recorded = []
         self._controller(recorded).import_etracer()
         assert recorded == [1]
-
-
-if __name__ == "__main__":
-    pytest.main([__file__, "-v"])

@@ -1,82 +1,65 @@
 # ECC99 — Datasheet Extract
 
-Primary: `ECC99`
-Aliases: none — JJ Electronic's own designation (modern-only design, no NOS equivalent). Per JJ's own datasheet, recommended substitutes (with pinout adjustment): `5687`, `E182CC`, `6840`, `6BL7`
-Topology: dual triode (medium-µ, medium-power, line/headphone driver)
-Base/Construction: noval 9-pin, all-glass
-Compiled: 2026-05-12
+Primary: `ECC99`  
+Topology: dual power triode, µ 22, separate cathodes  
+Base: noval, 9 pins, no top cap  
+Heater: 6.3 V / 0.8 A between pins 9 and 4+5; or 12.6 V / 0.4 A between pins 4 and 5  
+Compiled: 2026-05-12, rewritten from the sheets 2026-12-13
 
 ## Local copies
 
-| File | Source | Manufacturer | Notes |
+| File | Document | Pages | Source |
 |---|---|---|---|
-| [ECC99_jj.pdf](ECC99_jj.pdf) | <https://www.jj-electronic.com/images/stories/product/preamplifying_tubes/pdf/ecc99.pdf> | JJ Electronic | scan, ~490 KB |
+| [ECC99_jj.pdf](ECC99_jj.pdf) | JJ Electronic ECC99 | 2 | <https://www.jj-electronic.com/images/stories/product/preamplifying_tubes/pdf/ecc99.pdf> |
 
-## Typical operating point
+## Operating points
 
-Reference (JJ): Ua = 150 V, Ug1 = −4 V
+| Ua, V | Ug1, V | Ia, mA | S, mA/V | Ri, kΩ | µ | Sheet | Remark |
+|---|---|---|---|---|---|---|---|
+| 150 | −4 | 18 | 9.5 | 2.3 | 22 | [1] | each system; typical characteristics |
 
-| Parameter | JJ ECC99 (system I) | JJ ECC99 (system II) | Unit |
-|---|---|---|---|
-| Ia per section | 18 | 18 | mA |
-| S (gm) | 9.5 | 9.5 | mA/V |
-| μ | 22 | 22 | — |
-| Ri (rp) | 2.3 | 2.3 | kΩ |
-| C_g/k (input) | 5.8 | 5.8 | pF |
-| C_a (output) | 0.91 | 0.81 | pF |
-| C_g/a (feedthrough) | 5.1 | 5.1 | pF |
-
-Values extracted directly from text-readable JJ ECC99 PDF (Adobe InDesign source, 2015-01-19).
+[1] JJ Electronic ECC99, p. 1  
 
 ## Maximum ratings
 
-| Parameter | JJ ECC99 | Unit |
-|---|---|---|
-| Ua_max | 400 | V |
-| **Wa (Pa_max)** | **3.5** | W |
-| Uh | 6.3 V (parallel) / 12.6 V (series) | V |
-| Ih @ 6.3V | 800 | mA |
-| Ih @ 12.6V | 400 | mA |
-| Ik_max per section | 60 | mA |
-| Uk/f_max | 200 | V |
-
-**Correction note**: Earlier versions of this extract listed `Pa_max per section = 5 W` and `Pa_max combined = 9 W` — both incorrect. The official JJ Electronic datasheet (text-extracted from PDF metadata, Adobe InDesign source) gives single value `Wa = 3.5 W`. The Ik_max also corrected from 40 mA to 60 mA per section per official datasheet.
-
-## Pinout (noval 9-pin, bottom view)
-
-Same family as 12AX7 / 12AU7 / ECC8x with heater centre-tap option for 6.3/12.6 V switching.
-
-| Pin | Function |
+| Limit | [1] |
 |---|---|
-| 1 | Anode A1 |
-| 2 | Grid G1 |
-| 3 | Cathode K1 |
-| 4 | Heater H |
-| 5 | Heater H |
-| 6 | Anode A2 |
-| 7 | Grid G2 |
-| 8 | Cathode K2 |
-| 9 | Heater centre-tap |
-| top cap | none |
+| Ua, V | 400 |
+| Pa, W | 3.5 |
+| Ik, mA | 60 |
+| Ih, mA (nominal) | 400 |
 
-## Equivalents
+[1] JJ Electronic ECC99, p. 1  
 
-- No NOS Western equivalent — ECC99 is **JJ Electronic's modern original design** (introduced ~2000)
-- **JJ-recommended substitutes** (per official datasheet, with note: "Outlets on some of these types could have different set-up"): `5687`, `E182CC`, `6840`, `6BL7`
-- Functional cousins: `5687WA` (μ=18, gm=11.5, Pa=4.2 W — different pinout!), `6BL7-GTA` (octal, μ=15, Pa=10 W), `12BH7A` (similar μ, lower Ia)
-- Soviet rough counterpart: `6Н6П` (6N6P) — μ=20, gm=12, Pa=8 W per section. Different pinout but similar role
+## Capacitances
 
-## Recommended applications (per JJ datasheet)
+- grid to all but the anode 5.8, grid to anode 5.1, anode to all but the grid 0.9 pF (JJ Electronic ECC99 datasheet, jj-electronic.com/images/stories/product/preamplifying_tubes/pdf/ecc99.pdf)
 
-Direct quote of recommended uses: "Driver of power triodes such as 300B, 2A3..., Output stage headphone amplifiers, preamplifiers, power stage little P-P triode amplifiers (10W-4xECC99) and parallel voltage power supplies."
+## Pinout (noval, bottom view)
+
+JJ Electronic ECC99, p. 1:
+
+| Pin | Electrode |
+|---|---|
+| 1 | anode, first system |
+| 2 | grid, first system |
+| 3 | cathode, first system |
+| 4 | heater |
+| 5 | heater |
+| 6 | anode, second system |
+| 7 | grid, second system |
+| 8 | cathode, second system |
+| 9 | heater centre tap |
+
+## Related tubes
+
+- Similar data, other pins or heater: `E182CC`, `6N6P`
 
 ## Search log
 
-- ✓ jj-electronic.com/.../ecc99.pdf — JJ Electronic, saved
+- ✓ jj-electronic.com/images/stories/product/preamplifying_tubes/pdf/ecc99.pdf — JJ Electronic ECC99
 
 ## Notes
 
-- **JJ-specific modern tube** — there's no NOS supply chain for this designation. If JJ stops production, replacement requires functional substitution (5687, 6N6P / `6Н6П`) with circuit redesign
-- Audiophile-popular for headphone amplifiers and line stages — high transconductance + decent power dissipation
-- Higher Pa rating "combined" (9 W) than "per section × 2" (10 W) acknowledges thermal interaction — typical of modern dual-triodes
-- PDF is image-only scan
+- A design of JJ Electronic without an older original. The sheet names 5687, E182CC, 6840 and 6BL7 as substitutes and adds that some of them have another basing.
+- Recommended uses printed on the sheet: "Driver of power triodes such as 300B, 2A3..., Output stage headphone amplifiers, preamplifiers, power stage little P-P triode amplifiers (10W-4xECC99) and parallel voltage power supplies."

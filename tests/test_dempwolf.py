@@ -5,21 +5,46 @@ DEMPWOLF_EXTENDED_MODEL.md §11.
 """
 
 import math
+from types import SimpleNamespace
+from typing import Tuple
 
 import pytest
 
-from lm19.tube_params import DempwolfParams, lookup_tube
+from lm19.tube_params import DempwolfParams
 from lm19.dempwolf import (
     dempwolf_v2,
-    dempwolf_triode,
-    dempwolf_pentode,
-    dempwolf_beam_tetrode,
+    dempwolf_v2_ia_vec,
     DempwolfModel,
     load_dempwolf_model,
     _list_dempwolf_tubes,
     _softplus,
 )
 from lm19.tube_model_base import MODEL_REGISTRY
+from lm19.tube_sim import fit_koren
+from lm19.constants import (
+    MODEL_TYPE_DEMPWOLF,
+    TOPOLOGY_PENTODE,
+    TOPOLOGY_TRIODE,
+    TOPOLOGY_TRIODE_CONNECTED,
+    EXP_ARGUMENT_MAX,
+)
+from tests._fixtures import stage_of
+from tests._real_data import real_points
+
+
+def dempwolf_triode(vpk: float, vgk: float, *, p: DempwolfParams) -> Tuple[float, float]:
+    """The currents of the anode and of the grid, A."""
+    ia, _screen, ig = dempwolf_v2(vpk, vgk, vg2k=None, p=p)
+    return ia, ig
+
+
+def dempwolf_pentode(vpk: float, vgk: float, vg2k: float, *, p: DempwolfParams) -> Tuple[float, float, float]:
+    """The currents of the anode, of the screen and of the grid, A."""
+    ia, ig2, ig = dempwolf_v2(vpk, vgk, vg2k, p=p)
+    return ia, ig2 or 0.0, ig
+
+
+dempwolf_beam_tetrode = dempwolf_pentode
 
 
 # ---------------------------------------------------------------------------
@@ -89,11 +114,20 @@ class TestTriode12AX7:
         ipk, igk = dempwolf_triode(250.0, -10.0, p=P_12AX7_RSD1)
         assert ipk * 1000.0 < 0.01, f"Should be cutoff, IPK = {ipk*1000:.4f} mA"
 
-    def test_current_conservation_triode(self):
-        """IPK = IK - IGK must hold (no negative IPK)."""
+    def test_the_grid_takes_its_current_out_of_the_cathode(self):
+        """Past 0 V the grid takes its current out of the cathode current
+        and the anode keeps the rest: anode and grid together carry what
+        the same triode without grid current gives its anode."""
+        import dataclasses
+        no_grid_current = dataclasses.replace(P_12AX7_RSD1, Gg=0.0)
+        grid_currents = []
         for vgk in [-4, -2, -1, 0, 0.5, 1.0]:
             ipk, _, igk = dempwolf_v2(200.0, vgk, vg2k=None, p=P_12AX7_RSD1)
+            ik, _, _ = dempwolf_v2(200.0, vgk, vg2k=None, p=no_grid_current)
             assert ipk >= 0, f"Negative IPK at VGK={vgk}"
+            assert ipk + igk == pytest.approx(ik, rel=1e-9), f"VGK={vgk}"
+            grid_currents.append(igk)
+        assert grid_currents[-1] > 0.01 * ik, "no grid current to take out"
 
     def test_specimen_variation(self):
         """All three 12AX7 specimens should give reasonable results."""
@@ -130,29 +164,20 @@ class TestPentodeEL34:
         # §11.2: IPK ≈ 40 mA
         assert 20 < ipk_ma < 80, f"IPK = {ipk_ma:.1f} mA"
 
-    def test_current_conservation_pentode(self):
-        """IPK + IG2K + IGK == IK_total (within float precision)."""
-        for vgk in [-30, -20, -10, -5, 0]:
-            ipk, ig2k, igk = dempwolf_v2(300.0, vgk, 300.0, p=P_EL34)
-            total = ipk + (ig2k or 0.0) + igk
-            # Recompute IK_total for comparison
-            # Total should be > 0 and consistent
-            assert total >= 0, f"Negative total at VGK={vgk}"
-            # Check splitting: IPK + IG2K == I_through
-            i_through = ipk + (ig2k or 0.0)
-            assert abs(i_through + igk - total) < 1e-15
-
     def test_adaptive_knee(self):
-        """Knee should be wider at VGK=0 than at VGK=-20."""
-        # At knee region (Va ≈ Kvb_eff), compare alpha values
-        # VGK=0: Kvb_eff = 24 + 0.5 * (300/11) ≈ 37.6
-        # VGK=-20: Kvb_eff = 24 + 0.5 * (300/11 - 20) ≈ 27.6
-        ipk_0, _, _ = dempwolf_v2(30.0, 0.0, 300.0, p=P_EL34)
-        ipk_20, _, _ = dempwolf_v2(30.0, -20.0, 300.0, p=P_EL34)
-        # At Va=30V (in the knee), VGK=0 should have more current
-        # going to G2 (wider knee → lower alpha)
-        # Both should be positive
-        assert ipk_0 >= 0 and ipk_20 >= 0
+        """The knee widens with the grid voltage (Kvb1): at 30 V on the
+        anode a grid at 0 V sends a larger share of the current to the
+        screen than one at -20 V; without Kvb1 the share is one."""
+        import dataclasses
+
+        def anode_share(p, vgk):
+            ipk, ig2k, _ = dempwolf_v2(30.0, vgk, 300.0, p=p)
+            return ipk / (ipk + ig2k)
+
+        assert P_EL34.Kvb1 > 0
+        assert anode_share(P_EL34, 0.0) < 0.9 * anode_share(P_EL34, -20.0)
+        flat = dataclasses.replace(P_EL34, Kvb1=0.0)
+        assert anode_share(flat, 0.0) == pytest.approx(anode_share(flat, -20.0), rel=1e-9)
 
     def test_fg2_screen_current_at_high_va(self):
         """With fg2>0, IG2K should not vanish at high Va."""
@@ -179,13 +204,18 @@ class TestBeamTetrode6L6GC:
         assert ig2k_ma > 5, f"IG2K = {ig2k_ma:.1f} mA"
 
     def test_kink_peak(self):
-        """Near VPK ≈ 190V (x=1/Ks=0.25), secondary emission peaks."""
-        ipk_190, ig2k_190, _ = dempwolf_beam_tetrode(190.0, 0.0, 250.0, p=P_6L6GC)
-        ipk_100, ig2k_100, _ = dempwolf_beam_tetrode(100.0, 0.0, 250.0, p=P_6L6GC)
-        ipk_300, ig2k_300, _ = dempwolf_beam_tetrode(300.0, 0.0, 250.0, p=P_6L6GC)
-        # At 190V the secondary emission effect should be strongest
-        # IG2K at 190V should be elevated compared to 300V
-        assert ig2k_190 > ig2k_300, "Kink: IG2K at 190V should exceed IG2K at 300V"
+        """Below the screen voltage secondary emission sends current to the
+        screen: at 190 V it is several times what the same tube without it
+        gives; above the screen (300 V) there is none to send."""
+        import dataclasses
+        quiet = dataclasses.replace(P_6L6GC, sigma=0.0)
+        assert P_6L6GC.sigma > 0
+        _, ig2k_190, _ = dempwolf_beam_tetrode(190.0, 0.0, 250.0, p=P_6L6GC)
+        _, ig2k_190_quiet, _ = dempwolf_beam_tetrode(190.0, 0.0, 250.0, p=quiet)
+        _, ig2k_300, _ = dempwolf_beam_tetrode(300.0, 0.0, 250.0, p=P_6L6GC)
+        _, ig2k_300_quiet, _ = dempwolf_beam_tetrode(300.0, 0.0, 250.0, p=quiet)
+        assert ig2k_190 > 3.0 * ig2k_190_quiet
+        assert ig2k_300 == pytest.approx(ig2k_300_quiet, rel=1e-12)
 
     def test_no_kink_above_vg2(self):
         """Above VG2K, x=0, no secondary emission effect."""
@@ -203,14 +233,6 @@ class TestBeamTetrode6L6GC:
         # Should be very close (x=0 means I_sec=0)
         assert abs(ipk - ipk_ref) < 1e-10
         assert abs(ig2k - ig2k_ref) < 1e-10
-
-    def test_current_conservation_beam(self):
-        """IPK + IG2K + IGK == IK_total for beam tetrode."""
-        for vpk in [50, 100, 190, 250, 400]:
-            ipk, ig2k, igk = dempwolf_v2(vpk, -10.0, 250.0, p=P_6L6GC)
-            total = ipk + (ig2k or 0.0) + igk
-            assert total >= 0, f"Negative total at VPK={vpk}"
-
 
 # ===================================================================
 # Numerical safety (§12)
@@ -263,7 +285,7 @@ class TestModelIntegration:
 
     def test_registry_has_dempwolf(self):
         """Dempwolf should be registered in MODEL_REGISTRY."""
-        assert "dempwolf" in MODEL_REGISTRY
+        assert MODEL_TYPE_DEMPWOLF in MODEL_REGISTRY
 
     def test_registry_label(self):
         assert MODEL_REGISTRY["dempwolf"].label == "Dempwolf v2"
@@ -351,14 +373,14 @@ class TestModelIntegration:
         assert callable(entry.fitter)
         # Empty data should raise RuntimeError, not NotImplementedError
         with pytest.raises(RuntimeError):
-            entry.fitter([], "triode")
+            entry.fitter([], TOPOLOGY_TRIODE)
 
     def test_fitter_too_few_points(self):
         """Fitter should raise RuntimeError on insufficient data."""
         points = [{"ua": 100, "ug1": -2, "ia": 0.01}]
         entry = MODEL_REGISTRY["dempwolf"]
         with pytest.raises(RuntimeError):
-            entry.fitter(points, "triode")
+            entry.fitter(points, TOPOLOGY_TRIODE)
 
 
 # ===================================================================
@@ -374,6 +396,8 @@ from lm19.constants import (
 )
 from lm19.tube_model_base import (
     MODEL_TYPE_DEMPWOLF,
+    ConvergenceTracker,
+    ExtractedFitData,
 )
 
 
@@ -426,54 +450,29 @@ class TestFitterTriode:
     def triode_fit(self):
         """Fit synthetic 12AX7 triode data once for all tests."""
         points = _generate_triode_points(P_12AX7_RSD1)
-        return fit_dempwolf(points, "triode")
+        return fit_dempwolf(points, TOPOLOGY_TRIODE)
 
-    def test_fit_returns_result(self, triode_fit):
-        assert triode_fit is not None
-        assert triode_fit.model_type == MODEL_TYPE_DEMPWOLF
-        assert triode_fit.topology == TOPOLOGY_TRIODE
-
-    def test_fit_model_object(self, triode_fit):
-        assert triode_fit.model is not None
+    def test_what_the_fit_says(self, triode_fit):
+        assert (triode_fit.model_type, triode_fit.topology) == (
+            MODEL_TYPE_DEMPWOLF, TOPOLOGY_TRIODE)
         assert isinstance(triode_fit.model, DempwolfModel)
-
-    def test_rms_error_low(self, triode_fit):
-        """RMS error on clean synthetic data should be < 0.1 mA."""
-        assert triode_fit.rms_error < 0.1, \
-            f"RMS = {triode_fit.rms_error:.4f} mA, expected < 0.1"
-
-    def test_max_error_low(self, triode_fit):
-        """Max error on clean synthetic data should be < 0.5 mA."""
-        assert triode_fit.max_error < 0.5, \
-            f"Max = {triode_fit.max_error:.4f} mA, expected < 0.5"
-
-    def test_mu_recovery(self, triode_fit):
-        """Fitted µ should be close to reference (103.2)."""
-        fitted_mu = triode_fit.params["mu"]
-        assert abs(fitted_mu - 103.2) / 103.2 < 0.15, \
-            f"µ = {fitted_mu:.1f}, expected ~103.2"
-
-    def test_G_recovery(self, triode_fit):
-        """Fitted G should be in the right order of magnitude."""
-        fitted_G = triode_fit.params["G"]
-        assert 1e-4 < fitted_G < 1e-2, \
-            f"G = {fitted_G:.4e}, expected ~2.242e-3"
-
-    def test_gamma_recovery(self, triode_fit):
-        """Fitted γ should be close to reference (1.26)."""
-        fitted_gamma = triode_fit.params["gamma"]
-        assert 0.9 < fitted_gamma < 1.8, \
-            f"γ = {fitted_gamma:.3f}, expected ~1.26"
-
-    def test_n_points(self, triode_fit):
-        """Should report reasonable number of points used."""
+        assert set(triode_fit.params) >= {"mu", "G", "gamma", "C", "Gg", "xi", "Cg",
+                                          "Kvb_t", "Kw"}
         assert triode_fit.n_points > 20
+        assert 0 <= triode_fit.rms_error <= triode_fit.max_error < 0.01
+        assert (triode_fit.rms_ig2, triode_fit.max_ig2) == (None, None)
 
-    def test_params_dict_has_keys(self, triode_fit):
-        """Result params dict should have core Dempwolf keys."""
-        d = triode_fit.params
-        for key in ("mu", "G", "gamma", "C", "Gg", "xi", "Cg", "Kvb_t"):
-            assert key in d, f"Missing key '{key}' in params"
+    @pytest.mark.parametrize("name", ["mu", "G", "gamma", "C", "Kvb_t"])
+    def test_points_of_a_set_give_the_set_back(self, triode_fit, name):
+        """Without noise, every parameter the points speak of."""
+        assert triode_fit.params[name] == pytest.approx(
+            getattr(P_12AX7_RSD1, name), rel=0.01)
+
+    def test_points_of_the_published_equation_get_no_widening(self, triode_fit):
+        """Their bend has one width: the one the fit gives the anode a part
+        in is none."""
+        at_300_v = triode_fit.params["Kw"] * 300.0
+        assert at_300_v < 0.01 / P_12AX7_RSD1.C
 
     def test_triode_connected_alias(self):
         """topology='triode_connected' should use pentode path with ug2=ua."""
@@ -482,7 +481,7 @@ class TestFitterTriode:
         for p in points:
             p["ug2"] = p["ua"]
             p["ig2"] = 0.0
-        result = fit_dempwolf(points, "triode_connected")
+        result = fit_dempwolf(points, TOPOLOGY_TRIODE_CONNECTED)
         assert result.topology == TOPOLOGY_PENTODE
         assert result.rms_error < 1.0
 
@@ -507,7 +506,7 @@ class TestTriodeJointRefine:
     def refine_fit(self):
         points = _generate_triode_points(
             self._P_TRUE, ua_range=(20, 300, 20), ug1_range=(-8, -1.5, 0.5))
-        return fit_dempwolf(points, "triode")
+        return fit_dempwolf(points, TOPOLOGY_TRIODE)
 
     def test_kvb_t_recovered_without_grid_region(self, refine_fit):
         kvbt = refine_fit.params["Kvb_t"]
@@ -520,7 +519,7 @@ class TestTriodeJointRefine:
             f"RMS = {refine_fit.rms_error:.4f} mA, expected < 0.05"
 
     def test_grid_params_frozen_without_grid_data(self, refine_fit):
-        """Mutation-audit pin (M2): with no grid-region points
+        """With no grid-region points
         Gg/ξ/Cg must stay EXACTLY at the phase-2 defaults — unfrozen they
         wander to fit noise (observed: Gg 6e-4 → 5.2e-3, a 9× fictional
         grid current shipped into SPICE exports) while every rms assert
@@ -531,6 +530,112 @@ class TestTriodeJointRefine:
         assert p["Gg"] == pytest.approx(gg, rel=1e-9)
         assert p["xi"] == pytest.approx(xi, rel=1e-9)
         assert p["Cg"] == pytest.approx(cg, rel=1e-9)
+
+
+class TestTheBendThatWidensIsFitted:
+    """Points of a triode whose cut-off widens with the anode voltage, as
+    measured triodes do: the published equation cannot follow them, and the
+    second harmonic is what it misses."""
+
+    _P_TRUE = DempwolfParams(
+        mu=20.0, G=2e-3, gamma=1.4, C=10.0,
+        Gg=6e-4, xi=1.3, Cg=10.0, Kvb_t=300.0, Kw=0.008,
+    )
+    # 250 V, 10 mA, a load of three anode resistances
+    _STAGE = dict(ub=400.0, ra=20.0, ug1=-6.0, swing=3.0)
+
+    @pytest.fixture(scope="class")
+    def points(self):
+        return _generate_triode_points(
+            self._P_TRUE, ua_range=(20, 400, 20), ug1_range=(-16, -2, 1.0))
+
+    @pytest.fixture(scope="class")
+    def fit(self, points):
+        return fit_dempwolf(points, TOPOLOGY_TRIODE)
+
+    @pytest.mark.parametrize("name", ["mu", "G", "gamma", "C", "Kw"])
+    def test_the_set_is_given_back(self, fit, name):
+        assert fit.converged
+        assert fit.params[name] == pytest.approx(
+            getattr(self._P_TRUE, name), rel=0.02)
+
+    def test_a_stage_on_the_fit_is_the_stage_on_the_tube(self, fit):
+        tube = DempwolfModel("tube", TOPOLOGY_TRIODE, self._P_TRUE)
+        true, fitted = (stage_of(m, **self._STAGE) for m in (tube, fit.model))
+        assert true["hd2"] > 1.0
+        assert fitted["hd2"] == pytest.approx(true["hd2"], rel=0.02)
+
+    def test_the_published_equation_would_miss_it(self, points):
+        """What the scenario is for: the best fit of one width everywhere
+        reads less than two thirds of the second harmonic."""
+        from lm19.tube_model_base import extract_arrays
+        from scipy.optimize import least_squares
+        data = extract_arrays(points, topology=TOPOLOGY_TRIODE,
+                              ia_thr_mA=0.05, min_count=5)
+
+        def params(x):
+            return DempwolfParams(mu=x[0], G=x[1], gamma=x[2], C=x[3],
+                                  Gg=0.0, xi=1.0, Cg=1.0, Kvb_t=x[4])
+
+        fits = [least_squares(
+            lambda x: dempwolf_v2_ia_vec(data.ua, data.ug1, None, p=params(x)) - data.ia,
+            [20.0, 2e-3, 1.4, c, 300.0],
+            bounds=([1.5, 1e-5, 0.8, 0.05, 0.0], [500.0, 0.5, 2.5, 50.0, 5000.0]))
+            for c in (0.3, 1.0, 10.0)]
+        best = min(fits, key=lambda r: r.cost)
+        model = DempwolfModel("published", TOPOLOGY_TRIODE, params(best.x))
+        tube = DempwolfModel("tube", TOPOLOGY_TRIODE, self._P_TRUE)
+        assert stage_of(model, **self._STAGE)["hd2"] < (
+            0.67 * stage_of(tube, **self._STAGE)["hd2"])
+
+
+class TestTheSecondHarmonicOfMeasuredTriodes:
+    """Measured triodes of four kinds, a stage inside what was measured.
+    Koren, whose bend widens with the anode too, follows their curves; the
+    published Dempwolf read 0.2 to 0.6 of its second harmonic."""
+
+    @pytest.mark.parametrize("name, stage", [
+        ("triode_6S19P_real.json", dict(ub=150.0, ra=0.8, ug1=-16.0, swing=6.0)),
+        ("triode_1626_etracer.json", dict(ub=350.0, ra=8.0, ug1=-30.0, swing=12.0)),
+        ("triode_ecc81_datasheet.json", dict(ub=350.0, ra=30.0, ug1=-2.0, swing=1.0)),
+        ("triode_6Z9P_etracer.json", dict(ub=300.0, ra=6.0, ug1=-2.5, swing=1.0)),
+    ])
+    def test_the_fit_reads_it_as_koren_does(self, name, stage):
+        dempwolf, koren = (fit(real_points(name), TOPOLOGY_TRIODE)
+                           for fit in (fit_dempwolf, fit_koren))
+        assert dempwolf.rms_error < 1.05 * koren.rms_error
+        by_koren = stage_of(koren.model, **stage)["hd2"]
+        assert by_koren > 1.0
+        assert stage_of(dempwolf.model, **stage)["hd2"] == pytest.approx(
+            by_koren, rel=0.2)
+
+
+class TestWhichOfTheFitsOfATriodeIsKept:
+
+    def test_the_one_that_lies_on_the_points_wherever_it_stands(self, monkeypatch):
+        """The fit of a triode is made from several starts. One of them comes
+        to the tube, the others stay where they were put."""
+        import lm19.dempwolf as dw
+        tube = DempwolfParams(mu=20.0, G=2e-3, gamma=1.4, C=4.0,
+                              Gg=6e-4, xi=1.3, Cg=10.0, Kvb_t=300.0, Kw=0.004)
+        ua, ug1 = (a.ravel() for a in np.meshgrid(
+            np.arange(50.0, 301.0, 50.0), np.arange(-8.0, -1.0, 1.0)))
+        ia = dempwolf_v2_ia_vec(ua, ug1, None, p=tube)
+        asked = []
+
+        def one_of_them_arrives(residual, x0, **_):
+            asked.append(len(x0))
+            there = [tube.mu, tube.G, tube.gamma, tube.C, tube.Kvb_t, tube.Kw]
+            return SimpleNamespace(
+                x=there if len(asked) == 2 else x0, success=True)
+
+        monkeypatch.setattr(dw, "least_squares", one_of_them_arrives)
+        kept = dw._fit_triode_refine(
+            ua, ug1, ia, [30.0, 1e-3, 1.2, 2.0, 6e-4, 1.3, 10.0, 1200.0],
+            ConvergenceTracker(), fit_grid=False)
+
+        assert len(asked) > 2, "a start after the one that arrives"
+        assert kept == tube
 
 
 class TestTriodeMetricHonesty:
@@ -544,7 +649,7 @@ class TestTriodeMetricHonesty:
         from lm19.tube_model_base import extract_arrays
         points = _generate_triode_points(
             P_12AX7_RSD1, ua_range=(50, 300, 25), ug1_range=(-3, 1, 0.5))
-        result = fit_dempwolf(points, "triode")
+        result = fit_dempwolf(points, TOPOLOGY_TRIODE)
         data = extract_arrays(points, topology=TOPOLOGY_TRIODE,
                               ia_thr_mA=0.05, min_count=5)
         ia_model_mA = result.model.ia_array(data.ua, data.ug1, 0.0)
@@ -561,46 +666,22 @@ class TestFitterPentode:
     def pentode_fit(self):
         """Fit synthetic EL34 pentode data once for all tests."""
         points = _generate_pentode_points(P_EL34)
-        return fit_dempwolf(points, "pentode")
+        return fit_dempwolf(points, TOPOLOGY_PENTODE)
 
-    def test_fit_returns_result(self, pentode_fit):
-        assert pentode_fit is not None
-        assert pentode_fit.model_type == MODEL_TYPE_DEMPWOLF
-        assert pentode_fit.topology == TOPOLOGY_PENTODE
-
-    def test_fit_model_object(self, pentode_fit):
-        assert pentode_fit.model is not None
+    def test_what_the_fit_says(self, pentode_fit):
+        assert (pentode_fit.model_type, pentode_fit.topology) == (
+            MODEL_TYPE_DEMPWOLF, TOPOLOGY_PENTODE)
         assert isinstance(pentode_fit.model, DempwolfModel)
-
-    def test_rms_error_low(self, pentode_fit):
-        """RMS error on clean synthetic pentode data should be < 0.1 mA."""
-        assert pentode_fit.rms_error < 0.1, \
-            f"RMS = {pentode_fit.rms_error:.4f} mA, expected < 0.1"
-
-    def test_max_error_reasonable(self, pentode_fit):
-        """Max error on clean synthetic pentode data should be < 0.5 mA."""
-        assert pentode_fit.max_error < 0.5, \
-            f"Max = {pentode_fit.max_error:.4f} mA, expected < 0.5"
-
-    def test_mu_recovery(self, pentode_fit):
-        """Fitted µ should be close to reference (11.0)."""
-        fitted_mu = pentode_fit.params["mu"]
-        assert abs(fitted_mu - 11.0) / 11.0 < 0.3, \
-            f"µ = {fitted_mu:.1f}, expected ~11.0"
-
-    def test_n_points(self, pentode_fit):
-        """Should report reasonable number of points used."""
         assert pentode_fit.n_points > 50
+        assert 0 <= pentode_fit.rms_error <= pentode_fit.max_error < 0.01
+        assert 0 <= pentode_fit.rms_ig2 <= pentode_fit.max_ig2 < 0.01
 
-    def test_params_dict_has_pentode_keys(self, pentode_fit):
-        """Result params dict should have pentode-specific keys."""
-        d = pentode_fit.params
-        for key in ("mu", "G", "gamma", "C", "Kvb", "Kvb1", "fg2"):
-            assert key in d, f"Missing key '{key}' in params"
-
-    def test_fg2_positive(self, pentode_fit):
-        """fg2 should be positive (screen interception)."""
-        assert pentode_fit.params.get("fg2", 0) >= 0
+    @pytest.mark.parametrize("name", ["mu", "G", "gamma", "C", "Kvb", "Kvb1", "fg2"])
+    def test_points_of_a_set_give_the_set_back(self, pentode_fit, name):
+        """Without noise, every parameter the points speak of (the grid
+        current does not show in them)."""
+        assert pentode_fit.params[name] == pytest.approx(
+            getattr(P_EL34, name), rel=0.01)
 
     def test_forward_eval_matches(self, pentode_fit):
         """Model from fit should produce reasonable Ia for known point."""
@@ -619,27 +700,26 @@ class TestFitPhase2PentodeBranch:
     on the large pentode C and cannot recover them.
     """
 
-    def _grid_region_data(self):
-        from lm19.dempwolf import _EXP_CLIP
+    def _grid_region_data(self) -> Tuple[ExtractedFitData, Tuple[float, ...], Tuple[float, ...]]:
         mu, G, gamma, C = 11.0, 3.0e-3, 1.35, 750.0
         Gg, xi, Cg = 6.0e-4, 1.3, 10.0
         ug1 = np.array([-0.5, 0.0, 0.5, 1.0, 2.0, 3.0, 4.0])
         ua = np.full_like(ug1, 250.0)
         ug2 = np.full_like(ug1, 300.0)
-        arg = np.clip(C * (1.0 / mu + ug1 / ug2), -_EXP_CLIP, _EXP_CLIP)
+        arg = np.clip(C * (1.0 / mu + ug1 / ug2), -EXP_ARGUMENT_MAX, EXP_ARGUMENT_MAX)
         ik = G * ((ug2 / C) * np.log1p(np.exp(arg))) ** gamma
-        arg_g = np.clip(Cg * ug1, -_EXP_CLIP, _EXP_CLIP)
+        arg_g = np.clip(Cg * ug1, -EXP_ARGUMENT_MAX, EXP_ARGUMENT_MAX)
         igk = Gg * (np.log1p(np.exp(arg_g)) / Cg) ** xi
-        ia = ik - igk  # ig2=0 → phase-2 cathode target = ia
-        ig2 = np.zeros_like(ug1)
-        return ua, ug1, ug2, ia, ig2, (mu, G, gamma, C), (Gg, xi, Cg)
+        data = ExtractedFitData(
+            ua=ua, ug1=ug1, ug2=ug2, ia=ik - igk,
+            ig2=np.zeros_like(ug1),  # → phase-2 cathode target = ia
+            n_points=len(ug1), has_ig2=True)
+        return data, (mu, G, gamma, C), (Gg, xi, Cg)
 
     def test_pentode_branch_recovers_grid_params(self):
         from lm19.dempwolf import _fit_phase2
-        from scipy.optimize import least_squares
-        ua, ug1, ug2, ia, ig2, phase1, (Gg, xi, Cg) = self._grid_region_data()
-        gp, _ = _fit_phase2(ua, ug1, ia, phase1, least_squares,
-                            ug2=ug2, ig2=ig2)
+        data, phase1, (Gg, xi, Cg) = self._grid_region_data()
+        gp, _ = _fit_phase2(data, phase1, ConvergenceTracker(), of_a_pentode=True)
         assert abs(gp[0] - Gg) / Gg < 0.1, f"Gg={gp[0]:.3e} expected {Gg}"
         assert abs(gp[1] - xi) / xi < 0.1, f"xi={gp[1]:.3f} expected {xi}"
         assert abs(gp[2] - Cg) / Cg < 0.1, f"Cg={gp[2]:.3f} expected {Cg}"
@@ -648,41 +728,55 @@ class TestFitPhase2PentodeBranch:
         """The pre-fix triode-form cathode cannot recover the grid params —
         pins the bug so the fix cannot silently regress."""
         from lm19.dempwolf import _fit_phase2
-        from scipy.optimize import least_squares
-        ua, ug1, ug2, ia, ig2, phase1, (Gg, xi, Cg) = self._grid_region_data()
-        gp, _ = _fit_phase2(ua, ug1, ia, phase1, least_squares)  # no ug2 → bug
+        data, phase1, (Gg, xi, Cg) = self._grid_region_data()
+        gp, _ = _fit_phase2(data, phase1, ConvergenceTracker())  # as a triode → bug
         assert abs(gp[0] - Gg) / Gg > 0.5, f"Gg={gp[0]:.3e} unexpectedly near ref"
 
     def test_pentode_fit_passes_ug2_to_phase2(self, monkeypatch):
-        """The pentode fitter must hand Ug2 to phase 2 (call-site guard)."""
+        """The pentode fitter must ask phase 2 for the form that reads Ug2
+        (call-site guard)."""
         import lm19.dempwolf as D
         captured = {}
         orig = D._fit_phase2
 
-        def spy(ua, ug1, ia, phase1, least_squares, fit_kvb_t=False,
-                ug2=None, ig2=None, tracker=None, warnings_out=None):
-            captured["ug2_passed"] = ug2 is not None
-            return orig(ua, ug1, ia, phase1, least_squares,
-                        fit_kvb_t=fit_kvb_t, ug2=ug2, ig2=ig2, tracker=tracker,
-                        warnings_out=warnings_out)
+        def spy(data, phase1, tracker, *, of_a_pentode=False, **rest):
+            captured["ug2_passed"] = of_a_pentode and bool(np.all(data.ug2 > 0))
+            return orig(data, phase1, tracker, of_a_pentode=of_a_pentode, **rest)
 
         monkeypatch.setattr(D, "_fit_phase2", spy)
-        D.fit_dempwolf(_generate_pentode_points(P_EL34), "pentode")
+        D.fit_dempwolf(_generate_pentode_points(P_EL34), TOPOLOGY_PENTODE)
         assert captured.get("ug2_passed") is True
+
+    def test_a_tube_with_its_screen_on_the_anode_keeps_the_triode_form(self, monkeypatch):
+        """It is physically a triode, and the pentode form reads the grid
+        region of such a scan worse (call-site guard)."""
+        import lm19.dempwolf as D
+        forms = []
+        orig = D._fit_phase2
+
+        def spy(data, phase1, tracker, *, of_a_pentode=False, **rest):
+            forms.append(of_a_pentode)
+            return orig(data, phase1, tracker, of_a_pentode=of_a_pentode, **rest)
+
+        monkeypatch.setattr(D, "_fit_phase2", spy)
+        tied = [dict(p, ug2=p["ua"]) for p in _generate_triode_points(
+            P_12AX7_RSD1, ua_range=(50, 300, 50), ug1_range=(-3, 1, 1))]
+        D.fit_dempwolf(tied, TOPOLOGY_TRIODE_CONNECTED)
+        assert forms == [False]
 
     def test_determinability_fallback_to_triode(self, caplog):
         """A true pentode with <2 distinct grid-region Ug1 levels is
         underdetermined → phase 2 falls back to the triode cathode form and
         warns (failure-visibility), rather than seeding phase 4 with a bad fit."""
+        import dataclasses
         import logging
         from lm19.dempwolf import _fit_phase2
-        from scipy.optimize import least_squares
-        ua, ug1, ug2, ia, ig2, phase1, _ = self._grid_region_data()
-        ug1_one = np.zeros_like(ug1)  # collapse to a single grid-region level
+        data, phase1, _ = self._grid_region_data()
+        # collapse to a single positive level
+        data = dataclasses.replace(data, ug1=np.ones_like(data.ug1))
         with caplog.at_level(logging.WARNING, logger="lm19.dempwolf"):
-            gp_pent, _ = _fit_phase2(ua, ug1_one, ia, phase1, least_squares,
-                                     ug2=ug2, ig2=ig2)
-        gp_tri, _ = _fit_phase2(ua, ug1_one, ia, phase1, least_squares)
+            gp_pent, _ = _fit_phase2(data, phase1, ConvergenceTracker(), of_a_pentode=True)
+        gp_tri, _ = _fit_phase2(data, phase1, ConvergenceTracker())
         # Pentode attempt fell back to the identical triode-form fit...
         assert np.allclose(gp_pent, gp_tri)
         # ...and the degraded path is visible.
@@ -706,42 +800,36 @@ class TestFitterBeamTetrode:
             ug1_range=(-20, 0, 2),
             ug2_vals=(250,),
         )
-        return fit_dempwolf(points, "pentode")
+        return fit_dempwolf(points, TOPOLOGY_PENTODE)
 
     def test_fit_returns_result(self, beam_fit):
         assert beam_fit is not None
         assert beam_fit.topology == TOPOLOGY_PENTODE
 
     def test_rms_error_low(self, beam_fit):
-        """RMS on clean beam tetrode data should be < 1.0 mA."""
-        assert beam_fit.rms_error < 1.0, \
-            f"RMS = {beam_fit.rms_error:.4f} mA, expected < 1.0"
+        """Without noise the fit lies on the points, of up to 245 mA."""
+        assert 0 <= beam_fit.rms_error <= beam_fit.max_error < 0.01
 
-    def test_sigma_detected(self, beam_fit):
-        """Fitter should detect secondary emission (sigma > 0)."""
-        assert beam_fit.params.get("sigma", 0) > 0.05, \
-            f"sigma = {beam_fit.params.get('sigma', 0):.4f}, expected > 0.05"
+    @pytest.mark.parametrize("name", ["mu", "G", "gamma", "Kvb", "Kvb1", "fg2",
+                                      "sigma", "Ks", "nu"])
+    def test_points_of_a_set_give_the_set_back(self, beam_fit, name):
+        """Without noise, every parameter the points speak of. They stay
+        clear of the cut-off, whose bend is C, and stand on one screen level,
+        where lam and w act only together."""
+        assert beam_fit.params[name] == pytest.approx(
+            getattr(P_6L6GC, name), rel=1e-3)
 
-    def test_mu_recovery(self, beam_fit):
-        """Fitted µ should be close to reference (8.7)."""
-        fitted_mu = beam_fit.params["mu"]
-        assert abs(fitted_mu - 8.7) / 8.7 < 0.3, \
-            f"µ = {fitted_mu:.1f}, expected ~8.7"
+    @pytest.mark.parametrize("ug1", [0.0, -8.0])
+    def test_forward_eval_kink(self, beam_fit, ug1):
+        """The fitted model goes through the kink as the tube does: the
+        current sinks behind the knee and is back at the screen voltage."""
+        def through(ia_of):
+            return [ia_of(ua, ug1, 250.0) for ua in (50.0, 150.0, 250.0)]
 
-    def test_kvb_recovery(self, beam_fit):
-        """Fitted Kvb should be in reasonable range."""
-        fitted_kvb = beam_fit.params["Kvb"]
-        assert 2.0 < fitted_kvb < 80.0, \
-            f"Kvb = {fitted_kvb:.1f}, expected ~12.0"
-
-    def test_forward_eval_kink(self, beam_fit):
-        """Fitted model should reproduce kink region behavior."""
-        model = beam_fit.model
-        # At Va=100 (below Vg2=250), secondary emission should reduce Ia
-        ia_100 = model.ia(100.0, 0.0, 250.0)
-        ia_350 = model.ia(350.0, 0.0, 250.0)
-        # Both should be positive
-        assert ia_100 > 0 and ia_350 > 0
+        tube = through(lambda *volts: 1000.0 * dempwolf_beam_tetrode(
+            *volts, p=P_6L6GC)[0])
+        assert tube[1] < min(tube[0], tube[2]), "no kink to go through"
+        assert through(beam_fit.model.ia) == pytest.approx(tube, rel=1e-3)
 
 
 # ===================================================================
@@ -863,7 +951,7 @@ class TestHasKink:
         for p in points:
             p["ig2"] = 0.0  # simulate missing Ig2 measurement
         with caplog.at_level(logging.WARNING, logger="lm19.dempwolf"):
-            fit_dempwolf(points, "pentode")
+            fit_dempwolf(points, TOPOLOGY_PENTODE)
         assert any("masking" in r.getMessage().lower()
                    or "below-knee" in r.getMessage().lower()
                    for r in caplog.records)
@@ -878,12 +966,12 @@ class TestHasKink:
             ug1_range=(-10, 0, 2), ug2_vals=(250,),
         )
         with caplog.at_level(logging.WARNING, logger="lm19.dempwolf"):
-            fit_dempwolf(points, "pentode")
+            fit_dempwolf(points, TOPOLOGY_PENTODE)
         assert not any("masking" in r.getMessage().lower()
                        for r in caplog.records)
 
     def test_phases_3_4_see_full_dataset(self, monkeypatch):
-        """Mutation-audit pin (M3): the phase-1/2 mask must NOT
+        """The phase-1/2 mask must NOT
         leak into phases 3-4 — Kvb/Kvb1/Kn/fg2 parameterize the knee, and
         re-coupling them to the above-knee subset fits the knee without
         knee data (all rms asserts stayed green under that mutation)."""
@@ -899,22 +987,22 @@ class TestHasKink:
         seen = {}
         orig1, orig3, orig4 = dw._fit_phase1, dw._fit_phase3, dw._fit_phase4
 
-        def spy1(ua, *a, **k):
-            seen["p1"] = len(ua)
-            return orig1(ua, *a, **k)
+        def spy1(data, *a, **k):
+            seen["p1"] = len(data.ua)
+            return orig1(data, *a, **k)
 
-        def spy3(ua, *a, **k):
-            seen["p3"] = len(ua)
-            return orig3(ua, *a, **k)
+        def spy3(data, *a, **k):
+            seen["p3"] = len(data.ua)
+            return orig3(data, *a, **k)
 
-        def spy4(ua, *a, **k):
-            seen["p4"] = len(ua)
-            return orig4(ua, *a, **k)
+        def spy4(data, *a, **k):
+            seen["p4"] = len(data.ua)
+            return orig4(data, *a, **k)
 
         monkeypatch.setattr(dw, "_fit_phase1", spy1)
         monkeypatch.setattr(dw, "_fit_phase3", spy3)
         monkeypatch.setattr(dw, "_fit_phase4", spy4)
-        dw.fit_dempwolf(points, "pentode")
+        dw.fit_dempwolf(points, TOPOLOGY_PENTODE)
 
         assert seen["p1"] < n_full, "mask did not engage — test is vacuous"
         assert seen["p3"] == n_full, "phase 3 must see the knee data"
@@ -932,24 +1020,38 @@ class TestBoundsHygiene:
             "A hi (§14.2 perturbative Durchgriff)"
         assert _PENTODE_BOUNDS_HI[5] == pytest.approx(2.5), "xi hi (§10.6)"
 
-    def test_beam_joint_refine_uses_shared_bounds(self):
-        """Mutation-audit pin (M5): the beam joint refine must
-        derive its bounds from the shared constants — it historically
-        carried divergent literals (fg2 0.5, A 0.01: a 6× emission scale at
-        500 V, far past the perturbative Durchgriff regime), invisible to
-        every quality assert."""
-        import inspect
+    def test_beam_joint_refine_uses_shared_bounds(self, monkeypatch):
+        """The joint refine of a beam tetrode takes its bounds from the
+        shared constants: literals of its own once let fg2 reach 0.5 and
+        A 0.01 -- a 6x emission scale at 500 V, far past the perturbative
+        Durchgriff -- invisible to every quality assert."""
         import lm19.dempwolf as dw
-        src = inspect.getsource(dw._fit_pentode)
-        assert "_PENTODE_BOUNDS_HI + _SEC_EMISSION_BOUNDS_HI" in src
-        assert "_PENTODE_BOUNDS_LO" in src
+        real = dw._search
+        joint = []
+
+        def spy(tracker, phase_name, residual, x0, bounds, *args, **told):
+            if "joint refine (with sec.emission)" in phase_name:
+                joint.append(bounds)
+            return real(tracker, phase_name, residual, x0, bounds, *args, **told)
+
+        monkeypatch.setattr(dw, "_search", spy)
+        # (a positive grid among them: every parameter is free then)
+        points = _generate_pentode_points(
+            P_6L6GC, ua_range=(10, 400, 10), ug1_range=(-20, 4, 2),
+            ug2_vals=(250,))
+        dw.fit_dempwolf(points, TOPOLOGY_PENTODE)
+        assert joint, "the fit did not take the path of a beam tetrode"
+        lo, hi = joint[0]
+        assert list(hi) == list(dw._PENTODE_BOUNDS_HI + dw._SEC_EMISSION_BOUNDS_HI)
+        assert list(lo) == list(dw._PENTODE_BOUNDS_LO + [dw._JOINT_SIGMA_MIN]
+                                + dw._SEC_EMISSION_BOUNDS_LO[1:])
 
 
 class TestRealBeamTetrodeFit:
     """Integration pin on the real 6P1P scan — the only real beam tetrode
     in the dataset pool.
 
-    Mutation-audit pin (M1): with phase-5 multi-start reverted
+    With the phase-5 multi-start reverted
     to a single (λ=1, ν=2) start, ALL synthetic tests stay green while the
     real 6P1P fit collapses to σ ≈ 0 (kink lost): the 5-param secondary-
     emission landscape is multimodal and only real-scan geometry exposes it.
@@ -967,7 +1069,7 @@ class TestRealBeamTetrodeFit:
         base = Path(__file__).parent / "spice_test_data" / "converted"
         pts = json.loads((base / "pentode_6P1P_real.json")
                          .read_text(encoding="utf-8"))["points"][::2]
-        result = fit_dempwolf(pts, "pentode")
+        result = fit_dempwolf(pts, TOPOLOGY_PENTODE)
         dp = result.model.dempwolf
         assert dp.sigma > 0.5, \
             f"sigma = {dp.sigma:.3f} — real dynatron kink lost"
@@ -988,21 +1090,20 @@ class TestFitterPentodeNoIg2:
         points = _generate_pentode_points(P_EL34)
         for p in points:
             p["ig2"] = 0.0  # simulate missing Ig2 measurement
-        return fit_dempwolf(points, "pentode")
+        return fit_dempwolf(points, TOPOLOGY_PENTODE)
 
     def test_fit_succeeds(self, fit_no_ig2):
         assert fit_no_ig2 is not None
         assert fit_no_ig2.model_type == MODEL_TYPE_DEMPWOLF
 
     def test_rms_reasonable(self, fit_no_ig2):
-        """Without Ig2 guidance, fit should still be decent for Ia."""
-        assert fit_no_ig2.rms_error < 5.0, \
-            f"RMS = {fit_no_ig2.rms_error:.4f} mA"
+        """The anode current is described whole without the screen's: points
+        without noise, of up to 243 mA, have the fit lying on them."""
+        assert 0 <= fit_no_ig2.rms_error <= fit_no_ig2.max_error < 0.01
 
     def test_mu_in_range(self, fit_no_ig2):
-        """µ should still be in a reasonable range."""
-        mu = fit_no_ig2.params["mu"]
-        assert 3.0 < mu < 50.0, f"µ = {mu:.1f}"
+        """... and mu, which the anode current speaks of, is the tube's."""
+        assert fit_no_ig2.params["mu"] == pytest.approx(P_EL34.mu, rel=1e-3)
 
 
 # ===================================================================
@@ -1020,7 +1121,7 @@ class TestFitterNoisyData:
         for p in points:
             noise = 1.0 + rng.normal(0, 0.02)  # ±2%
             p["ia"] = max(p["ia"] * noise, 0.0)
-        return fit_dempwolf(points, "triode")
+        return fit_dempwolf(points, TOPOLOGY_TRIODE)
 
     def test_rms_under_noise_level(self, noisy_triode_fit):
         """RMS should be on the order of the noise, not blow up."""
@@ -1043,7 +1144,7 @@ class TestFitterNoisyData:
             noise_ig2 = 1.0 + rng.normal(0, 0.03)
             p["ia"] = max(p["ia"] * noise_ia, 0.0)
             p["ig2"] = max(p["ig2"] * noise_ig2, 0.0)
-        return fit_dempwolf(points, "pentode")
+        return fit_dempwolf(points, TOPOLOGY_PENTODE)
 
     def test_pentode_noisy_rms(self, noisy_pentode_fit):
         """Noisy pentode RMS should stay bounded."""
@@ -1072,22 +1173,13 @@ class TestFitterTriodeConnected:
             P_EL34, ua_range=(20, 300, 10),
             ug1_range=(-20, 0, 2), ug2_vals=None,
         )
-        return fit_dempwolf(points, "triode_connected")
+        return fit_dempwolf(points, TOPOLOGY_TRIODE_CONNECTED)
 
-    def test_fit_succeeds(self, triconn_fit):
-        assert triconn_fit is not None
+    def test_the_set_is_read_back(self, triconn_fit):
+        """The curves of a known set, clean: the fit is that set."""
         assert triconn_fit.model_type == MODEL_TYPE_DEMPWOLF
-
-    def test_rms_error_low(self, triconn_fit):
-        """RMS on clean triode_connected data should be < 0.5 mA."""
-        assert triconn_fit.rms_error < 0.5, \
-            f"RMS = {triconn_fit.rms_error:.4f} mA"
-
-    def test_mu_recovery(self, triconn_fit):
-        """Fitted µ should be close to reference (11.0)."""
-        mu = triconn_fit.params["mu"]
-        assert abs(mu - 11.0) / 11.0 < 0.3, \
-            f"µ = {mu:.1f}, expected ~11.0"
+        assert triconn_fit.rms_error < 0.01
+        assert triconn_fit.params["mu"] == pytest.approx(P_EL34.mu, rel=0.01)
 
     def test_C_is_kp_scale(self, triconn_fit):
         """Fitted C should be in Kp range (>>1), not original Dempwolf range."""
@@ -1137,11 +1229,11 @@ class TestNormalizedFormulaSafety:
 # ===================================================================
 
 class TestScalarVsVectorized:
-    """Ensure dempwolf_v2() and _eval_pentode_vec() produce identical results."""
+    """Ensure dempwolf_v2() and _currents() of an array produce identical results."""
 
     def test_pentode_consistency(self):
         """Scalar and vectorized pentode eval must match exactly."""
-        from lm19.dempwolf import _eval_pentode_vec
+        from lm19.dempwolf import _currents
         p = P_EL34
         test_pts = [
             (300.0, -10.0, 300.0), (100.0, -5.0, 250.0),
@@ -1149,7 +1241,7 @@ class TestScalarVsVectorized:
         ]
         for ua, ug1, ug2 in test_pts:
             ipk_s, ig2_s, _ = dempwolf_v2(ua, ug1, ug2, p=p)
-            ipk_v, ig2_v = _eval_pentode_vec(
+            ipk_v, ig2_v, _ = _currents(
                 np.array([ua]), np.array([ug1]), np.array([ug2]), p,
             )
             assert abs(ipk_s - ipk_v[0]) < 1e-9, \
@@ -1174,11 +1266,11 @@ class TestScalarVsVectorized:
 
     def test_beam_tetrode_consistency(self):
         """Scalar and vectorized beam tetrode eval must match."""
-        from lm19.dempwolf import _eval_pentode_vec
+        from lm19.dempwolf import _currents
         p = P_6L6GC
         for ua in [50, 100, 200, 300]:
             ipk_s, ig2_s, _ = dempwolf_v2(float(ua), -10.0, 250.0, p=p)
-            ipk_v, ig2_v = _eval_pentode_vec(
+            ipk_v, ig2_v, _ = _currents(
                 np.array([float(ua)]), np.array([-10.0]),
                 np.array([250.0]), p,
             )
@@ -1198,7 +1290,7 @@ class TestDempwolfModelObject:
         from lm19.dempwolf import load_dempwolf_model
         model = load_dempwolf_model("EL34")
         if model is None:
-            pytest.skip("EL34 not in tube_params.json")
+            pytest.fail("EL34 is not in tube_params.json")
         ia_model = model.ia(300.0, -10.0, 300.0)
         ipk, _, _ = dempwolf_v2(300.0, -10.0, 300.0, p=model.dempwolf)
         assert abs(ia_model - ipk * 1000) < 0.001, \
@@ -1209,7 +1301,7 @@ class TestDempwolfModelObject:
         from lm19.dempwolf import load_dempwolf_model
         model = load_dempwolf_model("EL34")
         if model is None:
-            pytest.skip("EL34 not in tube_params.json")
+            pytest.fail("EL34 is not in tube_params.json")
         ig2_model = model.ig2(300.0, -10.0, 300.0)
         _, ig2k, _ = dempwolf_v2(300.0, -10.0, 300.0, p=model.dempwolf)
         assert abs(ig2_model - ig2k * 1000) < 0.001
@@ -1220,7 +1312,7 @@ class TestDempwolfModelObject:
             P_EL34, ua_range=(50, 300, 50),
             ug1_range=(-15, -3, 3), ug2_vals=(250,),
         )
-        result = fit_dempwolf(points, "pentode")
+        result = fit_dempwolf(points, TOPOLOGY_PENTODE)
         model = result.model
         max_err = 0
         for p in points:
@@ -1249,7 +1341,7 @@ class TestDempwolfModelGenerateScan:
         from lm19.dempwolf import load_dempwolf_model
         model = load_dempwolf_model(name)
         if model is None:
-            pytest.skip(f"{name} not in tube_params.json")
+            pytest.fail(f"{name} is not in tube_params.json")
         return model
 
     def test_pentode_explicit_ug2_grid(self):
@@ -1381,38 +1473,3 @@ class TestVariableMuPentode:
         ipk_blend, _, _ = dempwolf_v2(300.0, -10.0, 300.0, p=p)
         assert ipk_blend < ipk_pure, \
             f"Blended {ipk_blend:.6f} should be < pure {ipk_pure:.6f}"
-
-
-# ===================================================================
-# Dempwolf Ig2 error fields
-# ===================================================================
-
-class TestFitterIg2Errors:
-    """Verify rms_ig2 / max_ig2 are populated for pentode fits."""
-
-    @pytest.fixture(scope="class")
-    def pentode_fit(self):
-        points = _generate_pentode_points(P_EL34)
-        return fit_dempwolf(points, "pentode")
-
-    def test_ig2_errors_present(self, pentode_fit):
-        assert pentode_fit.rms_ig2 is not None
-        assert pentode_fit.max_ig2 is not None
-
-    def test_ig2_rms_positive(self, pentode_fit):
-        assert pentode_fit.rms_ig2 >= 0
-
-    def test_ig2_max_ge_rms(self, pentode_fit):
-        assert pentode_fit.max_ig2 >= pentode_fit.rms_ig2
-
-    def test_ig2_rms_reasonable(self, pentode_fit):
-        """On synthetic data, Ig2 RMS should be bounded."""
-        assert pentode_fit.rms_ig2 < 10.0, \
-            f"RMS Ig2 = {pentode_fit.rms_ig2:.2f} mA"
-
-    def test_triode_no_ig2_errors(self):
-        """Triode fit should NOT have Ig2 errors."""
-        points = _generate_triode_points(P_12AX7_RSD1)
-        result = fit_dempwolf(points, "triode")
-        assert result.rms_ig2 is None
-        assert result.max_ig2 is None

@@ -3,24 +3,40 @@ measurement logic: measure_srk, _srk_ug1_values helpers, Ug1-sweep mode,
 and real-tube Koren-model validation.
 """
 
-import os
-import sys
 import math
-import unittest
+import random
+from dataclasses import fields, replace
+from unittest.mock import MagicMock
 
 import numpy as np
-from unittest.mock import MagicMock, call, patch
+import pytest
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-
-from lm19.scan import SrkSettings, SrkVerifyError, measure_srk, _srk_ug1_values
-from lm19.protocol import encode_ug1, decode_ug1
+from lm19.analysis import Zone
+from lm19.constants import TOPOLOGY_PENTODE, TOPOLOGY_TRIODE, TOPOLOGY_TRIODE_CONNECTED
+from lm19.scan.exceptions import GridNotHeldError
+from lm19.scan.exceptions import OutputNotThereError
+from lm19.srk import SrkSettings, measure_srk, _srk_ug1_values
+import lm19.srk as srk_module
+from lm19.protocol import encode_ug1, decode_ug1, wire_room
 from lm19.calibration import CalibrationData, IA_HW_SCALE
 from lm19.spice_export import _koren_ia, _koren_ia_pentode
-from lm19.analysis import Zone, compute_s, compute_r, compute_k
+from tests._fake_device import wire_get_ia_real
 
 
-class TestMeasureSrk(unittest.TestCase):
+def _least_squares_srk(points):
+    """S, R and K of the readings by a straight line through all of them --
+    numpy's fit, not the program's: S = dIa/dUg1 (mA/V), R = 1/(dIa/dUa)
+    (kOhm), K = S * R."""
+    ug1 = np.array([p["ug1"] for p in points])
+    ua = np.array([p["ua"] for p in points])
+    ia = np.array([p["ia"] for p in points])
+    s = float(np.polyfit(ug1, ia, 1)[0])
+    r = 1.0 / float(np.polyfit(ua, ia, 1)[0])
+    return s, r, s * r
+
+
+@pytest.mark.usefixtures("no_waiting")
+class TestMeasureSrk:
     """Tests for ``measure_srk`` (S/R/K corner-method measurement)."""
 
     @staticmethod
@@ -48,12 +64,12 @@ class TestMeasureSrk(unittest.TestCase):
         client = MagicMock()
         client.set_param = MagicMock(side_effect=_set)
         client.get_param = MagicMock(side_effect=_get)
+        wire_get_ia_real(client)
         return client, state
 
     # -- basic triode ---------------------------------------------------
 
-    @patch("time.sleep")
-    def test_triode_basic_srk(self, _sleep):
+    def test_triode_basic_srk(self):
         """Triode: 4 corner points, correct S/R/K, full 7-field point dict."""
         # Ia(ua, ug1_raw): encode_ug1(-2)=200, encode_ug1(-4)=400
         ia_map = {
@@ -71,28 +87,27 @@ class TestMeasureSrk(unittest.TestCase):
         )
         s, r, k, points, _unc = measure_srk(client, settings)
 
-        self.assertEqual(len(points), 4)
+        assert len(points) == 4
         # S = 1.5 mA/V  (linear regression ia vs ug1)
-        self.assertIsNotNone(s)
-        self.assertAlmostEqual(s, 1.5, places=2)
+        assert s is not None
+        assert s == pytest.approx(1.5, abs=0.005)
         # R = 20.0 kΩ  (1 / slope of ia vs ua)
-        self.assertIsNotNone(r)
-        self.assertAlmostEqual(r, 20.0, places=1)
+        assert r is not None
+        assert r == pytest.approx(20.0, abs=0.05)
         # K = S × R = 30
-        self.assertIsNotNone(k)
-        self.assertAlmostEqual(k, 30.0, places=1)
+        assert k is not None
+        assert k == pytest.approx(30.0, abs=0.05)
         # Points have all 7 fields (new: ig2, uh, ih)
         for p in points:
             for key in ("ua", "ug1", "ug2", "ia", "ig2", "uh", "ih"):
-                self.assertIn(key, p)
+                assert key in p
         # Uh/Ih decoded correctly (63/10=6.3 V, 30/100=0.3 A)
-        self.assertAlmostEqual(points[0]["uh"], 6.3, places=1)
-        self.assertAlmostEqual(points[0]["ih"], 0.3, places=2)
+        assert points[0]["uh"] == pytest.approx(6.3, abs=0.05)
+        assert points[0]["ih"] == pytest.approx(0.3, abs=0.005)
 
     # -- pentode with fixed Ug2 ----------------------------------------
 
-    @patch("time.sleep")
-    def test_pentode_fixed_ug2(self, _sleep):
+    def test_pentode_fixed_ug2(self):
         """Pentode with fixed Ug2: set once, all points carry correct Ug2."""
         ia_map = {
             (100, 200): 800,
@@ -109,20 +124,19 @@ class TestMeasureSrk(unittest.TestCase):
         )
         s, r, k, points, _unc = measure_srk(client, settings)
 
-        self.assertEqual(len(points), 4)
+        assert len(points) == 4
         for p in points:
-            self.assertAlmostEqual(p["ug2"], 150.0)
+            assert p["ug2"] == pytest.approx(150.0)
         # Ig2 decoded: 50/100 = 0.5 mA
         for p in points:
-            self.assertAlmostEqual(p["ig2"], 0.5, places=2)
-        self.assertIsNotNone(s)
-        self.assertIsNotNone(r)
-        self.assertIsNotNone(k)
+            assert p["ig2"] == pytest.approx(0.5, abs=0.005)
+        assert s is not None
+        assert r is not None
+        assert k is not None
 
     # -- pentode track mode ---------------------------------------------
 
-    @patch("time.sleep")
-    def test_pentode_track_ug2(self, _sleep):
+    def test_pentode_track_ug2(self):
         """Track mode: Ug2 = Ua + offset for each point."""
         ia_map = {
             (100, 200): 600,
@@ -139,24 +153,23 @@ class TestMeasureSrk(unittest.TestCase):
         )
         s, r, k, points, _unc = measure_srk(client, settings)
 
-        self.assertEqual(len(points), 4)
+        assert len(points) == 4
         # Point 0: ua=100 → ug2=110
-        self.assertAlmostEqual(points[0]["ug2"], 110.0)
+        assert points[0]["ug2"] == pytest.approx(110.0)
         # Point 1: ua=200 → ug2=210
-        self.assertAlmostEqual(points[1]["ug2"], 210.0)
+        assert points[1]["ug2"] == pytest.approx(210.0)
         # Point 2: ua=100 → ug2=110
-        self.assertAlmostEqual(points[2]["ug2"], 110.0)
+        assert points[2]["ug2"] == pytest.approx(110.0)
         # Point 3: ua=200 → ug2=210
-        self.assertAlmostEqual(points[3]["ug2"], 210.0)
+        assert points[3]["ug2"] == pytest.approx(210.0)
 
     # -- track mode: screen never left above a descending anode ---------
 
-    @patch("time.sleep")
-    def test_track_mode_ug2_dropped_before_ua_descends(self, _sleep):
-        """ML-129: between Ug1 curves the device sits at Ua=ua_max with
+    def test_track_mode_ug2_dropped_before_ua_descends(self):
+        """Between Ug1 curves the device sits at Ua=ua_max with
         Ug2=ua_max+offset; Ug2 must be dropped to the first-Ua level BEFORE
         Ua descends, otherwise the screen stays far above the anode for a
-        full settle (Ig2 spike). Mirrors _sweep_ug2_track's entry order."""
+        full settle (Ig2 spike)."""
         ia_map = {
             (100, 200): 600,
             (200, 200): 1200,
@@ -182,22 +195,24 @@ class TestMeasureSrk(unittest.TestCase):
         # Replay the command stream: whenever Ua is commanded DOWN, the Ug2
         # setpoint at that moment must already match the new (lower) level.
         ua_state, ug2_state = 0.0, 0.0
+        descents = 0
         for name, value in commands:
             if name == "Ua":
                 if value < ua_state:
-                    self.assertLessEqual(
-                        ug2_state, value + settings.ug2_offset + 1.0,
+                    descents += 1
+                    assert ug2_state <= value + settings.ug2_offset + 1.0, (
                         f"Ua commanded down to {value} V while Ug2 still at "
                         f"{ug2_state} V — screen left above the anode")
                 ua_state = value
             elif name == "Ug2":
                 ug2_state = value
+        # the second curve does start from the top of the first
+        assert descents > 0, "the anode was never taken down"
 
     # -- Ua verify failure ----------------------------------------------
 
-    @patch("time.sleep")
-    def test_ua_verify_failure_raises(self, _sleep):
-        """Ua fails to settle within tolerance → SrkVerifyError."""
+    def test_ua_verify_failure_raises(self):
+        """Ua fails to settle within tolerance → OutputNotThereError."""
         state = {"Ua": 0, "Ug1": 0, "Ug2": 0}
 
         def _set(name, value):
@@ -211,6 +226,7 @@ class TestMeasureSrk(unittest.TestCase):
         client = MagicMock()
         client.set_param = MagicMock(side_effect=_set)
         client.get_param = MagicMock(side_effect=_get)
+        wire_get_ia_real(client)
 
         settings = SrkSettings(
             ua_min=100, ua_max=200,
@@ -218,15 +234,27 @@ class TestMeasureSrk(unittest.TestCase):
             ug2=0, samples=1, is_triode=True,
             ua_tolerance=2.0, verify_retries=3,
         )
-        with self.assertRaises(SrkVerifyError) as ctx:
+        with pytest.raises(OutputNotThereError) as ctx:
             measure_srk(client, settings)
-        self.assertIn("Ua failed to settle", str(ctx.exception))
+        assert (ctx.value.name, ctx.value.told) == ("Ua", 100.0)
+
+    def test_a_corner_has_the_voltages_its_supplies_came_to(self):
+        """Its samples read the anode and the screen once more, 2 V lower here:
+        S, R and K are of the voltages the two were held to."""
+        client, _ = self._make_srk_mock(ia_const=1000)
+        read = client.get_snapshot
+        client.get_snapshot = lambda: replace(
+            taken := read(), ua=taken.ua - 2, ug2=taken.ug2 - 2)
+        settings = SrkSettings(
+            ua_min=100, ua_max=200, ug1_min=-4, ug1_max=-2, ug2=150,
+            samples=1, calibration=CalibrationData())
+        points = measure_srk(client, settings)[3]
+        assert [(p["ua"], p["ug2"]) for p in points] == [(100, 150), (200, 150)] * 2
 
     # -- Ug1 drift during Ua/Ug2 settle --------------------------------
 
-    @patch("time.sleep")
-    def test_ug1_drift_raises(self, _sleep):
-        """Ug1 drifts during Ua settle → SrkVerifyError."""
+    def test_ug1_drift_raises(self):
+        """Ug1 drifts during Ua settle → OutputNotThereError."""
         state = {"Ua": 0, "Ug1": 0, "Ug2": 0}
         drift = {"active": False}
 
@@ -243,22 +271,22 @@ class TestMeasureSrk(unittest.TestCase):
         client = MagicMock()
         client.set_param = MagicMock(side_effect=_set)
         client.get_param = MagicMock(side_effect=_get)
+        wire_get_ia_real(client)
 
         settings = SrkSettings(
             ua_min=100, ua_max=200,
             ug1_min=-4, ug1_max=-2,
             ug2=0, samples=1, is_triode=True,
-            ug1_verify_tolerance=0.2,
+            ug1_verify_tolerance=0.2, calibration=CalibrationData(),
         )
-        with self.assertRaises(SrkVerifyError) as ctx:
+        with pytest.raises(OutputNotThereError) as ctx:
             measure_srk(client, settings)
-        self.assertIn("Ug1 drifted", str(ctx.exception))
+        assert (ctx.value.name, ctx.value.told, ctx.value.reads) == ("Ug1", -4.0, -4.5)
 
     # -- Ug2 verify failure ---------------------------------------------
 
-    @patch("time.sleep")
-    def test_ug2_verify_failure_raises(self, _sleep):
-        """Pentode: Ug2 never reaches target → SrkVerifyError."""
+    def test_ug2_verify_failure_raises(self):
+        """Pentode: Ug2 never reaches target → OutputNotThereError."""
         state = {"Ua": 0, "Ug1": 0, "Ug2": 0}
 
         def _set(name, value):
@@ -272,6 +300,7 @@ class TestMeasureSrk(unittest.TestCase):
         client = MagicMock()
         client.set_param = MagicMock(side_effect=_set)
         client.get_param = MagicMock(side_effect=_get)
+        wire_get_ia_real(client)
 
         settings = SrkSettings(
             ua_min=100, ua_max=200,
@@ -280,14 +309,13 @@ class TestMeasureSrk(unittest.TestCase):
             is_triode=False, ug2_track_ua=False,
             ug2_tolerance=2.0, verify_retries=3,
         )
-        with self.assertRaises(SrkVerifyError) as ctx:
+        with pytest.raises(OutputNotThereError) as ctx:
             measure_srk(client, settings)
-        self.assertIn("Ug2 failed to settle", str(ctx.exception))
+        assert (ctx.value.name, ctx.value.told) == ("Ug2", 150.0)
 
     # -- stop callback --------------------------------------------------
 
-    @patch("time.sleep")
-    def test_stop_callback(self, _sleep):
+    def test_stop_callback(self):
         """Stop after 2 points — only first Ug1 curve measured."""
         client, _ = self._make_srk_mock(ia_const=10)
         call_count = [0]
@@ -306,61 +334,136 @@ class TestMeasureSrk(unittest.TestCase):
         )
         s, r, k, points, _unc = measure_srk(
             client, settings, progress=progress, stop=stop)
-        self.assertEqual(len(points), 2)
+        assert len(points) == 2
 
-    # -- safety: Ua set before Ug2 in track mode ------------------------
+    # -- safety: the order of the three supplies ------------------------
 
-    @patch("time.sleep")
-    def test_ua_set_before_ug2_in_track_mode(self, _sleep):
-        """Track-mode command order, two-tier policy:
+    def _commands_of_a_run(self, grid_left_v, **mode):
+        """The (name, raw) commands of one S/R/K run whose grid stood at
+        ``grid_left_v`` when it began, the anode and the screen at zero."""
+        client, state = self._make_srk_mock(ia_const=10)
+        state["Ug1"] = encode_ug1(grid_left_v)
+        commands = []
 
-        - WITHIN a curve (ascending Ua) each per-point Ug2 follows its Ua —
-          the tube briefly sees higher Ua with the old lower Ug2 (lower
-          transient Pg2);
-        - at CURVE ENTRY a lone Ug2 pre-drop right before the Ug1 command is
-          deliberate (ML-129): it lowers the screen before Ua descends from
-          the previous curve's maximum.
-        """
-        client, _ = self._make_srk_mock(ia_const=10)
+        def _set(name, value):
+            commands.append((name, value))
+            state[name] = value
+
+        client.set_param = MagicMock(side_effect=_set)
         settings = SrkSettings(
-            ua_min=100, ua_max=200,
-            ug1_min=-4, ug1_max=-2,
-            ug2=0, samples=1, calibration=CalibrationData(),
-            is_triode=False, ug2_track_ua=True, ug2_offset=0,
-        )
+            ua_min=100, ua_max=200, ug1_min=-4, ug1_max=-2,
+            samples=1, calibration=CalibrationData(), **mode)
         measure_srk(client, settings)
+        return commands
 
-        set_names = [c[0][0] for c in client.set_param.call_args_list]
-        ug2_indices = [i for i, n in enumerate(set_names) if n == "Ug2"]
+    def test_track_mode_from_rest_opens_the_grid_last(self):
+        """From rest the grid holds the tube cut off: the anode goes up,
+        the screen follows it, and only then is the grid opened. The
+        screen first, against a grid opened next, took the whole cathode
+        current with no anode voltage to share it."""
+        commands = self._commands_of_a_run(
+            -24.0, ug2=0, is_triode=False, ug2_track_ua=True, ug2_offset=10)
+        assert commands[:3] == [("Ua", 100), ("Ug2", 110), ("Ug1", encode_ug1(-4))]
 
-        for ug2_i in ug2_indices:
-            # Entry pre-drop: the next Ua/Ug1 command ahead is the curve's
-            # Ug1 — this Ug2 belongs to the ML-129 entry sequence, skip.
-            is_entry_drop = False
-            for j in range(ug2_i + 1, len(set_names)):
-                if set_names[j] == "Ug1":
-                    is_entry_drop = True
-                    break
-                if set_names[j] == "Ua":
-                    break
-            if is_entry_drop:
-                continue
-            # Per-point order: walk backwards, must find "Ua" before "Ug1"
-            found_ua = False
-            for j in range(ug2_i - 1, -1, -1):
-                if set_names[j] == "Ua":
-                    found_ua = True
-                    break
-                if set_names[j] == "Ug1":
-                    break
-            self.assertTrue(
-                found_ua,
-                f"Ug2 at pos {ug2_i} not preceded by Ua within same point")
+    def test_track_mode_closes_a_grid_left_open_first(self):
+        """After a scan or a manual session the grid may stand more open
+        than the zone: it is closed before the anode or the screen is
+        raised against it."""
+        commands = self._commands_of_a_run(
+            -1.0, ug2=0, is_triode=False, ug2_track_ua=True, ug2_offset=10)
+        assert commands[:3] == [("Ug1", encode_ug1(-4)), ("Ua", 100), ("Ug2", 110)]
+
+    def test_track_mode_whole_run_in_order(self):
+        """Within a curve the screen follows the anode up; to the next
+        curve it comes down before the anode, and the grid opens last."""
+        commands = self._commands_of_a_run(
+            -24.0, ug2=0, is_triode=False, ug2_track_ua=True, ug2_offset=10)
+        assert commands == [("Ua", 100), ("Ug2", 110), ("Ug1", encode_ug1(-4)), ("Ua", 200),
+                            ("Ug2", 210), ("Ug2", 110), ("Ua", 100), ("Ug1", encode_ug1(-2)),
+                            ("Ua", 200), ("Ug2", 210)]
+
+    def test_fixed_screen_run_in_order(self):
+        """A screen on its own supply is raised once, after the anode and
+        before the grid is opened; the next curve places the anode and
+        then opens the grid."""
+        commands = self._commands_of_a_run(
+            -24.0, ug2=150, is_triode=False, ug2_track_ua=False)
+        assert commands == [("Ua", 100), ("Ug2", 150), ("Ug1", encode_ug1(-4)), ("Ua", 200), ("Ua",
+                                                                                              100),
+                            ("Ug1", encode_ug1(-2)), ("Ua", 200)]
+
+    def test_fixed_screen_closes_a_grid_left_open_first(self):
+        commands = self._commands_of_a_run(
+            -1.0, ug2=150, is_triode=False, ug2_track_ua=False)
+        assert commands[:3] == [("Ug1", encode_ug1(-4)), ("Ua", 100), ("Ug2", 150)]
+
+    def test_triode_run_in_order(self):
+        """A triode has no screen to place: its supply is zeroed once,
+        and the grid is opened after the anode is up."""
+        commands = self._commands_of_a_run(-24.0, ug2=0, is_triode=True)
+        assert commands == [("Ug2", 0), ("Ua", 100), ("Ug1", encode_ug1(-4)), ("Ua", 200), ("Ua",
+                                                                                            100),
+                            ("Ug1", encode_ug1(-2)), ("Ua", 200)]
+
+    def test_triode_closes_a_grid_left_open_first(self):
+        commands = self._commands_of_a_run(-1.0, ug2=0, is_triode=True)
+        assert commands[:3] == [("Ug2", 0), ("Ug1", encode_ug1(-4)), ("Ua", 100)]
+
+    def test_a_grid_that_does_not_close_stops_the_run_before_the_anode(self):
+        """The grid is closed first so that the anode and the screen are
+        not raised against an open one. If it does not arrive, nothing
+        is raised at all."""
+        state = {"Ua": 0, "Ug1": encode_ug1(-1.0), "Ug2": 0}
+        commands = []
+
+        def _set(name, value):
+            commands.append((name, value))
+            if name != "Ug1":          # the grid supply does not respond
+                state[name] = value
+
+        client = MagicMock()
+        client.set_param = MagicMock(side_effect=_set)
+        client.get_param = MagicMock(
+            side_effect=lambda name, real=False: state.get(name, 0))
+        wire_get_ia_real(client)
+        settings = SrkSettings(
+            ua_min=100, ua_max=200, ug1_min=-4, ug1_max=-2,
+            ug2=150, samples=1, calibration=CalibrationData(),
+            is_triode=False, ug2_track_ua=False,
+            ug1_verify_tolerance=0.2, verify_retries=2,
+        )
+        with pytest.raises(GridNotHeldError) as ctx:
+            measure_srk(client, settings)
+        assert (ctx.value.told, ctx.value.reads) == (-4.0, -1.0)
+        # ... and what may stand there is taken off
+        assert {name for name, _ in commands[:-2]} == {"Ug1"}
+        assert commands[-2:] == [("Ug2", 0), ("Ua", 0)]
+
+    def test_points_carry_the_voltages_read_back(self):
+        """A point records where the anode and the screen were found to
+        stand, within their tolerance — not where they were asked to."""
+        client, state = self._make_srk_mock(ia_const=10)
+        scripted = client.get_param.side_effect
+        read_back = {"Ua": 1, "Ug2": -1}
+
+        def _get(name, real=False):
+            return scripted(name, real) + read_back.get(name, 0)
+
+        client.get_param = MagicMock(side_effect=_get)
+        wire_get_ia_real(client)
+        state["Ug1"] = encode_ug1(-24.0)
+        settings = SrkSettings(
+            ua_min=100, ua_max=200, ug1_min=-4, ug1_max=-2,
+            ug2=0, samples=1, calibration=CalibrationData(),
+            is_triode=False, ug2_track_ua=True, ug2_offset=10,
+        )
+        _, _, _, points, _ = measure_srk(client, settings)
+        assert [p["ua"] for p in points] == [101, 201, 101, 201]
+        assert [p["ug2"] for p in points] == [109, 209, 109, 209]
 
     # -- samples averaging (Ia / Ig2) ----------------------------------
 
-    @patch("time.sleep")
-    def test_samples_averaging(self, _sleep):
+    def test_samples_averaging(self):
         """With samples=3, Ia and Ig2 are averaged via _read_measurement_point."""
         state = {"Ua": 0, "Ug1": 0, "Ug2": 0}
         ia_reads = [1000, 1200, 1100]   # raw; avg decode_ia → 11.0 mA per point
@@ -385,6 +488,7 @@ class TestMeasureSrk(unittest.TestCase):
         client = MagicMock()
         client.set_param = MagicMock(side_effect=_set)
         client.get_param = MagicMock(side_effect=_get)
+        wire_get_ia_real(client)
 
         settings = SrkSettings(
             ua_min=100, ua_max=200,
@@ -395,14 +499,13 @@ class TestMeasureSrk(unittest.TestCase):
         s, r, k, points, _unc = measure_srk(client, settings)
 
         # First point: (10+12+11)/3 = 11.0 mA
-        self.assertAlmostEqual(points[0]["ia"], 11.0, places=1)
+        assert points[0]["ia"] == pytest.approx(11.0, abs=0.05)
         # Ig2 avg: 3×(60/100) / 3 = 0.6 mA
-        self.assertAlmostEqual(points[0]["ig2"], 0.6, places=2)
+        assert points[0]["ig2"] == pytest.approx(0.6, abs=0.005)
 
     # -- progress callback fires ----------------------------------------
 
-    @patch("time.sleep")
-    def test_progress_callback(self, _sleep):
+    def test_progress_callback(self):
         """Progress callback receives (done, 4) for each measured point."""
         client, _ = self._make_srk_mock(ia_const=10)
         progress_calls = []
@@ -416,61 +519,97 @@ class TestMeasureSrk(unittest.TestCase):
         measure_srk(client, settings,
                      progress=lambda d, t: progress_calls.append((d, t)))
 
-        self.assertEqual(progress_calls,
-                         [(1, 4), (2, 4), (3, 4), (4, 4)])
+        assert progress_calls == [(1, 4), (2, 4), (3, 4), (4, 4)]
 
 
-class TestSrkUg1Values(unittest.TestCase):
+class TestTheZoneOfTheMeasurement:
+    """The corners are read back by the settings they were measured by: S
+    and R of a pentode are taken another way than those of a triode."""
+
+    @pytest.mark.parametrize("mode", [
+        dict(is_triode=True, ug2=0.0),
+        dict(is_triode=False, ug2=150.0),
+        dict(is_triode=False, ug2=0.0, ug2_track_ua=True, ug2_offset=10.0)],
+        ids=[TOPOLOGY_TRIODE, TOPOLOGY_PENTODE, TOPOLOGY_TRIODE_CONNECTED])
+    def test_every_word_of_it_is_that_of_the_settings(self, mode, monkeypatch) -> None:
+        asked = []
+        real = srk_module.compute_sr_zone
+        monkeypatch.setattr(
+            srk_module, "compute_sr_zone",
+            lambda points, zone, *more: (asked.append(zone), real(points, zone, *more))[1])
+        monkeypatch.setattr("time.sleep", lambda seconds: None)
+        # 1.5 mA/V along the grid, 20 kOhm along the anode
+        client, _ = TestMeasureSrk._make_srk_mock(ia_map={
+            (100, 200): 500, (200, 200): 1000, (100, 400): 200, (200, 400): 700})
+        settings = SrkSettings(ua_min=100, ua_max=200, ug1_min=-4, ug1_max=-2,
+                               samples=1, calibration=CalibrationData(), **mode)
+        measure_srk(client, settings)
+        (zone,) = asked
+        words = {f.name for f in fields(Zone)}
+        assert words <= {f.name for f in fields(SrkSettings)}
+        # each of its corners was read as near as this to where it was asked:
+        # the tolerance, and a step of the wire
+        ua = settings.ua_tolerance + wire_room("Ua")
+        ug1 = settings.ug1_verify_tolerance + wire_room("Ug1")
+        room = {"ua_min": -ua, "ua_max": ua, "ug1_min": -ug1, "ug1_max": ug1,
+                "ug2_tolerance": ua + wire_room("Ug2")}
+        asked_for = {name: getattr(settings, name) for name in words}
+        assert {name: getattr(zone, name) for name in words} == {
+            name: pytest.approx(value + room[name]) if name in room else value
+            for name, value in asked_for.items()}
+
+
+class TestSrkUg1Values:
     """Tests for _srk_ug1_values helper (Ug1 step generation)."""
 
     def test_no_step_returns_two_points(self):
         """ug1_step=0 → classic [ug1_min, ug1_max]."""
         s = SrkSettings(ua_min=100, ua_max=200, ug1_min=-4, ug1_max=-2, ug2=0)
         vals = _srk_ug1_values(s)
-        self.assertEqual(vals, [-4, -2])
+        assert vals == [-4, -2]
 
     def test_negative_step_returns_two_points(self):
         """ug1_step<0 treated as disabled."""
         s = SrkSettings(ua_min=100, ua_max=200, ug1_min=-4, ug1_max=-2, ug2=0,
                         ug1_step=-0.1)
         vals = _srk_ug1_values(s)
-        self.assertEqual(vals, [-4, -2])
+        assert vals == [-4, -2]
 
     def test_step_0_04_in_0_48_zone(self):
         """Step 0.04V in zone -2.48 to -2.0 → 13 values."""
         s = SrkSettings(ua_min=100, ua_max=200, ug1_min=-2.48, ug1_max=-2.0,
                         ug2=0, ug1_step=0.04)
         vals = _srk_ug1_values(s)
-        self.assertEqual(len(vals), 13)
-        self.assertAlmostEqual(vals[0], -2.48, places=4)
-        self.assertAlmostEqual(vals[-1], -2.0, places=4)
+        assert len(vals) == 13
+        assert vals[0] == pytest.approx(-2.48, abs=5e-5)
+        assert vals[-1] == pytest.approx(-2.0, abs=5e-5)
 
     def test_step_0_08_in_0_48_zone(self):
         """Step 0.08V in zone -2.48 to -2.0 → 7 values."""
         s = SrkSettings(ua_min=100, ua_max=200, ug1_min=-2.48, ug1_max=-2.0,
                         ug2=0, ug1_step=0.08)
         vals = _srk_ug1_values(s)
-        self.assertEqual(len(vals), 7)
-        self.assertAlmostEqual(vals[0], -2.48, places=4)
-        self.assertAlmostEqual(vals[-1], -2.0, places=4)
+        assert len(vals) == 7
+        assert vals[0] == pytest.approx(-2.48, abs=5e-5)
+        assert vals[-1] == pytest.approx(-2.0, abs=5e-5)
 
     def test_step_larger_than_range(self):
         """Step > range → still includes both endpoints."""
         s = SrkSettings(ua_min=100, ua_max=200, ug1_min=-4, ug1_max=-2,
                         ug2=0, ug1_step=5.0)
         vals = _srk_ug1_values(s)
-        self.assertEqual(len(vals), 2)
-        self.assertAlmostEqual(vals[0], -4.0)
-        self.assertAlmostEqual(vals[-1], -2.0)
+        assert len(vals) == 2
+        assert vals[0] == pytest.approx(-4.0)
+        assert vals[-1] == pytest.approx(-2.0)
 
     def test_step_exact_division(self):
         """Step exactly divides range → no duplicate endpoint."""
         s = SrkSettings(ua_min=100, ua_max=200, ug1_min=-4, ug1_max=-2,
                         ug2=0, ug1_step=0.5)
         vals = _srk_ug1_values(s)
-        self.assertEqual(len(vals), 5)  # -4, -3.5, -3.0, -2.5, -2.0
-        self.assertAlmostEqual(vals[0], -4.0)
-        self.assertAlmostEqual(vals[-1], -2.0)
+        assert len(vals) == 5  # -4, -3.5, -3.0, -2.5, -2.0
+        assert vals[0] == pytest.approx(-4.0)
+        assert vals[-1] == pytest.approx(-2.0)
 
     def test_monotonically_increasing(self):
         """All values are strictly increasing (Ug1 from more-negative to less-negative)."""
@@ -478,10 +617,11 @@ class TestSrkUg1Values(unittest.TestCase):
                         ug2=0, ug1_step=0.06)
         vals = _srk_ug1_values(s)
         for i in range(len(vals) - 1):
-            self.assertLess(vals[i], vals[i + 1])
+            assert vals[i] < vals[i + 1]
 
 
-class TestMeasureSrkSweep(unittest.TestCase):
+@pytest.mark.usefixtures("no_waiting")
+class TestMeasureSrkSweep:
     """Tests for measure_srk with ug1_step > 0 (Ug1 sweep / mini-scan)."""
 
     @staticmethod
@@ -509,10 +649,10 @@ class TestMeasureSrkSweep(unittest.TestCase):
         client = MagicMock()
         client.set_param = MagicMock(side_effect=_set)
         client.get_param = MagicMock(side_effect=_get)
+        wire_get_ia_real(client)
         return client, state
 
-    @patch("time.sleep")
-    def test_sweep_produces_correct_point_count(self, _sleep):
+    def test_sweep_produces_correct_point_count(self):
         """Sweep 0.04V in 0.48V zone → 13 Ug1 × 2 Ua = 26 points."""
         client, _ = self._make_srk_mock(ia_const=10)
         settings = SrkSettings(
@@ -522,39 +662,39 @@ class TestMeasureSrkSweep(unittest.TestCase):
             is_triode=True, ug1_step=0.04,
         )
         s, r, k, points, _unc = measure_srk(client, settings)
-        self.assertEqual(len(points), 26)
+        assert len(points) == 26
 
-    @patch("time.sleep")
-    def test_sweep_improves_s_precision(self, _sleep):
-        """With a linear Ia(ug1), sweep S should match the slope exactly."""
-        # Ia = 2.0 * abs(ug1) + 0.01 * ua  (linear, S = -2.0 mA/V)
-        # encode_ug1(-2) = 200, Ia_raw → decode_ia → mA
-        def ia_fn(ua_raw, ug1_raw):
-            # ug1_raw = abs(V)*100, decode: -(ug1_raw/100)
-            ug1 = -(ug1_raw / 100.0)
-            # Ia(ug1) = S * ug1 + offset + small ua dependence
-            # S = -2.0 mA/V (negative because ug1 is negative)
-            ia = 2.0 * (-ug1) + 0.01 * ua_raw  # always positive
-            return ia / IA_HW_SCALE  # raw protocol value → decode_ia gives mA
+    def test_sweep_improves_s_precision(self):
+        """A triode of 2 mA/V, its current read with a spread of 0.05 mA:
+        over ten measurements the S of the sweep stands less than half as far
+        from that as the S of the four corners."""
+        def measured(step, seed):
+            noise = random.Random(seed)
 
-        client, _ = self._make_srk_mock(ia_fn=ia_fn)
-        settings = SrkSettings(
-            ua_min=100, ua_max=200,
-            ug1_min=-4, ug1_max=-2,
-            ug2=0, samples=1, calibration=CalibrationData(),
-            is_triode=True, ug1_step=0.04,
-        )
-        s, r, k, points, _unc = measure_srk(client, settings)
+            def ia_fn(ua_raw, ug1_raw):
+                # mu = 20: 2 mA at 100 V and -4 V, 16 mA at 200 V and -2 V
+                ia = 2.0 * (decode_ug1(ug1_raw) + ua_raw / 20.0)
+                return round((ia + noise.gauss(0.0, 0.05)) / IA_HW_SCALE)
 
-        # S = dIa/dUg1 for linear function: slope = -2.0 (less negative ug1 → lower Ia)
-        self.assertIsNotNone(s)
-        self.assertAlmostEqual(s, -2.0, places=2)
-        # Many points → good regression
-        self.assertGreater(len(points), 20)
+            client, _ = self._make_srk_mock(ia_fn=ia_fn)
+            return measure_srk(client, SrkSettings(
+                ua_min=100, ua_max=200,
+                ug1_min=-4, ug1_max=-2,
+                ug2=0, samples=1, calibration=CalibrationData(),
+                is_triode=True, ug1_step=step,
+            ))[0]
 
-    @patch("time.sleep")
-    def test_sweep_all_points_in_zone(self, _sleep):
-        """All swept points should be within the SRK zone for regression."""
+        def off_by(step):
+            return math.sqrt(sum((measured(step, seed) - 2.0) ** 2 for seed in range(10)) / 10)
+
+        corners, sweep = off_by(0.0), off_by(0.04)
+        # the noise does tell on the corners: by half of itself
+        assert 0.01 < corners < 0.05
+        assert sweep < corners / 2
+
+    def test_sweep_all_points_in_zone(self):
+        """The sweep takes the zone from one end of the grid to the other, a
+        step at a time, at both of its anode voltages, and nothing outside."""
         client, _ = self._make_srk_mock(ia_const=10)
         settings = SrkSettings(
             ua_min=100, ua_max=200,
@@ -564,14 +704,11 @@ class TestMeasureSrkSweep(unittest.TestCase):
         )
         s, r, k, points, _unc = measure_srk(client, settings)
 
-        for p in points:
-            self.assertGreaterEqual(p["ua"], 100)
-            self.assertLessEqual(p["ua"], 200)
-            self.assertGreaterEqual(p["ug1"], -4)
-            self.assertLessEqual(p["ug1"], -2)
+        assert [(p["ug1"], p["ua"]) for p in points] == [
+            (pytest.approx(-4.0 + 0.1 * step), ua)
+            for step in range(21) for ua in (100, 200)]
 
-    @patch("time.sleep")
-    def test_sweep_pentode_track_mode(self, _sleep):
+    def test_sweep_pentode_track_mode(self):
         """Sweep mode works correctly with pentode track-Ua mode."""
         client, _ = self._make_srk_mock(ia_const=10, ig2_val=20)
         settings = SrkSettings(
@@ -584,14 +721,13 @@ class TestMeasureSrkSweep(unittest.TestCase):
         s, r, k, points, _unc = measure_srk(client, settings)
 
         # 5 ug1 values × 2 ua = 10 points
-        self.assertEqual(len(points), 10)
+        assert len(points) == 10
         # Check Ug2 tracking
         for p in points:
             expected_ug2 = p["ua"] + 10
-            self.assertAlmostEqual(p["ug2"], expected_ug2)
+            assert p["ug2"] == pytest.approx(expected_ug2)
 
-    @patch("time.sleep")
-    def test_sweep_progress_callback(self, _sleep):
+    def test_sweep_progress_callback(self):
         """Progress callback receives correct (done, total) for sweep."""
         client, _ = self._make_srk_mock(ia_const=10)
         progress_calls = []
@@ -605,11 +741,10 @@ class TestMeasureSrkSweep(unittest.TestCase):
                      progress=lambda d, t: progress_calls.append((d, t)))
 
         # 3 ug1 values (-4, -3, -2) × 2 ua = 6 points
-        self.assertEqual(len(progress_calls), 6)
-        self.assertEqual(progress_calls[-1], (6, 6))
+        assert len(progress_calls) == 6
+        assert progress_calls[-1] == (6, 6)
 
-    @patch("time.sleep")
-    def test_sweep_stop_mid_measurement(self, _sleep):
+    def test_sweep_stop_mid_measurement(self):
         """Stop callback halts sweep partway through."""
         client, _ = self._make_srk_mock(ia_const=10)
         call_count = [0]
@@ -628,10 +763,11 @@ class TestMeasureSrkSweep(unittest.TestCase):
         )
         s, r, k, points, _unc = measure_srk(
             client, settings, progress=progress, stop=stop)
-        self.assertEqual(len(points), 4)
+        assert len(points) == 4
 
 
-class TestSrkRealTubes(unittest.TestCase):
+@pytest.mark.usefixtures("no_waiting")
+class TestSrkRealTubes:
     """S/R/K tests using Koren models of real tubes from tube_params.json.
 
     Instead of synthetic constants, the mock client computes Ia from the
@@ -674,6 +810,7 @@ class TestSrkRealTubes(unittest.TestCase):
         client = MagicMock()
         client.set_param = MagicMock(side_effect=_set)
         client.get_param = MagicMock(side_effect=_get)
+        wire_get_ia_real(client)
         return client
 
     @staticmethod
@@ -706,6 +843,7 @@ class TestSrkRealTubes(unittest.TestCase):
         client = MagicMock()
         client.set_param = MagicMock(side_effect=_set)
         client.get_param = MagicMock(side_effect=_get)
+        wire_get_ia_real(client)
         return client
 
     # -- Expected-value helpers ----------------------------------------
@@ -729,11 +867,7 @@ class TestSrkRealTubes(unittest.TestCase):
                 )[0]
                 points.append({"ua": float(ua), "ug1": float(ug1),
                                "ug2": 0.0, "ia": float(ia_a * 1000.0)})
-        zone = Zone(ua_min, ua_max, ug1_min, ug1_max, is_triode=True)
-        return (compute_s(points, zone),
-                compute_r(points, zone),
-                compute_k(compute_s(points, zone), compute_r(points, zone)),
-                len(points))
+        return _least_squares_srk(points) + (len(points),)
 
     @staticmethod
     def _expected_pentode(ua_min, ua_max, ug1_min, ug1_max, ug2,
@@ -755,19 +889,13 @@ class TestSrkRealTubes(unittest.TestCase):
                 )[0]
                 points.append({"ua": float(ua), "ug1": float(ug1),
                                "ug2": float(ug2), "ia": float(ia_a * 1000.0)})
-        zone = Zone(ua_min, ua_max, ug1_min, ug1_max, ug2=ug2,
-                    is_triode=False)
-        return (compute_s(points, zone),
-                compute_r(points, zone),
-                compute_k(compute_s(points, zone), compute_r(points, zone)),
-                len(points))
+        return _least_squares_srk(points) + (len(points),)
 
     # ================================================================
     # Triode tests — individual tube types
     # ================================================================
 
-    @patch("time.sleep")
-    def test_12ax7_classic_4point(self, _sleep):
+    def test_12ax7_classic_4point(self):
         """12AX7/ECC83: classic 4-corner SRK, K ≈ mu ≈ 100."""
         mu, ex, kg1, kp, kvb = 100.0, 1.4, 1060.0, 600.0, 300.0
         client = self._triode_mock(mu, ex, kg1, kp, kvb)
@@ -781,17 +909,16 @@ class TestSrkRealTubes(unittest.TestCase):
         exp_s, exp_r, exp_k, exp_n = self._expected_triode(
             200, 300, -2.0, -1.0, mu, ex, kg1, kp, kvb)
 
-        self.assertEqual(len(points), 4)
-        self.assertAlmostEqual(s, exp_s, places=4)
-        self.assertAlmostEqual(r, exp_r, places=1)
+        assert len(points) == 4
+        assert s == pytest.approx(exp_s, abs=5e-5)
+        assert r == pytest.approx(exp_r, abs=0.05)
         # Physical: 12AX7 gm ≈ 1.0-2.5 mA/V, rp ≈ 35-80 kΩ
-        self.assertGreater(s, 0.5)
-        self.assertLess(s, 4.0)
-        self.assertGreater(r, 20)
-        self.assertLess(r, 120)
+        assert s > 0.5
+        assert s < 4.0
+        assert r > 20
+        assert r < 120
 
-    @patch("time.sleep")
-    def test_12ax7_sweep_matches_model(self, _sleep):
+    def test_12ax7_sweep_matches_model(self):
         """12AX7/ECC83: sweep 0.04V matches direct Koren computation."""
         mu, ex, kg1, kp, kvb = 100.0, 1.4, 1060.0, 600.0, 300.0
         client = self._triode_mock(mu, ex, kg1, kp, kvb)
@@ -806,14 +933,13 @@ class TestSrkRealTubes(unittest.TestCase):
         exp_s, exp_r, exp_k, exp_n = self._expected_triode(
             200, 300, -2.0, -1.0, mu, ex, kg1, kp, kvb, ug1_step=0.04)
 
-        self.assertEqual(len(points), exp_n)
-        self.assertGreater(len(points), 20)  # many sweep points
-        self.assertAlmostEqual(s, exp_s, places=4)
-        self.assertAlmostEqual(r, exp_r, places=1)
-        self.assertAlmostEqual(k, exp_k, places=1)
+        assert len(points) == exp_n
+        assert len(points) > 20  # many sweep points
+        assert s == pytest.approx(exp_s, abs=5e-5)
+        assert r == pytest.approx(exp_r, abs=0.05)
+        assert k == pytest.approx(exp_k, abs=0.05)
 
-    @patch("time.sleep")
-    def test_12au7_sweep(self, _sleep):
+    def test_12au7_sweep(self):
         """12AU7/ECC82: low-mu triode, K ≈ 17-21."""
         mu, ex, kg1, kp, kvb = 21.5, 1.3, 1180.0, 84.0, 300.0
         client = self._triode_mock(mu, ex, kg1, kp, kvb)
@@ -828,19 +954,18 @@ class TestSrkRealTubes(unittest.TestCase):
         exp_s, exp_r, exp_k, _ = self._expected_triode(
             150, 250, -10.0, -6.0, mu, ex, kg1, kp, kvb, ug1_step=0.08)
 
-        self.assertAlmostEqual(s, exp_s, places=4)
-        self.assertAlmostEqual(r, exp_r, places=1)
+        assert s == pytest.approx(exp_s, abs=5e-5)
+        assert r == pytest.approx(exp_r, abs=0.05)
         # 12AU7: S ≈ 2-3 mA/V, R ≈ 5-15 kΩ
-        self.assertGreater(s, 1.0)
-        self.assertLess(s, 5.0)
-        self.assertGreater(r, 3)
-        self.assertLess(r, 25)
+        assert s > 1.0
+        assert s < 5.0
+        assert r > 3
+        assert r < 25
         # K should be in ballpark of mu=21.5
-        self.assertGreater(k, 8)
-        self.assertLess(k, 40)
+        assert k > 8
+        assert k < 40
 
-    @patch("time.sleep")
-    def test_6sn7_sweep(self, _sleep):
+    def test_6sn7_sweep(self):
         """6SN7: medium-mu triode, K ≈ 20."""
         mu, ex, kg1, kp, kvb = 20.0, 1.3, 1350.0, 130.0, 300.0
         client = self._triode_mock(mu, ex, kg1, kp, kvb)
@@ -855,16 +980,15 @@ class TestSrkRealTubes(unittest.TestCase):
         exp_s, exp_r, exp_k, _ = self._expected_triode(
             150, 250, -10.0, -6.0, mu, ex, kg1, kp, kvb, ug1_step=0.08)
 
-        self.assertAlmostEqual(s, exp_s, places=4)
-        self.assertAlmostEqual(r, exp_r, places=1)
+        assert s == pytest.approx(exp_s, abs=5e-5)
+        assert r == pytest.approx(exp_r, abs=0.05)
         # 6SN7: S ≈ 2-3 mA/V, R ≈ 5-12 kΩ
-        self.assertGreater(s, 1.0)
-        self.assertLess(s, 5.0)
-        self.assertGreater(r, 3)
-        self.assertLess(r, 20)
+        assert s > 1.0
+        assert s < 5.0
+        assert r > 3
+        assert r < 20
 
-    @patch("time.sleep")
-    def test_6dj8_sweep(self, _sleep):
+    def test_6dj8_sweep(self):
         """6DJ8/ECC88: high-gm triode, S > 5 mA/V."""
         mu, ex, kg1, kp, kvb = 33.0, 1.3, 330.0, 320.0, 300.0
         client = self._triode_mock(mu, ex, kg1, kp, kvb)
@@ -879,16 +1003,15 @@ class TestSrkRealTubes(unittest.TestCase):
         exp_s, exp_r, exp_k, _ = self._expected_triode(
             100, 200, -2.0, -1.0, mu, ex, kg1, kp, kvb, ug1_step=0.04)
 
-        self.assertAlmostEqual(s, exp_s, places=4)
-        self.assertAlmostEqual(r, exp_r, places=1)
+        assert s == pytest.approx(exp_s, abs=5e-5)
+        assert r == pytest.approx(exp_r, abs=0.05)
         # 6DJ8: very high gm, low rp
-        self.assertGreater(s, 3.0)
-        self.assertLess(s, 25.0)
-        self.assertGreater(r, 0.5)
-        self.assertLess(r, 15)
+        assert s > 3.0
+        assert s < 25.0
+        assert r > 0.5
+        assert r < 15
 
-    @patch("time.sleep")
-    def test_6sl7_sweep(self, _sleep):
+    def test_6sl7_sweep(self):
         """6SL7: high-mu triode (mu=70), K should be large."""
         mu, ex, kg1, kp, kvb = 70.0, 1.35, 1600.0, 525.0, 300.0
         client = self._triode_mock(mu, ex, kg1, kp, kvb)
@@ -903,18 +1026,17 @@ class TestSrkRealTubes(unittest.TestCase):
         exp_s, exp_r, exp_k, _ = self._expected_triode(
             150, 250, -3.0, -1.0, mu, ex, kg1, kp, kvb, ug1_step=0.04)
 
-        self.assertAlmostEqual(s, exp_s, places=4)
-        self.assertAlmostEqual(r, exp_r, places=1)
+        assert s == pytest.approx(exp_s, abs=5e-5)
+        assert r == pytest.approx(exp_r, abs=0.05)
         # 6SL7: high mu → high K
-        self.assertGreater(k, 25)
-        self.assertLess(k, 120)
+        assert k > 25
+        assert k < 120
 
     # ================================================================
     # Pentode tests
     # ================================================================
 
-    @patch("time.sleep")
-    def test_el84_pentode_sweep(self, _sleep):
+    def test_el84_pentode_sweep(self):
         """EL84 pentode: high gm, very high rp."""
         mu, ex, kg1, kp, kvb = 19.0, 1.35, 650.0, 300.0, 48.0
         client = self._pentode_mock(mu, ex, kg1, kp, kvb)
@@ -930,18 +1052,17 @@ class TestSrkRealTubes(unittest.TestCase):
             200, 300, -8.0, -6.0, 250,
             mu, ex, kg1, kp, kvb, ug1_step=0.08)
 
-        self.assertEqual(len(points), exp_n)
-        self.assertAlmostEqual(s, exp_s, places=3)
+        assert len(points) == exp_n
+        assert s == pytest.approx(exp_s, abs=0.0005)
         # Pentode: very high plate resistance → less precision match
-        self.assertIsNotNone(r)
-        self.assertAlmostEqual(r, exp_r, delta=max(abs(exp_r) * 0.01, 1))
+        assert r is not None
+        assert r == pytest.approx(exp_r, abs=max(abs(exp_r) * 0.01, 1))
         # EL84: S ≈ 5-15 mA/V; R ≫ 20 kΩ (pentode characteristic)
-        self.assertGreater(s, 3.0)
-        self.assertLess(s, 25.0)
-        self.assertGreater(r, 10)
+        assert s > 3.0
+        assert s < 25.0
+        assert r > 10
 
-    @patch("time.sleep")
-    def test_el34_pentode_sweep(self, _sleep):
+    def test_el34_pentode_sweep(self):
         """EL34 pentode: power tube, physically reasonable S/R/K."""
         mu, ex, kg1, kp, kvb = 11.0, 1.35, 650.0, 60.0, 24.0
         client = self._pentode_mock(mu, ex, kg1, kp, kvb)
@@ -957,15 +1078,14 @@ class TestSrkRealTubes(unittest.TestCase):
             200, 300, -20.0, -16.0, 250,
             mu, ex, kg1, kp, kvb, ug1_step=0.08)
 
-        self.assertAlmostEqual(s, exp_s, places=3)
-        self.assertIsNotNone(r)
+        assert s == pytest.approx(exp_s, abs=0.0005)
+        assert r == pytest.approx(exp_r, rel=1e-6)
         # EL34: S ≈ 5-15 mA/V for power pentode
-        self.assertGreater(s, 3.0)
-        self.assertLess(s, 25.0)
-        self.assertGreater(r, 5)
+        assert s > 3.0
+        assert s < 25.0
+        assert r > 5
 
-    @patch("time.sleep")
-    def test_ef86_pentode_sweep(self, _sleep):
+    def test_ef86_pentode_sweep(self):
         """EF86 small-signal pentode: moderate S, very high R."""
         mu, ex, kg1, kp, kvb = 38.0, 1.4, 2000.0, 200.0, 40.0
         client = self._pentode_mock(mu, ex, kg1, kp, kvb)
@@ -981,50 +1101,37 @@ class TestSrkRealTubes(unittest.TestCase):
             150, 250, -3.0, -1.0, 140,
             mu, ex, kg1, kp, kvb, ug1_step=0.04)
 
-        self.assertAlmostEqual(s, exp_s, places=3)
-        self.assertIsNotNone(r)
+        assert s == pytest.approx(exp_s, abs=0.0005)
+        assert r == pytest.approx(exp_r, rel=1e-6)
         # EF86: S ≈ 1-3 mA/V, R very high (pentode)
-        self.assertGreater(s, 0.5)
-        self.assertLess(s, 8.0)
-        self.assertGreater(r, 20)
+        assert s > 0.5
+        assert s < 8.0
+        assert r > 20
 
     # ================================================================
     # Cross-tube parametric checks
     # ================================================================
 
-    @patch("time.sleep")
-    def test_triode_k_approximates_mu(self, _sleep):
-        """For all triodes, zone-averaged K should be within 0.3-1.5 × mu."""
-        triodes = [
-            # (name, mu, ex, kg1, kp, kvb, ua_min, ua_max, ug1_min, ug1_max)
-            ("12AX7",  100.0, 1.4,  1060.0, 600.0, 300.0, 200, 300, -2.0,  -1.0),
-            ("12AU7",   21.5, 1.3,  1180.0,  84.0, 300.0, 150, 250, -10.0, -6.0),
-            ("12AT7",   60.0, 1.35,  460.0, 300.0, 300.0, 150, 250, -3.0,  -1.0),
-            ("6SN7",    20.0, 1.3,  1350.0, 130.0, 300.0, 150, 250, -10.0, -6.0),
-            ("6DJ8",    33.0, 1.3,   330.0, 320.0, 300.0, 100, 200, -2.0,  -1.0),
-            ("6SL7",    70.0, 1.35, 1600.0, 525.0, 300.0, 150, 250, -3.0,  -1.0),
-        ]
-        for name, mu, ex, kg1, kp, kvb, ua0, ua1, ug0, ug1 in triodes:
-            with self.subTest(tube=name, mu=mu):
-                client = self._triode_mock(mu, ex, kg1, kp, kvb)
-                settings = SrkSettings(
-                    ua_min=ua0, ua_max=ua1,
-                    ug1_min=ug0, ug1_max=ug1,
-                    ug2=0, samples=1, calibration=CalibrationData(),
-                    is_triode=True, ug1_step=0.04,
-                )
-                s, r, k, _, _unc = measure_srk(client, settings)
-                self.assertIsNotNone(k, f"{name}: K is None")
-                ratio = k / mu
-                self.assertGreater(
-                    ratio, 0.3,
-                    f"{name}: K={k:.1f} too low vs mu={mu} (ratio={ratio:.2f})")
-                self.assertLess(
-                    ratio, 1.5,
-                    f"{name}: K={k:.1f} too high vs mu={mu} (ratio={ratio:.2f})")
+    @pytest.mark.parametrize("mu, ex, kg1, kp, kvb, ua, ug1", [
+        (100.0, 1.4, 1060.0, 600.0, 300.0, (200, 300), (-2.0, -1.0)),
+        (21.5, 1.3, 1180.0, 84.0, 300.0, (150, 250), (-10.0, -6.0)),
+        (60.0, 1.35, 460.0, 300.0, 300.0, (150, 250), (-3.0, -1.0)),
+        (20.0, 1.3, 1350.0, 130.0, 300.0, (150, 250), (-10.0, -6.0)),
+        (33.0, 1.3, 330.0, 320.0, 300.0, (100, 200), (-2.0, -1.0)),
+        (70.0, 1.35, 1600.0, 525.0, 300.0, (150, 250), (-3.0, -1.0))],
+                             ids=["12AX7", "12AU7", "12AT7", "6SN7", "6DJ8", "6SL7"])
+    def test_triode_k_approximates_mu(self, mu, ex, kg1, kp, kvb, ua, ug1):
+        """The K of a zone stands within 0.3 to 1.5 of the mu of the tube."""
+        settings = SrkSettings(
+            ua_min=ua[0], ua_max=ua[1], ug1_min=ug1[0], ug1_max=ug1[1],
+            ug2=0, samples=1, calibration=CalibrationData(),
+            is_triode=True, ug1_step=0.04,
+        )
+        _s, _r, k, _points, _unc = measure_srk(
+            self._triode_mock(mu, ex, kg1, kp, kvb), settings)
+        assert 0.3 < k / mu < 1.5
 
-    @patch("time.sleep")
-    def test_pentode_r_much_larger_than_triode(self, _sleep):
+    def test_pentode_r_much_larger_than_triode(self):
         """Pentode rp should be much larger than triode rp at similar S."""
         # EL84 pentode
         client_p = self._pentode_mock(19.0, 1.35, 650.0, 300.0, 48.0)
@@ -1047,11 +1154,9 @@ class TestSrkRealTubes(unittest.TestCase):
         _, r_tri, _, _, _unc = measure_srk(client_t, settings_t)
 
         # Pentode R should be at least 3× higher than triode R
-        self.assertGreater(r_pent, r_tri * 3,
-                           f"Pentode R={r_pent:.0f} should be >> triode R={r_tri:.0f}")
+        assert r_pent > r_tri * 3, f"Pentode R={r_pent:.0f} should be >> triode R={r_tri:.0f}"
 
-    @patch("time.sleep")
-    def test_sweep_vs_classic_same_zone(self, _sleep):
+    def test_sweep_vs_classic_same_zone(self):
         """Sweep and classic modes should give similar S/R/K (deterministic model)."""
         mu, ex, kg1, kp, kvb = 100.0, 1.4, 1060.0, 600.0, 300.0
         base = dict(ua_min=200, ua_max=300, ug1_min=-2.0, ug1_max=-1.0,
@@ -1066,28 +1171,27 @@ class TestSrkRealTubes(unittest.TestCase):
         s_s, r_s, k_s, pts_s, _unc_s = measure_srk(
             client_s, SrkSettings(**base, ug1_step=0.04))
 
-        self.assertEqual(len(pts_c), 4)
-        self.assertGreater(len(pts_s), 20)
+        assert len(pts_c) == 4
+        assert len(pts_s) > 20
         # With a smooth model (no noise), both should give very close results
         # (slight difference from zone-averaged non-linearity over more points)
-        self.assertAlmostEqual(s_c, s_s, delta=abs(s_c) * 0.15)
-        self.assertAlmostEqual(r_c, r_s, delta=abs(r_c) * 0.15)
+        assert s_c == pytest.approx(s_s, abs=abs(s_c) * 0.15)
+        assert r_c == pytest.approx(r_s, abs=abs(r_c) * 0.15)
 
 
-# ── Plan B (docs/CALIBRATION_PLAN.md §5.4): SRK actuals in physical domain ──
+# ── the voltages an S/R/K point stood at, in physical volts ──
 
 
-class TestSrkCalibratedActuals(unittest.TestCase):
-    """SRK overwrites point ua/ug1/ug2 with settle actuals (srk.py:202-204).
+@pytest.mark.usefixtures("no_waiting")
+class TestSrkCalibratedActuals:
+    """SRK overwrites point ua/ug1/ug2 with what the setpoint settled at.
 
-    Those actuals are raw decoded device readings today, while
-    _read_measurement_point had already written calibrated (physical)
-    values — the overwrite silently degrades the point. After plan B the
-    adapter returns apply_read(decoded) and the overwrite is consistent.
+    Raw decoded readings there would replace the calibrated (physical)
+    values _read_measurement_point has written, and silently degrade the
+    point: the adapter returns apply_read(decoded).
 
-    SET cal stays default here so the commanded raws (ia_map keys) are
-    identical before and after the refactor — the red comes purely from
-    the READ-domain overwrite.
+    The SET calibration stays default here, so the commanded raws (the keys
+    of ia_map) are those of the device: only the READ side is in question.
     """
 
     READ_GAIN = 1.005
@@ -1123,6 +1227,7 @@ class TestSrkCalibratedActuals(unittest.TestCase):
         client = MagicMock()
         client.set_param = MagicMock(side_effect=_set)
         client.get_param = MagicMock(side_effect=_get)
+        wire_get_ia_real(client)
         return client
 
     @staticmethod
@@ -1132,8 +1237,7 @@ class TestSrkCalibratedActuals(unittest.TestCase):
             cal.set_channel(ch, "read", gain, 0.0)
         return cal
 
-    @patch("time.sleep")
-    def test_point_voltages_are_physical(self, _sleep):
+    def test_point_voltages_are_physical(self):
         ia_map = {
             (100, 200): 800, (200, 200): 1500,
             (100, 400): 300, (200, 400): 900,
@@ -1148,18 +1252,16 @@ class TestSrkCalibratedActuals(unittest.TestCase):
         )
         s, r, k, points, _unc = measure_srk(client, settings)
 
-        self.assertEqual(len(points), 4)
+        assert len(points) == 4
         # Raw decoded today: ua 99.50/199.00, ug2 149.25, ug1 -3.98/-1.99.
         for p in points:
-            self.assertAlmostEqual(
-                p["ua"], 100.0 if p["ua"] < 150 else 200.0, delta=0.3)
-            self.assertAlmostEqual(p["ug2"], 150.0, delta=0.3)
-            self.assertAlmostEqual(
-                p["ug1"], -4.0 if p["ug1"] < -3.0 else -2.0, delta=0.01)
+            assert p["ua"] == pytest.approx(100.0 if p["ua"] < 150 else 200.0, abs=0.3)
+            assert p["ug2"] == pytest.approx(150.0, abs=0.3)
+            assert p["ug1"] == pytest.approx(-4.0 if p["ug1"] < -3.0 else -2.0, abs=0.01)
 
-    @patch("time.sleep")
-    def test_triode_ug2_zeroing_stays_raw(self, _sleep):
-        """Pin: triode-mode Ug2=0 (srk.py:134) must stay a raw literal."""
+    def test_triode_ug2_zeroing_stays_raw(self):
+        """A triode has no screen: its supply is told a plain zero, not what
+        the calibration would make of one (5 V here)."""
         ia_map = {
             (100, 200): 500, (200, 200): 1000,
             (100, 400): 200, (200, 400): 700,
@@ -1177,15 +1279,10 @@ class TestSrkCalibratedActuals(unittest.TestCase):
         client.set_param.assert_any_call("Ug2", 0)
 
 
-class TestNoDeadUg1SettleKnob(unittest.TestCase):
-    """ML-136: the dead SrkSettings.ug1_settle_s field is removed —
+class TestNoDeadUg1SettleKnob:
+    """The dead SrkSettings.ug1_settle_s field is removed —
     the app.json:ug1_settle_s knob never acted on SRK (Ug1 settle is
     driven by srk.json: settle_per_volt_s/settle_base_s)."""
-
-    def test_ctor_rejects_removed_field(self):
-        with self.assertRaises(TypeError):
-            SrkSettings(ua_min=100, ua_max=200, ug1_min=-4, ug1_max=-2,
-                        ug2=0, ug1_settle_s=0.5)
 
     def test_build_settings_no_longer_passes_it(self):
         """Call site: SrkController.build_settings constructs without
@@ -1197,10 +1294,6 @@ class TestNoDeadUg1SettleKnob(unittest.TestCase):
                 "ug1_max": -2.0, "ug2": 150.0}
         s = SrkController.build_settings(zone, cfg, None, ug2_track=False,
                                          ug2_offset=0.0)
-        self.assertEqual(s.settle_per_volt_s, 2.5)
-        self.assertEqual(s.settle_base_s, 3.5)
-        self.assertFalse(hasattr(s, "ug1_settle_s"))
-
-
-if __name__ == "__main__":
-    unittest.main(verbosity=2)
+        assert s.settle_per_volt_s == 2.5
+        assert s.settle_base_s == 3.5
+        assert not hasattr(s, "ug1_settle_s")

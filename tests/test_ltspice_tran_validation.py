@@ -17,13 +17,9 @@ from __future__ import annotations
 import os
 import re
 import subprocess
-import sys
-import tempfile
 from pathlib import Path
 
 import pytest
-
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from lm19.amplifier import (
     PushPullLoadLine,
@@ -32,6 +28,7 @@ from lm19.amplifier import (
     compute_distortion_dft_pp,
 )
 from lm19.ltspice_raw import LTSPICE_EXE
+from lm19.spice_export._common import SubcircuitFile
 from lm19.spice_export.koren import _generate_pentode_subcircuit
 from lm19.tube_sim import load_model
 
@@ -58,11 +55,8 @@ _PP_RL_OHM = 8.0
 def _el84_sub(tmpdir: str) -> tuple:
     """Write an EL84 .sub from the REFERENCE Koren params (no fit)."""
     model = load_model("EL84")
-    k = model.koren
     text = _generate_pentode_subcircuit(
-        "EL84VAL", "EL84", k.mu, k.ex, k.kg1, k.kp, k.kvb, k.kg2,
-        rms_error=0.0, max_error=0.0, n_points=0, backend="reference",
-    )
+        SubcircuitFile("EL84VAL", "EL84", backend="reference"), model.koren)
     sub_path = os.path.join(tmpdir, "el84val.sub")
     Path(sub_path).write_text(text)
     return model, sub_path
@@ -91,6 +85,7 @@ def _parse_four(log_text: str) -> tuple:
     return float(m1.group(1)), thd_pct
 
 
+@pytest.mark.ltspice
 @requires_ltspice
 class TestSeTranAgreement:
     """SE resistive EL84 stage: Python DFT vs LTspice transient."""
@@ -115,15 +110,14 @@ VG G 0 SINE({self._BIAS} {self._SWING} {_F_HZ:.0f})
 """)
         return _parse_four(_run_ltspice_net(net))
 
-    def test_thd_and_fundamental_power_agree(self) -> None:
+    def test_thd_and_fundamental_power_agree(self, tmp_path: Path) -> None:
         model = load_model("EL84")
         d = compute_distortion_dft(
             model, ResistiveLoadLine(self._UB, self._RA_K),
             ug1_bias=self._BIAS, half_swing=self._SWING,
             ug2=self._UG2, ub=self._UB)
         assert d is not None
-        with tempfile.TemporaryDirectory() as tmpdir:
-            i1_a, thd_lt = self._ltspice(tmpdir)
+        i1_a, thd_lt = self._ltspice(tmp_path)
         # THD: relative band with an absolute floor.
         tol = max(_THD_REL_TOL * thd_lt, _THD_ABS_TOL_PCT)
         assert abs(d["thd"] - thd_lt) < tol, (d["thd"], thd_lt)
@@ -133,6 +127,7 @@ VG G 0 SINE({self._BIAS} {self._SWING} {_F_HZ:.0f})
             p1_lt_mw, rel=_PFUND_REL_TOL), (d["pout_fund_mw"], p1_lt_mw)
 
 
+@pytest.mark.ltspice
 @requires_ltspice
 class TestPpTranAgreement:
     """PP EL84 with an ideal center-tapped OPT (K=1 coupled inductors):
@@ -168,14 +163,13 @@ VGB GB 0 SINE({self._BIAS} -{self._SWING} {_F_HZ:.0f})
 """)
         return _parse_four(_run_ltspice_net(net))
 
-    def test_pp_thd_and_power_agree(self) -> None:
+    def test_pp_thd_and_power_agree(self, tmp_path: Path) -> None:
         model = load_model("EL84")
         d = compute_distortion_dft_pp(
             model, PushPullLoadLine(self._UB, ra_aa=self._ZAA_K, ra_dc=0.1),
             ug1_bias=self._BIAS, half_swing=self._SWING, ug2=self._UG2)
         assert d is not None
-        with tempfile.TemporaryDirectory() as tmpdir:
-            i1_a, thd_lt = self._ltspice(tmpdir)
+        i1_a, thd_lt = self._ltspice(tmp_path)
         tol = max(_THD_REL_TOL * thd_lt, _THD_ABS_TOL_PCT)
         assert abs(d["thd"] - thd_lt) < tol, (d["thd"], thd_lt)
         # Fundamental power at the secondary load == composite fundamental
@@ -183,7 +177,3 @@ VGB GB 0 SINE({self._BIAS} -{self._SWING} {_F_HZ:.0f})
         p1_lt_mw = (i1_a ** 2) * _PP_RL_OHM / 2.0 * 1000.0
         assert d["pout_fund_mw"] == pytest.approx(
             p1_lt_mw, rel=_PFUND_REL_TOL), (d["pout_fund_mw"], p1_lt_mw)
-
-
-if __name__ == "__main__":
-    pytest.main([__file__, "-v"])

@@ -136,12 +136,108 @@ A pentode scan with independent Ug2 contains a family of curves for each
 screen voltage level. Two encoding modes (the **Ug2 mode** radio buttons
 in Plot Options):
 
-- **Ug2 as color** (default) — a continuous viridis colour scale: the
+- **Ug2 as color** (default) — a continuous colour scale (viridis
+  unless another colormap is chosen in the View window): the
   curve colour encodes the Ug2 value, and a colorbar to the right of the
   plot maps colour→volts. The standard output-characteristics view.
 - **Ug2 families** — each Ug2 level gets its own discrete colour from
   the palette plus a legend entry “Ug2 = N V”. Convenient when there are
   few levels and they need to be told apart individually.
+
+#### Several tubes on one plot
+
+Tubes are usually compared two to four at a time — of one type, or one
+tube in two connections (shown from Compare, with or without a scan of
+your own on the plot). Each mode then shows both the tube and its
+screen level:
+
+| | Ug2 as color | Ug2 families |
+|---|---|---|
+| Colour of a curve | its screen voltage, one colour scale for every tube with a screen | the tube |
+| Screen levels of a tube | by the colour scale | shades of the tube's colour, light (lowest) to dark (highest) |
+| A tube is told by | its line style, and its marker shape when **Markers** is ticked | its colour (and its line style) |
+| Legend | one line per tube, in a neutral colour | one line per tube, in its colour |
+
+- **Line styles** go in the order of the legend: the current scan is
+  always solid, the first series shown from Compare takes the style
+  chosen in **Overlay**, the following ones the next styles in turn
+  (solid, dashed, dotted, dash-dot).
+- **Markers** (the **View…** window) gives every tube a marker shape
+  of its own — circle, square, triangle, diamond, cross — on the 2D, Transfer
+  and Curves plots. Switch it on when the line styles are hard to tell
+  apart on short or steep curves, and before a black-and-white print.
+  The field right after the checkbox sets the size of the markers
+  (3–12 pixels); it is live while the checkbox is ticked.
+- A tube without a screen of its own (a triode, a pentode in triode
+  connection) has no screen voltage to be coloured by: it keeps its own
+  colour in both modes — in the colour mode another one of the palette,
+  where its own passes for a screen voltage of the scale.
+- **Curve labels** read the grid voltage alone (“−4”): the colour scale
+  or the legend says the rest. Every curve has a label of its own, in its
+  colour. Where the colour is the tube (the family mode, tubes
+  without a screen) the top curve of each screen level names the level in bold
+  (“−4 · 250 V”). Tubes much alike end their curves of one voltage in one
+  place: one label, in black, stands there for all of them, and each has its
+  own again where the curves come apart — zoom in. A label in a pale colour is
+  written darker than its
+  curve, so that it can be read. The voltage named is the one the grid
+  was **set** to: the tester reads a level a few hundredths of a volt
+  deeper, and −8.06 V is “−8”. Files of other programs keep their own
+  values.
+- Labels never sit on one another: a label stands right of the end of
+  its curve, or moved from it by a line at most, or in a second column; a
+  curve that ends at the edge of the plot is labelled left of its end, right
+  over the curve or under it.
+  No other curve is nearer to a label than its own, or ends between the two, and
+  beside the labels of other curves it stands in the order the curves end
+  in. A label that
+  finds no such place is not shown — zoom in, or hide
+  tubes or levels with the filters, and it comes back. The places are
+  found again whenever the view changes.
+- A fitted model is always drawn dashed and without markers.
+- **The legend** stands on a framed box over the plot. Each line shows
+  the line of the tube long enough to read its style, with its marker,
+  and names the tube in bold — its type and lamp ID, as the stored
+  measurement gives them (“EL84 E1”) — then the connection it was
+  measured in (pentode, triode-connected, triode) and, in the family
+  mode, its screen voltages; there the sample is drawn in the shades of
+  those voltages, light to dark. The name of the measurement is not
+  shown: it is free text and need not say which tube it is. It appears
+  only where two lines would read alike — two runs of one lamp in one
+  connection — and is numbered when the names repeat too. A series
+  that carries no type or ID (the current scan, a model, a file of
+  third-party data) goes by its own label.
+- **Transfer** and **Curves** follow the same rules: in the colour
+  mode a curve is coloured by its screen voltage (each plot has its own
+  colour scale) and a tube is told by its line style and marker, the
+  legend showing the line of each tube in a neutral colour; in the
+  family mode the colour is the tube, its screen levels are its shades,
+  and the legend line of a tube lists them. The line styles and markers
+  of the tubes are the same on the three plots.
+- **In a PDF** the plots are printed as they are shown, and the legend
+  grows with them. On a black-and-white print colours come out as
+  greys: tubes stay apart by their line styles and markers, screen
+  levels by the lightness of the colour scale — its light end prints
+  faint. For such a print tick **For a black-and-white printer** in the
+  options dialog of the scan report: while the pictures of the report
+  are taken its plots are drawn with the tubes in greys, the Ug2 colour
+  scale without its light end, a marker shape per tube, and lines and
+  markers not smaller than those of the *Print, black-and-white*
+  preset. Labels, grid, legend and text size stay as you set them in
+  the View window, and the plots on the screen stay as they are (the
+  starting state of the checkbox is `report_bw_print` in
+  `config/app.json`). The overlay of a pair certificate always gives
+  each lamp a line style and a marker of its own.
+
+A scan shown alone is drawn as before: one colour scale in the colour
+mode, a family of its own colour and a legend entry per screen level in
+the family mode. Its curves are labelled by the same rules — every
+curve carries its grid voltage, and in the family mode the top curve of
+each screen level names the level — so that a curve of one screen level
+is not taken for its neighbour of another. The title of the plot says
+what the bare numbers are: “curve labels: Ug1 (V)”. At a single screen
+voltage there is no scale: the title (with several tubes, the legend)
+names it.
 
 Both modes only choose the COLOURING: switching them does not regroup
 the points into curves. Grouping is determined by **how the measurement
@@ -151,15 +247,97 @@ group by Ug1 alone. The mode is recorded in the measurement itself, so
 arming the next scan in the other Ug2 mode (or picking a different tube
 in the selector) does not regroup the curves already on the plot.
 
+### The “View” window: how the line plots are drawn
+
+The **View…** button of Plot Options opens a window that stays open
+beside the plots. Every choice in it shows at once on the 2D, Transfer
+and Curves plots. It holds:
+
+- **Presets** — a whole look in one click: *Screen* (what the program
+  starts with), *Print, colour* (thicker lines, a marker shape per tube,
+  curve labels with units) and *Print, black-and-white* (the same, with
+  the tubes in greys and the Ug2 colour scale without its light end). A
+  preset leaves the legend, the text size and the preview in greys as
+  they are.
+- **Lines and markers** — the width of the curves; **Overlay**, the
+  line style of the first series shown from Compare; **Markers**,
+  their size and **hollow** (the markers of the tubes drawn as outlines:
+  the curve shows through them — for dense curves and for a print);
+  **Every N-th point** — a marker at every N-th measured
+  point only, for dense scans whose markers would merge into a band.
+- **Curve labels** — on or off; **Detail** — the bare number (“−4”),
+  the number with its unit (“−4 V”) or with the name of the quantity as
+  well (“Ug1 −4 V”; the title of the plot then drops its note on what
+  the labels are); and whether the top curve of a screen level names
+  that level.
+- **Colours** — **Tubes**, the colours where a colour is a tube:
+  standard, colour-blind safe (the Okabe–Ito set, told apart by readers
+  who confuse red and green) or greys; with any palette but the
+  standard one the colours of the Compare table are not used.
+  **Colormap** colours the maps and the screen voltages of the line
+  plots. **Ug2 scale without its light end** draws the screen voltages
+  with the dark four fifths of the colour map: its light end comes out
+  of a printer too pale to see. **Lock map scales** is the lock of
+  the maps
+  ([Colour scale and “Lock scale”](#colour-scale-and-lock-scale-all-5-maps)).
+- **Grid and text** — the grid of the line plots (off, light, normal,
+  dark) and the text size, 7–16 pt, of their titles, axes, colour
+  scales, curve labels and legends.
+- **Legend** — hide or show it on the three plots; the corner it stands
+  in (it can still be dragged with the mouse); **Add the name of the
+  measurement** to every line, not only where two lines would read
+  alike.
+- **Preview in greys** — shows the plots as a black-and-white printer
+  would give them: a check before printing. It is of the screen alone —
+  the pictures of a report keep their colours — and is not written to
+  the settings file.
+- **Reset to defaults** puts every choice of the window back and shows
+  a hidden legend again.
+
+A preset and a reset are one change: the plots are redrawn once.
+Curve labels keep off the legend: a label that would lie under it takes
+another place or is not shown, and the labels are laid out anew when
+the legend is moved, hidden or shown. A scan drawn alone takes the
+palette of the tubes for its own families, and the grey palette has
+four greys: with more screen levels than that, use the colour mode.
+
+The choices hold until the program is closed. **Save as defaults**
+writes them to `config/view.json`: the program starts with them next
+time, and **Reset to defaults** returns to them (the preview in greys,
+a hidden legend and the lock of the map scales are not written). That
+file is the only config file the program writes; the scan settings
+file (**Settings → Save scan settings…**) keeps the settings of a scan
+and nothing of the look.
+
 ### Ug2 filter (pentodes)
 
 For pentodes the **Ug2 display** multi-select shows or hides the curves
-at particular screen voltage values. It acts on 2D, Transfer and Curves
-simultaneously. Switching is instant — every curve is pre-drawn and only
-its visibility is toggled.
+at particular screen voltage values, the **Lamps** list next to it those
+of a tube. Both act on 2D, Transfer and Curves
+simultaneously: a curve is seen while every list leaves it ticked. Switching
+is instant — every curve is pre-drawn and only its visibility is toggled.
+With the curves go their labels, the legend line of a hidden tube, the colour
+scale when no curve is coloured by it, and what the marker reads. The **Auto**
+buttons fit an axis to the curves in sight. The curves of a running scan go by
+the lists as they arrive. What you have unticked stays so while the tubes on the
+plots stay: also when a model or points of the Manual tab are added beside them,
+or a series is removed (unless only hidden ones are left). A new scan and
+measurements sent from Compare are other data: everything is ticked again.
 
 The separate **Ug2 calc** selector picks the single Ug2 value used by
-the computed plots (Contour, Gm/Rp, Pa map).
+the computed plots (Contour, Gm/Rp, Pa map) and by the amplifier
+analysis. Until you choose a level it stands on the measured level
+nearest to the catalogue screen voltage of the tube whose data are
+shown (the highest level when the catalogue gives none) — not on the
+lowest one, where a power pentode is almost cut off. While a scan of
+several screen levels runs, the selector follows the levels as they
+arrive; a level you picked yourself stays. A level is named by the
+setting nearest to the mean of its readings (the supply is set in 1 V
+steps): a scan at 150 / 200 / 250 V lists 200, not 199.8 one run and 200
+the next. The Ug2 display list and the screen levels the amplifier
+analysis is asked for are named the same. While neither the maps nor the
+stage are of a tube with screen levels, there is nothing to choose, and the
+selector is greyed out.
 
 ### Overlays on the 2D plot
 
@@ -168,9 +346,23 @@ the computed plots (Contour, Gm/Rp, Pa map).
   selected on the Amplifier panel. See
   [Overlays → Load line](#load-line).
 - **Pa max hyperbola** — the maximum anode dissipation boundary.
-- **Ua max / Ia max lines** — absolute limits.
-- **SRK zone** — the region used to compute transconductance (S), plate
-  resistance (R) and amplification factor (K).
+- **Ua max / Ia max lines** — absolute limits. Tubes of different types have a
+  line each, under the name of the type (see “Axes and limits follow the data”).
+- **Pg2 max** — where the screen dissipates more than its limit. The readings
+  over the limit are marked on every measured curve in sight, each by the limit
+  of its own tube; the curves of a model are no readings and carry no marks. The
+  region over the limit is filled while the curves in sight are of one row of the
+  list “Lamps:” and of one level of “Ug2:” (or the screen follows the anode): at
+  another screen voltage the limit stands elsewhere. A line over it says which
+  Ug2 it is of - or, with nothing to mark, why. The rest point is kept out of the
+  region; a signal may swing into it for a part of its period, and then the mean
+  decides - the Pg2 under signal of the “Amplifier” tab. The edge is in long
+  dashes where it was measured, between two curves, and in dots where it is an
+  estimate: among the curves by the nearest reading, and where there are no
+  curves as a rule to the safe side.
+- **SRK zone** — the region the next run will compute transconductance (S),
+  plate resistance (R) and amplification factor (K) in: two dashed lines. They
+  are not drawn over the data of another tube than the one chosen.
 
 ---
 
@@ -181,9 +373,8 @@ the computed plots (Contour, Gm/Rp, Pa map).
 The dependence **Ia = f(Ug1)** at fixed Ua values. Shows how the control
 grid drives the anode current.
 
-Transfer uses the same unified rendering pipeline as Curves (through
-`render_curves` with `target_plot=transfer_plot`, `x_param="Ug1"`,
-`y_param="Ia"`). Data is grouped by `series_id` (as in Curves), not by
+Transfer is drawn the way Curves is (`FamiliesDrawing`), always Ia over Ug1
+(`PlotRenderer.render_transfer`). Data is grouped by `series_id` (as in Curves), not by
 `(lamp_type, lamp_id)` — this removes artefacts when the same tube is
 overlaid in different modes (e.g. pentode and triode connection). Load
 line intersections are shown on Transfer and on Curves whenever the axes
@@ -217,7 +408,7 @@ transfer characteristic is read at 3–5 slices. Two controls sit above
 the plot:
 
 - **View** — a preset for the set of visible slices:
-  - *All* — every measured Ua (the old behaviour);
+  - *All* — every slice;
   - *Datasheet* (default) — 5 evenly spaced slices including min/max;
   - *Load line* — the slice closest to the amp panel's Ub, ± one
     neighbour;
@@ -225,6 +416,27 @@ the plot:
 - **Ua** — a slice multi-select (mirror of the Ug2 filter). Switching is
   instant: visibility of pre-built items, no re-render. It combines with
   the Ug2 filter (visibility = AND of both filters).
+
+**Where the slices stand.** A slice is an anode voltage the curves have
+in common: one where most of the curves that run past it were measured.
+A voltage only one curve was measured at is not a slice — the last point
+a scan gives a curve just short of a limit, or a point added by
+refinement on that curve alone, would be a slice of a single point. With
+several tubes (or several screen levels) on the plot the list is one for
+all of them: every tube is sliced at the same voltages, so tubes scanned
+on different Ua grids can be compared slice by slice.
+
+**Points between the measured ones.** A curve that runs past a slice
+without a point of its own there — it was measured at 100 V and 150 V,
+the slice stands at 125 V — contributes the point of the straight line
+between its two measured neighbours. The slice line runs through such a
+point, but **no dot is drawn on it**: dots are measured points only.
+Nothing is added past the ends of a curve. The straight line is the same
+one the amplifier analysis reads a measured curve by; on a steep triode
+curve scanned in 25 V steps it stands up to about 1 mA above the true
+curve in the middle of a step — scan in finer steps where that matters.
+The same rule picks the anode voltage of the Curves plot with Ug2 on the
+X axis.
 
 Accents: the slice closest to Ub is labelled “≈Ub” (only when Ub lies
 inside the measured Ua range); with an active working line the slices
@@ -239,8 +451,8 @@ WYSIWYG precondition (hidden slices must not reach the exported pixmap)
 is pinned by `tests/test_transfer_ua_filter.py::TestPdfWysiwyg`.
 
 Implementation: presets and the `TRANSFER_VIEW_*` registry —
-`app/plot_manager.py`; the visibility store and the combined predicate —
-`app/plotting/_plot_2d_mixin.py`; pins — `tests/test_transfer_ua_filter.py`.
+`app/plot_lists.py`; the filters of the line plots —
+`app/plotting/line_filters.py`; pins — `tests/test_transfer_ua_filter.py`.
 
 ### PP composite
 
@@ -273,6 +485,12 @@ A heatmap of the anode current Ia as a function of two variables:
 Ua (horizontal axis) and Ug1 (vertical axis). Colour encodes the current
 magnitude.
 
+The second line of the title of every map says whose it is — with several
+tubes on the plots — and at which screen voltage. A map without a picture says
+why: there are no data yet (the maps are drawn when a scan is done), or the
+points do not make one. Every measured point is on the map, one alone in its
+column too.
+
 ### How to read it
 
 - Bright (hot) regions — high current.
@@ -292,10 +510,11 @@ the area with the most uniform gradient (the linear zone).
 Every heatmap (Contour, Gm, Rp, µ, Pa) has a **colorbar** on its right —
 a colour→value scale labelled with the unit (mA, mA/V, kΩ, dimensionless
 µ, W). The scale refreshes on every render and follows the selected
-colormap (the colormap combo). An empty map hides its scale — there is
+colormap (the **Colormap** list of the View window). An empty map hides
+its scale — there is
 never a scale “from the previous scan” next to a blank image.
 
-The **“Lock scale”** checkbox (axes settings row) freezes the current
+The **“Lock map scales”** checkbox (the View window) freezes the current
 levels of all maps: subsequent renders (another scan, another Ug2 slice)
 are drawn in the same colour scale, so two scans become directly
 comparable by colour (emission degradation is visible as the map
@@ -303,9 +522,9 @@ comparable by colour (emission degradation is visible as the map
 lock is enabled before any data exists, the first render's levels are
 captured.
 
-A note on Rp/µ: the colour scale of these maps reflects the values
-**clipped** for contrast (clip p95×1.5 / p97×1.3), as do the maps
-themselves; the exact computed value is available in the hover tooltip.
+A note on Rp/µ: the colour scale of these maps runs between the 5th and
+the 95th percentile of their values, not from the least to the greatest; the
+maps and the hover tooltip hold the values as computed.
 
 ---
 
@@ -321,6 +540,7 @@ The right-hand map is switchable with the **Rp / µ** combo: instead of
 plate resistance it can show the amplification factor map
 **µ(Ua, Ug1) = Gm × Rp** (dimensionless). For triodes a uniform µ-map
 colour across the whole operating region is the sign of a good sample.
+The maps stand on one frame, that of the measured voltages.
 
 ### How it is computed
 
@@ -330,7 +550,15 @@ From the measured Ia(Ua, Ug1) grid:
 - **Rp = ΔUa / ΔIa** (at fixed Ug1) — finite difference between
   neighbouring Ua.
 
-Values are computed at the midpoints between grid nodes.
+Values are computed at the midpoints between grid nodes: Gm between two
+grid levels, Rp between two anode voltages. **µ takes both at one point**,
+the centre of the cell between them: the Gm averaged over its two anode
+voltages, the plate resistance from the mean slope of its two curves. Where
+both curves carry a milliamp or more it is enough that their current steps
+*together* are more than the grain of the reading: the µ map of a pentode has
+values on its plateau where the Rp map, which judges every curve by itself,
+has none. The hint of the µ map shows these two, and their product is the µ
+beside them.
 
 ### How to read it
 
@@ -386,9 +614,9 @@ between tube parameters. Available axes:
 - **X**: Ua, Ug1, Ug2
 - **Y**: Gm, Rp, μ, Ia, Ig2, Pa, Pig2, Ia/Ig2
 
-For pentodes the shared Ug2 display filter instantly shows or hides
-curve groups by screen voltage (distinct colours + legend). The filter
-is shared across 2D, Transfer and Curves.
+The shared filters of the tubes and of the screen voltages act here as on
+2D and Transfer. A point where a quantity has no value (Ia/Ig2 with no screen
+current) is a gap in its curve.
 
 With the axes **X=Ug1, Y=Ia** (the transfer characteristic) Curves shows
 the load line intersections — same as the Transfer tab.
@@ -415,7 +643,9 @@ voltage produces. The main figure of a tube's amplifying ability.
   for the ideal 3/2 law, Gm ~ (Ug1 + const)^(1/2).
 
 **The S nominal reference line**: when the tube's datasheet
-transconductance is configured, a horizontal dashed line is drawn.
+transconductance is configured, a horizontal dashed line is drawn. Tubes of
+different types have one each, under the name of the type, and it is hidden with
+the curves of its tube.
 A deviation of more than 20% from nominal may indicate tube wear.
 
 ---
@@ -487,6 +717,18 @@ tab, but lets you choose the X axis:
 - **Ia vs Ua**: the classic anode characteristics.
 - **Ia vs Ug1**: the transfer characteristic.
 - **Ia vs Ug2**: dependence on the screen voltage (pentodes).
+
+An Ug2 axis needs readings taken at two or more screen voltages: a tube
+measured at one screen level, a triode and a file that holds no screen
+voltage have no such curve. A parameter of the screen (Ig2, Pig2,
+Ia/Ig2) likewise needs a series that carries screen readings. A plot
+left with nothing to draw says so (“Nothing to plot: the data hold no
+Ia(Ug2) curves”) instead of standing empty; the slopes Gm, Rp and µ are not
+drawn along Ug2 whatever the data hold, and the plot says that instead.
+
+A curve along Ug2 is drawn for each Ug1 at ONE anode voltage — the
+measured Ua nearest to the supply voltage set on the Amplifier panel —
+and the title of the plot names that voltage.
 
 The main advantage is the uniform interface with the Ug2 multi-select
 and the shared Curves tab settings.
@@ -620,15 +862,88 @@ On the **Pa map** the same limit is shown as the Pa = Pa_max isoline
 exceeds the tube's rating. On the **Gm map** the analogous S = S nom
 isoline (the datasheet transconductance from the tube card) shows the
 locus of regimes where the tube reaches its nominal transconductance.
+An isoline runs only through cells whose corners were all measured:
+where the scan stopped (at the Pa limit, for instance) the line stops
+too, and a limit the scan never reached draws no line.
 
-Hover tooltips of the Rp and µ maps show the **computed** value even
-when the colour scale is clipped for contrast (clip p95×1.5 / p97×1.3 —
-display only).
+Every cell of a map is centred on the voltages it was measured at and
+reaches halfway to its neighbours — also where the steps are uneven: a
+scan with extra (refined) points between its steps or with a missing
+step is drawn cell by cell, each of its own width.
+
+A map has a column for every anode voltage any curve was measured at,
+and a curve is seldom measured at all of them: a scan ends a curve just
+short of a limit at a voltage of its own, and refinement adds points to
+the curves that need them. **Between two of its measured points a curve
+is read off the straight line between them**, so it shows no hole at a
+voltage that is another curve's; past its ends it stays empty. The Gm,
+Rp and µ maps and the Gm / Rp / µ curves are computed from the same
+filled grid; the plate resistance of a curve between two columns is the
+slope of the line between its two *measured* points around them, and it
+is the current step between those two points that has to be resolved.
+The hover marker says “between measured points” over a cell of the Ia or
+Pa map that was not measured itself, and shows nothing over a cell that
+carries no value: it never reads the value of a neighbouring cell.
+
+### Axes and limits follow the data
+
+The axes are widened whenever data appear on the plots — to the range a
+scan is about to take when it starts, to its points when it ends, to a
+measurement shown from Compare, to a model or the points of the Manual tab —
+and are never narrowed on their own
+(“Ia max” is raised the same way; the Auto buttons fit an axis to the
+curves in sight on request). Picking a tube for the next run does not cut off
+the data that stay on the plots. A zoom of your own outlives a redraw — by the
+width of the lines, a limit, another level — on every plot.
+
+The limits drawn on the plots (Pa max, Pg2 max, Ua max, Ia max, the
+S nominal reference) and the Pa max of the amplifier analysis are those
+of the tube whose data are shown, when its type is in the catalogue:
+the tube selector only says what the next scan is armed for. The limit
+controls keep the values of the selected tube, so a limit of
+another tube is labelled with its type. They only draw: a scan
+and the S/R/K are held to the limits of the card of their tube, whatever
+the controls say. A measurement whose tube type is not known keeps the
+limits of the selected tube; the ⚠ indicator says so. Of several tubes on
+the plots the limits drawn are those of the ones in sight: each type has a line
+of its own under its name (equal limits are one line with both names), and the
+red shading stays while a single type is in sight. The names stand along their
+lines wherever the view is, clear of the legend and of one another. A hidden tube
+leaves no limits behind - nor does one with none of its screen levels ticked -, and a
+scan under way has its own from its first point on. So it is with
+the limit of the screen power: each curve in sight has its own, by the card of its
+tube. The S/R/K zone is shown while curves of the tube picked for the next run are
+in sight, that of a scan under way from its start on.
+
+The rest point and the line of the amplifier stage stand on the maps, on Transfer
+and on Curves only where the tube of the stage is in sight: over the curves of
+another tube they would show a regime that is not theirs.
+
+The colour scale of the Rp and µ maps runs between the 5th and the
+95th percentile of the map: both quantities grow without bound towards
+cut-off, and a scale stretched to the largest value leaves the working
+region one colour. Values past the ends are drawn in the end colours;
+the hover tooltip shows the **computed** value.
+
+A cell without a value leaves a gap in the lines of the Curves plot, and a map
+with many such cells says why in its title.
+
+An Rp cell (and the µ cell built on it) carries a value only where the
+anode current changes by more than five counts of the reading (0.05 mA)
+between two neighbouring anode voltages. Below that the step is the
+quantisation of the reading: one count over a 10 V step reads as 1 MΩ
+whatever the tube does. Files written before the firmware gave
+hundredths of a milliamp on its upper current range hold the currents
+above 20 mA in **tenths**: such a file is told by its readings (most of
+them above 20 mA on whole tenths; the mean of a point read twice is not), and its
+count there is 0.1 mA — a
+slope needs a step of more than 0.5 mA. Counted in hundredths, its Rp
+map showed bands of 20 / 25 / 33 / 50 / 100 kΩ.
 
 ### Ua max line
 
 A vertical line at the maximum allowed anode voltage. The region to the
-right is shaded red.
+right is shaded red while a single tube type is in sight.
 
 ### Ia max line
 
@@ -670,6 +985,10 @@ Marked on the line:
 - **Q-point** (operating point): the intersection with the curve at the
   given Ug1.
 - **Swing range**: from Ug1 − half_swing to Ug1 + half_swing.
+- **Intersection marks** (diamonds with a grid voltage): where the line meets
+  the curves of the screen level chosen under “calc:” - the measured ones, or
+  those of the model the stage is computed on. They are hidden with those
+  curves, by the lists “Ug2:” and “Lamps:”.
 - **Amplitude markers**: show how symmetrically the signal clips.
 
 **The info line under the plot** accompanies the line: the circuit and
@@ -708,9 +1027,15 @@ separate legend entries:
   with the same name (two runs of one tube) get numbered suffixes
   “Name (2)” — every colour on the plot stays named.
 - **Ug2 levels** — in neutral grey with the level's **line style**
-  (solid/dash/dot…). Shown only with ≥2 levels and only for levels
+  (solid/dash/dot…), one of its own for each of up to nine levels; with a
+  tube without screen levels on the plot the solid line is left to that
+  tube. Shown only with ≥2 levels and only for levels
   enabled in the filter panel — the legend does not advertise
   filtered-out curves.
+
+Of two checked records of one colour (the colours come round every ten rows)
+the later takes a free one; a colour you picked stays. Every curve is named at
+its end by the rules of the 2D plot.
 
 Measurements with close Ug2 (within the clustering threshold, 2 V by
 default — e.g. 250.0 and 251.5 V) fall into one clustered level — they
@@ -719,13 +1044,20 @@ are drawn, filtered and styled as a single Ug2 level.
 ### Matching Delta
 
 The dialog shows the ΔIa difference (in mA or %) between two
-measurements as a function of Ua. An ideal pair has ΔIa ≈ 0 across the
-whole range.
+measurements as a function of Ua: the current of the first less that of the
+second, as the title says. The colour of a curve is its screen voltage. The
+share in % is drawn from 0.5 mA up: below that one step of the reading is over
+2 %. Two scans taken in different steps of Ua are compared at the voltages both
+were measured at, where these are enough to tell the curve (25 and 10 V, not 12
+and 10). An ideal pair has ΔIa ≈ 0 across the whole range.
 
 ### Aging Trend
 
-Tracking a tube's parameters over time: Ia at the operating point and
-transconductance S across several measurements. Lets you estimate
+Tracking a tube's parameters over time: Ia at the operating point of its
+card and transconductance S across several measurements, a line for each
+connection they were taken in (pentode, triode-connected, a screen so many
+volts off the anode). The window says how many measurements have no S/R/K or do
+not reach the point. Lets you estimate
 cathode degradation (emission loss) and predict the remaining lifetime.
 
 ---

@@ -9,73 +9,182 @@ Grid source: "From data" derives ranges from series points,
 "From scan settings" uses current scan panel values.
 Spinboxes are always editable for manual correction.
 """
+from __future__ import annotations
 
 import logging
-from typing import Dict, List, Optional, Tuple
+import math
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Callable, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
-from PySide6.QtCore import Signal
-
-from app.workers import BaseWorker
-from PySide6.QtGui import QBrush, QColor
+from PySide6.QtCore import QObject, Qt, Signal
+from PySide6.QtGui import QBrush, QKeyEvent
 from PySide6.QtWidgets import (
+    QAbstractSpinBox,
     QButtonGroup,
     QCheckBox,
     QComboBox,
     QDialog,
     QDialogButtonBox,
-    QDoubleSpinBox,
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
-    QHeaderView,
     QLabel,
     QMessageBox,
     QPushButton,
     QRadioButton,
+    QScrollArea,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 
+from app.model_words import fit_error_text, fit_warning_lines
 from app.ui_theme import (
     COLOR_GREEN, COLOR_ORANGE, COLOR_RED, MARGIN, MODEL_COMPARE_BEST_BG,
+    text_color_style,
 )
-
-
-# Fit-quality verdict → label color (matches lm19.tube_model_base thresholds)
-_QUALITY_COLORS = {
-    "good": COLOR_GREEN,
-    "fair": COLOR_ORANGE,
-    "poor": COLOR_RED,
-    "unknown": COLOR_ORANGE,
-}
-from app.widget_factory import make_double_spinbox
+from app.tube_picker import TubeSelectorCombo, record_model
+from app.widget_factory import NumberField, make_double_spinbox
+from app.workers import BaseWorker
 from i18n_setup import t
 from lm19.constants import (
     DEFAULT_UG2_V,
     TOPOLOGY_PENTODE,
     TOPOLOGY_TRIODE,
     TOPOLOGY_TRIODE_CONNECTED,
+    QUALITY_FAIR,
+    QUALITY_GOOD,
+    QUALITY_POOR,
+    QUALITY_UNKNOWN,
 )
+from lm19.analysis import grid_level_step, grid_levels
+from lm19.label_formats import NO_VALUE, warned
+from lm19.model_compare import (
+    FIT_FAILED,
+    FIT_NOT_FOR_THE_TUBE,
+    FIT_OK,
+    FIT_WARNED,
+    CompareRow,
+)
+from lm19.plotting.grids import screen_levels
 from lm19.quality import detect_dead_data, clean_dead_points
 from lm19.tube_model_base import (
     MODEL_REGISTRY,
     TubeModelProtocol,
     list_all_tubes,
 )
+from lm19.tube_params import lookup_tube
 from lm19.tube_sim import ScanGrid
 import lm19.dempwolf  # noqa: F401 — register Dempwolf in MODEL_REGISTRY
 import lm19.reefman   # noqa: F401 — register Reefman (Derk/DerkE) in MODEL_REGISTRY
 
+if TYPE_CHECKING:
+    from lm19.quality import DeadDataReport
+    from lm19.tube_model_base import ModelFitResult, ModelRegistryEntry
+
 log = logging.getLogger(__name__)
 
+# A stepped range of volts: from, to, the step.
+Span = Tuple[float, float, float]
 _GRID_FROM_DATA = "data"
 _GRID_FROM_SCAN = "scan"
+# The screen step of a grid that has no second level to take one from.
+_LONE_SCREEN_STEP_V = 50.0
+# The ranges offered where the settings of the scan name none.
+_UA_SPAN_V: Span = (0, 300, 10)
+_UG1_SPAN_V: Span = (-20, 0, 2)
+_UG2_SPAN_V: Span = (DEFAULT_UG2_V, DEFAULT_UG2_V, _LONE_SCREEN_STEP_V)
 
-# Green highlight for best values in compare table
+# Fit-quality verdict → label color (matches lm19.tube_model_base thresholds)
+_QUALITY_COLORS = {
+    QUALITY_GOOD: COLOR_GREEN,
+    QUALITY_FAIR: COLOR_ORANGE,
+    QUALITY_POOR: COLOR_RED,
+    QUALITY_UNKNOWN: COLOR_ORANGE,
+}
 
+# How the fit of a model ended, in the words of the comparison table.
+_OUTCOME_KEYS = {
+    FIT_OK: "model.outcome_ok",
+    FIT_WARNED: "model.outcome_warned",
+    FIT_FAILED: "model.outcome_failed",
+    FIT_NOT_FOR_THE_TUBE: "model.outcome_not_for_the_tube",
+}
+
+
+def _wrong_with(row: CompareRow) -> List[str]:
+    """What the comparison has to say of a model besides its figures: what is
+    wrong with its fit, or why there is none."""
+    if row.failure is not None:
+        return [warned(fit_error_text(row.failure))]
+    return fit_warning_lines(row.fit_result.warnings) if row.fitted else []
+
+
+def _outcome(row: CompareRow) -> str:
+    outcome = t(_OUTCOME_KEYS[row.status])
+    return warned(outcome) if _wrong_with(row) else outcome
+
+
+@dataclass(frozen=True)
+class _Column:
+    """A column of the table of the comparison: its heading (the key of a text)
+    and what it says of a model. ``figure`` — the figure of ``CompareRow`` it
+    shows, the least of which is the best; ``of_the_screen`` — there is none for
+    a tube measured without screen levels."""
+
+    heading_key: str
+    text: Callable[[CompareRow], str]
+    figure: str = ""
+    of_the_screen: bool = False
+
+    @classmethod
+    def of_a_figure(cls, figure: str, heading_key: str, of_the_screen: bool = False) -> _Column:
+        def text(row: CompareRow) -> str:
+            value = getattr(row, figure)
+            return NO_VALUE if value is None else f"{value:.2f}"
+
+        return cls(heading_key, text, figure, of_the_screen)
+
+    def best_of(self, rows: Sequence[CompareRow]) -> Optional[int]:
+        """The row with the least figure among the models that were fitted."""
+        told = [(value, r) for r, row in enumerate(rows) if self.figure and row.fitted
+                and (value := getattr(row, self.figure)) is not None and value < math.inf]
+        return min(told)[1] if told else None
+
+
+# (before them stands the box to tick a model by)
+_COLUMNS = (
+    _Column("model.col_Model", lambda row: row.label),
+    _Column("model.col_Params", lambda row: str(row.n_params) if row.n_params else NO_VALUE),
+    _Column.of_a_figure("rms_ia", "model.col_RMS_Ia"),
+    _Column.of_a_figure("max_ia", "model.col_Max_Ia"),
+    _Column.of_a_figure("rms_ig2", "model.col_RMS_Ig2", of_the_screen=True),
+    _Column.of_a_figure("max_ig2", "model.col_Max_Ig2", of_the_screen=True),
+    _Column.of_a_figure("rms_gm", "model.col_RMS_gm"),
+    _Column("model.col_SPICE", lambda row: "✓" if row.spice_support else ""),
+    _Column("model.col_Status", _outcome),
+)
+
+
+def _span_fields(ends: Tuple[float, float], step: Tuple[float, float], decimals: int,
+                 tip_key: str) -> Tuple[Tuple[NumberField, NumberField, NumberField], QHBoxLayout]:
+    """The fields of a stepped range — from, to, the step — and the row they stand
+    in. ``ends``, ``step`` — the least and the most each may hold, volts."""
+    fields = []
+    for least, most in (ends, ends, step):
+        field = NumberField()
+        field.setToolTip(t(tip_key))
+        field.setRange(least, most)
+        field.setDecimals(decimals)
+        field.setSuffix(" V")
+        fields.append(field)
+    start, stop, by = fields
+    row = QHBoxLayout()
+    for widget in (start, QLabel("–"), stop, QLabel(t("scan.Step")), by):
+        row.addWidget(widget)
+    return (start, stop, by), row
 
 
 class _CompareWorker(BaseWorker):
@@ -83,29 +192,20 @@ class _CompareWorker(BaseWorker):
 
     Inherits :class:`BaseWorker` for unified ``stop()`` /
     ``_stop_requested`` semantics, the ``cleanup()`` helper, and the
-    standard error-emit pattern. The ``cancel()`` / ``_cancelled``
-    aliases keep the existing UI binding working.
+    standard error-emit pattern.
     """
 
     progress = Signal(int, int, str)   # current, total, model_label
     finished_ok = Signal(list)         # List[CompareRow]
 
-    def __init__(self, points, topology, parent=None):
+    def __init__(self, points: List[Dict], topology: str,
+                 parent: Optional[QObject] = None) -> None:
         # client=None — fitters operate on already-collected points.
         super().__init__(client=None, parent=parent)
         self._points = points
         self._topology = topology
 
-    # ── Aliases for UI bindings ──────────────────────────────────────
-    def cancel(self):
-        """Alias for :meth:`stop` used by the dialog's Cancel button."""
-        self.stop()
-
-    @property
-    def _cancelled(self) -> bool:
-        return self._stop_requested
-
-    def run(self):
+    def run(self) -> None:
         try:
             self._execute()
         except Exception as exc:
@@ -114,7 +214,7 @@ class _CompareWorker(BaseWorker):
                 # No dedicated error signal here — surface via BaseWorker.failed
                 self.failed.emit(str(exc))
 
-    def _execute(self):
+    def _execute(self) -> None:
         from lm19.model_compare import compare_all_models
 
         rows = compare_all_models(
@@ -127,42 +227,63 @@ class _CompareWorker(BaseWorker):
             self.finished_ok.emit(rows)
 
 
+class _FitWorker(BaseWorker):
+    """Fit one model on a thread of its own: to a scan of a score of points it
+    takes up to half a minute, and a window that fits hears no emergency stop."""
+
+    fitted = Signal(object)            # a ModelFitResult
+
+    def __init__(self, entry: ModelRegistryEntry, points: List[Dict], topology: str,
+                 parent: Optional[QObject] = None) -> None:
+        super().__init__(client=None, parent=parent)
+        self.entry = entry
+        self._points = points
+        self._topology = topology
+
+    def _execute(self) -> None:
+        self.fitted.emit(self.entry.fitter(self._points, self._topology))
+
+
 class ModelDialog(QDialog):
     """Dialog for adding a model curve to the plot."""
 
     def __init__(
         self,
-        parent=None,
+        parent: Optional[QWidget] = None,
         *,
         points: Optional[List[Dict]] = None,
         scan_settings: Optional[Dict] = None,
         is_triode: bool = False,
         series_name: str = "",
+        tube: str = "",
         ia_dead_thr: float = 0.30,
-    ):
+    ) -> None:
+        """``tube`` - whose reference model is offered first."""
         super().__init__(parent)
+        self._tube = tube           # (then the one the user has chosen)
         self._points = points or []
         self._scan_settings = scan_settings or {}
         self._is_triode = is_triode
         self._ia_dead_thr = ia_dead_thr
         self._ug2_track = (
-            not is_triode and self._scan_settings.get("ug2_track_ua", False)
+            not is_triode and bool(self._scan_settings.get("ug2_track_ua", False))
         )
         self._series_name = series_name
         self._result_model: Optional[TubeModelProtocol] = None
-        # ML-087: verdict of the last fit + degraded-fit alerts — read by
-        # the parent AFTER exec() (fit_info dies with the dialog).
-        self.fit_verdict: str = ""
-        self.fit_alerts: List[str] = []
         self._result_grid: Optional[ScanGrid] = None
         self._result_label: str = ""
+        self._fit_worker: Optional[_FitWorker] = None
         self._compare_worker: Optional[_CompareWorker] = None
-        self._compare_rows: List = []
+        self._compare_rows: List[CompareRow] = []
+        self._compared_without = 0          # points of a protection left out
         self._compare_checkboxes: List[QCheckBox] = []
         self._multi_result: List[Tuple[TubeModelProtocol, ScanGrid, str]] = []
 
         self.setWindowTitle(t("model.Title"))
-        self.setMinimumSize(620, 520)
+        # (the height is left to the layout: held at a figure of its own, the
+        # dialog took the room of a comparison from its fields)
+        self.setMinimumWidth(620)
+        self.resize(620, 520)
 
         layout = QVBoxLayout(self)
         layout.addLayout(self._build_model_type_row())
@@ -199,7 +320,8 @@ class ModelDialog(QDialog):
 
         # Reference tube combo
         ref_row = QHBoxLayout()
-        self.tube_combo = QComboBox()
+        # the tube reference as the list: any name of a tube finds its model
+        self.tube_combo = TubeSelectorCombo(value_of=record_model, only_choosable=True)
         self.tube_combo.setToolTip(t("model.Ref_tube_tip"))
         self.tube_combo.setMinimumWidth(200)
         ref_row.addWidget(self.tube_combo)
@@ -231,49 +353,12 @@ class ModelDialog(QDialog):
         )
         grid_layout.addRow(self.grid_source_combo)
 
-        # Spinboxes
-        self.ua_start = QDoubleSpinBox()
-        self.ua_stop = QDoubleSpinBox()
-        self.ua_step = QDoubleSpinBox()
-        self.ug1_start = QDoubleSpinBox()
-        self.ug1_stop = QDoubleSpinBox()
-        self.ug1_step = QDoubleSpinBox()
-        for _sb in (self.ua_start, self.ua_stop, self.ua_step):
-            _sb.setToolTip(t("model.Ua_grid_tip"))
-        for _sb in (self.ug1_start, self.ug1_stop, self.ug1_step):
-            _sb.setToolTip(t("model.Ug1_grid_tip"))
-
-        for sb in (self.ua_start, self.ua_stop):
-            sb.setRange(0, 1000)
-            sb.setDecimals(0)
-            sb.setSuffix(" V")
-        self.ua_step.setRange(1, 100)
-        self.ua_step.setDecimals(0)
-        self.ua_step.setSuffix(" V")
-
-        for sb in (self.ug1_start, self.ug1_stop):
-            sb.setRange(-200, 0)
-            sb.setDecimals(1)
-            sb.setSuffix(" V")
-        self.ug1_step.setRange(0.1, 50)
-        self.ug1_step.setDecimals(1)
-        self.ug1_step.setSuffix(" V")
-
-        ua_row = QHBoxLayout()
-        ua_row.addWidget(self.ua_start)
-        ua_row.addWidget(QLabel("–"))
-        ua_row.addWidget(self.ua_stop)
-        ua_row.addWidget(QLabel(t("scan.Step")))
-        ua_row.addWidget(self.ua_step)
-        grid_layout.addRow("Ua:", ua_row)
-
-        ug1_row = QHBoxLayout()
-        ug1_row.addWidget(self.ug1_start)
-        ug1_row.addWidget(QLabel("–"))
-        ug1_row.addWidget(self.ug1_stop)
-        ug1_row.addWidget(QLabel(t("scan.Step")))
-        ug1_row.addWidget(self.ug1_step)
-        grid_layout.addRow("Ug1:", ug1_row)
+        self._ua, row = _span_fields((0, 1000), (1, 100), 0, "model.Ua_grid_tip")
+        self.ua_start, self.ua_stop, self.ua_step = self._ua
+        grid_layout.addRow("Ua:", row)
+        self._ug1, row = _span_fields((-200, 0), (0.1, 50), 1, "model.Ug1_grid_tip")
+        self.ug1_start, self.ug1_stop, self.ug1_step = self._ug1
+        grid_layout.addRow("Ug1:", row)
 
         # Ug2 row (pentodes/tetrodes only)
         if self._ug2_track:
@@ -287,37 +372,12 @@ class ModelDialog(QDialog):
             self._ug2_label = QLabel("Ug2 = Ua +")
             grid_layout.addRow(self._ug2_label, self.ug2_offset_spin)
         else:
-            # Pentode: start–stop, step (like Ua/Ug1)
-            self.ug2_start_spin = QDoubleSpinBox()
-            self.ug2_stop_spin = QDoubleSpinBox()
-            self.ug2_step_spin = QDoubleSpinBox()
-            for _sb in (self.ug2_start_spin, self.ug2_stop_spin,
-                        self.ug2_step_spin):
-                _sb.setToolTip(t("model.Ug2_grid_tip"))
-            for sb in (self.ug2_start_spin, self.ug2_stop_spin):
-                sb.setRange(0, 500)
-                sb.setDecimals(0)
-                sb.setSuffix(" V")
-            self.ug2_step_spin.setRange(1, 200)
-            self.ug2_step_spin.setDecimals(0)
-            self.ug2_step_spin.setSuffix(" V")
-            ug2_row = QHBoxLayout()
-            ug2_row.addWidget(self.ug2_start_spin)
-            ug2_row.addWidget(QLabel("–"))
-            ug2_row.addWidget(self.ug2_stop_spin)
-            ug2_row.addWidget(QLabel(t("scan.Step")))
-            ug2_row.addWidget(self.ug2_step_spin)
+            self._ug2, row = _span_fields((0, 500), (1, 200), 0, "model.Ug2_grid_tip")
+            self.ug2_start_spin, self.ug2_stop_spin, self.ug2_step_spin = self._ug2
             self._ug2_label = QLabel("Ug2:")
-            grid_layout.addRow(self._ug2_label, ug2_row)
-        # Hide for true triodes
-        if self._is_triode:
-            self._ug2_label.setVisible(False)
-            if self._ug2_track:
-                self.ug2_offset_spin.setVisible(False)
-            else:
-                for sb in (self.ug2_start_spin, self.ug2_stop_spin,
-                           self.ug2_step_spin):
-                    sb.setVisible(False)
+            grid_layout.addRow(self._ug2_label, row)
+        # Hide for true triodes, the words between the fields with them
+        grid_layout.setRowVisible(self._ug2_label, not self._is_triode)
 
         return grid_group
 
@@ -326,7 +386,6 @@ class ModelDialog(QDialog):
         compare_row = QHBoxLayout()
         self._compare_btn = QPushButton(t("model.Compare_all"))
         self._compare_btn.setToolTip(t("model.Compare_all_tip"))
-        self._compare_btn.setEnabled(bool(self._points))
         self._cancel_btn = QPushButton(t("model.Compare_cancel"))
         self._cancel_btn.setToolTip(t("model.Compare_cancel_tip"))
         self._cancel_btn.setVisible(False)
@@ -346,6 +405,16 @@ class ModelDialog(QDialog):
         self._compare_table.verticalHeader().setVisible(False)
         layout.addWidget(self._compare_table)
 
+        # what the figures of the table are worth
+        self._compare_notes = QLabel("")
+        self._compare_notes.setWordWrap(True)
+        self._compare_notes_area = QScrollArea()
+        self._compare_notes_area.setWidgetResizable(True)
+        self._compare_notes_area.setFrameShape(QScrollArea.Shape.NoFrame)
+        self._compare_notes_area.setWidget(self._compare_notes)
+        self._compare_notes_area.setVisible(False)
+        layout.addWidget(self._compare_notes_area)
+
         self._add_selected_btn = QPushButton(t("model.Add_selected"))
         self._add_selected_btn.setToolTip(t("model.Add_selected_tip"))
         self._add_selected_btn.setVisible(False)
@@ -358,15 +427,26 @@ class ModelDialog(QDialog):
             QDialogButtonBox.StandardButton.Ok
             | QDialogButtonBox.StandardButton.Cancel
         )
-        buttons.button(QDialogButtonBox.StandardButton.Ok).setText(t("model.Add"))
+        self._add_btn = buttons.button(QDialogButtonBox.StandardButton.Ok)
+        self._add_btn.setText(t("model.Add"))
         buttons.accepted.connect(self._on_accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        """Enter ends the entry of a figure and no more: a field hands it on
+        to the dialog, where it made a fit, added it and closed the window."""
+        if (event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
+                and isinstance(self.focusWidget(), QAbstractSpinBox)):
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
     def _connect_and_init(self) -> None:
         """Connect signals and set initial state."""
         self.model_type_combo.currentIndexChanged.connect(self._on_model_type_changed)
         self.ref_radio.toggled.connect(self._on_mode_changed)
+        self.tube_combo.currentTextChanged.connect(self._want)
         self.grid_source_combo.currentIndexChanged.connect(self._fill_grid_from_source)
         self._compare_btn.clicked.connect(self._on_compare_all)
         self._cancel_btn.clicked.connect(self._on_compare_cancel)
@@ -374,111 +454,79 @@ class ModelDialog(QDialog):
         self._populate_tubes()
         self._fill_grid_from_source()
         self._on_mode_changed()
+        self._offer_what_can_be_asked()
 
     # ------------------------------------------------------------------
     # Grid helpers
     # ------------------------------------------------------------------
 
-    def _grid_values_from_data(self) -> Dict:
-        """Derive grid values from series points."""
-        if not self._points:
-            return self._grid_values_from_scan()
-        ua_vals = [p["ua"] for p in self._points]
-        ug1_vals = [p["ug1"] for p in self._points]
-        vals = {
-            "ua_start": min(ua_vals),
-            "ua_stop": max(ua_vals),
-            "ua_step": max(1.0, (max(ua_vals) - min(ua_vals)) / 30),
-            "ug1_start": min(ug1_vals),
-            "ug1_stop": max(ug1_vals),
-            "ug1_step": max(0.5, (max(ug1_vals) - min(ug1_vals)) / 10),
-        }
+    def _grid_of_the_data(self) -> ScanGrid:
+        """The ranges the series was measured over."""
+        uas = [p["ua"] for p in self._points]
+        ug1s = [p["ug1"] for p in self._points]
+        ug2, offset = None, 0.0
         if self._ug2_track:
-            offsets = [p.get("ug2", 0) - p["ua"] for p in self._points
-                       if "ug2" in p]
-            vals["ug2_offset"] = float(np.median(offsets)) if offsets else 0.0
+            offsets = [p["ug2"] - p["ua"] for p in self._points if "ug2" in p]
+            offset = float(np.median(offsets)) if offsets else 0.0
         else:
-            ug2_raw = sorted({p.get("ug2", 0) for p in self._points
-                              if "ug2" in p})
-            if ug2_raw:
-                vals["ug2_start"] = min(ug2_raw)
-                vals["ug2_stop"] = max(ug2_raw)
-                if len(ug2_raw) >= 2:
-                    diffs = [ug2_raw[i+1] - ug2_raw[i]
-                             for i in range(len(ug2_raw) - 1)]
-                    vals["ug2_step"] = max(1.0, float(np.median(diffs)))
-                else:
-                    vals["ug2_step"] = 50.0
-            else:
-                vals["ug2_start"] = DEFAULT_UG2_V
-                vals["ug2_stop"] = DEFAULT_UG2_V
-                vals["ug2_step"] = 50.0
-        return vals
+            # the voltages the screen was set to: the readings of one level
+            # wander by a volt, and what lies between them is no step
+            levels = screen_levels(self._points) or [DEFAULT_UG2_V]
+            ug2 = (levels[0], levels[-1], grid_level_step(levels) or _LONE_SCREEN_STEP_V)
+        return ScanGrid(ua=(min(uas), max(uas), max(1.0, (max(uas) - min(uas)) / 30)),
+                        ug1=(min(ug1s), max(ug1s), self._measured_level_step()),
+                        ug2=ug2, ug2_track_ua=self._ug2_track, ug2_offset=offset)
 
-    def _grid_values_from_scan(self) -> Dict:
-        """Get grid values from scan settings."""
+    def _grid_of_the_scan(self) -> ScanGrid:
+        """The ranges set for the scan."""
         s = self._scan_settings
-        vals = {
-            "ua_start": s.get("ua_start", 0),
-            "ua_stop": s.get("ua_stop", 300),
-            "ua_step": s.get("ua_step", 10),
-            "ug1_start": s.get("ug1_start", -20),
-            "ug1_stop": s.get("ug1_stop", 0),
-            "ug1_step": s.get("ug1_step", 2),
-        }
-        if self._ug2_track:
-            vals["ug2_offset"] = s.get("ug2_offset", 0.0)
-        else:
-            vals["ug2_start"] = s.get("ug2_start", DEFAULT_UG2_V)
-            vals["ug2_stop"] = s.get("ug2_stop", DEFAULT_UG2_V)
-            vals["ug2_step"] = s.get("ug2_step", 50.0)
-        return vals
+
+        def span(name: str, unset: Span) -> Span:
+            start, stop, step = unset
+            return (s.get(f"{name}_start", start), s.get(f"{name}_stop", stop),
+                    s.get(f"{name}_step", step))
+
+        return ScanGrid(ua=span("ua", _UA_SPAN_V), ug1=span("ug1", _UG1_SPAN_V),
+                        ug2=None if self._ug2_track else span("ug2", _UG2_SPAN_V),
+                        ug2_track_ua=self._ug2_track, ug2_offset=s.get("ug2_offset", 0.0))
+
+    def _measured_level_step(self) -> float:
+        """Spacing of the grid levels the series was measured at: the
+        model curves of a grid "from data" then lie over the measured
+        ones and can be compared curve to curve. A tenth of the range
+        put them between the measured levels. A series of one level has
+        no spacing: the smallest step of the field."""
+        return max(self.ug1_step.minimum(),
+                   grid_level_step(grid_levels(self._points)) or 0.0)
 
     def _fill_grid_from_source(self) -> None:
         """Fill spinboxes from selected grid source."""
-        source = self.grid_source_combo.currentData()
-        if source == _GRID_FROM_DATA:
-            vals = self._grid_values_from_data()
-        else:
-            vals = self._grid_values_from_scan()
-        self.ua_start.setValue(vals["ua_start"])
-        self.ua_stop.setValue(vals["ua_stop"])
-        self.ua_step.setValue(vals["ua_step"])
-        self.ug1_start.setValue(vals["ug1_start"])
-        self.ug1_stop.setValue(vals["ug1_stop"])
-        self.ug1_step.setValue(vals["ug1_step"])
-        if not self._is_triode:
-            if self._ug2_track:
-                self.ug2_offset_spin.setValue(vals["ug2_offset"])
-            else:
-                self.ug2_start_spin.setValue(vals["ug2_start"])
-                self.ug2_stop_spin.setValue(vals["ug2_stop"])
-                self.ug2_step_spin.setValue(vals["ug2_step"])
+        grid = (self._grid_of_the_data()
+                if self.grid_source_combo.currentData() == _GRID_FROM_DATA
+                else self._grid_of_the_scan())
+        spans = [(self._ua, grid.ua), (self._ug1, grid.ug1)]
+        if self._ug2_track:
+            self.ug2_offset_spin.setValue(grid.ug2_offset)
+        elif not self._is_triode:
+            spans.append((self._ug2, grid.ug2))
+        for fields, span in spans:
+            for field, value in zip(fields, span):
+                field.setValue(value)
 
     def _build_grid(self) -> ScanGrid:
         """Build ScanGrid from current spinbox values."""
-        ua = (self.ua_start.value(), self.ua_stop.value(), self.ua_step.value())
-        ug1 = (self.ug1_start.value(), self.ug1_stop.value(), self.ug1_step.value())
-
-        # Ug2 from spinboxes (pentodes/tetrodes only)
-        ug2 = None
-        ug2_track_ua = False
-        ug2_offset = 0.0
-        if not self._is_triode:
-            if self._ug2_track:
-                ug2_track_ua = True
-                ug2_offset = self.ug2_offset_spin.value()
-            else:
-                ug2 = (
-                    self.ug2_start_spin.value(),
-                    self.ug2_stop_spin.value(),
-                    self.ug2_step_spin.value(),
-                )
+        def span_of(fields: Tuple[NumberField, NumberField, NumberField]) -> Span:
+            start, stop, step = (field.value() for field in fields)
+            # (typed the other way round it was a grid of no point: the window
+            # closed, and nothing was drawn)
+            return min(start, stop), max(start, stop), step
 
         s = self._scan_settings
         return ScanGrid(
-            ua=ua, ug1=ug1, ug2=ug2,
-            ug2_track_ua=ug2_track_ua, ug2_offset=ug2_offset,
+            ua=span_of(self._ua), ug1=span_of(self._ug1),
+            ug2=None if self._is_triode or self._ug2_track else span_of(self._ug2),
+            ug2_track_ua=self._ug2_track,
+            ug2_offset=self.ug2_offset_spin.value() if self._ug2_track else 0.0,
             uh=s.get("uh", 6.3), ih=s.get("ih", 0.3),
         )
 
@@ -487,10 +535,12 @@ class ModelDialog(QDialog):
     # ------------------------------------------------------------------
 
     def _populate_tubes(self) -> None:
-        """Fill tube_combo from current model_type registry."""
+        """Fill tube_combo from current model_type registry, on the tube wanted
+        where that has a model of it."""
         model_type = self.model_type_combo.currentData()
         if model_type is None:
             return
+        wanted = self._tube
         self.tube_combo.clear()
         try:
             tubes = list_all_tubes(model_type)
@@ -498,6 +548,14 @@ class ModelDialog(QDialog):
                 self.tube_combo.addItem(name)
         except KeyError:
             pass
+        # (its model may go by another name: that of an ECC83 is the 12AX7's)
+        reference = lookup_tube(wanted)
+        rows = [self.tube_combo.findText(name) for name in (wanted, reference.name if reference else "") if name]
+        self.tube_combo.setCurrentIndex(next((row for row in rows if row >= 0), 0))
+        self._tube = wanted         # (whatever the list stood on while it was filled)
+
+    def _want(self, tube: str) -> None:
+        self._tube = tube
 
     # ------------------------------------------------------------------
     # Slots
@@ -522,128 +580,114 @@ class ModelDialog(QDialog):
 
     def _on_accept(self) -> None:
         """Validate and build result on OK."""
-        model_type = self.model_type_combo.currentData()
-        if model_type is None:
-            self.reject()
-            return
-
-        entry = MODEL_REGISTRY.get(model_type)
+        entry = MODEL_REGISTRY.get(self.model_type_combo.currentData())
         if entry is None:
             self.reject()
-            return
-
-        grid = self._build_grid()
-
-        if self.ref_radio.isChecked():
-            tube_name = self.tube_combo.currentText()
-            if not tube_name:
-                self.reject()
-                return
-            model = entry.loader(tube_name)
-            if model is None:
-                self.fit_info.setVisible(True)
-                self.fit_info.setText(t("model.Not_found", name=tube_name))
-                return
-            label = t("model.Label_ref", name=tube_name)
-            self._result_model = model
-            self._result_grid = grid
-            self._result_label = label
-            self.accept()
+        elif self.ref_radio.isChecked():
+            self._take_a_reference(entry)
         else:
-            # Fit mode
-            if not self._points:
-                self.fit_info.setText(t("model.No_data"))
-                return
-            topology = self._get_topology()
+            self._take_a_fit(entry)
 
-            # Dead-data detection & optional cleanup
-            fit_points = self._points
-            report = detect_dead_data(
-                fit_points, ia_thr=self._ia_dead_thr, topology=topology,
-            )
-            if report.has_dead_data:
-                msg = self._format_dead_data_msg(report)
-                reply = QMessageBox.warning(
-                    self,
-                    t("dead_data.Title"),
-                    msg + "\n\n" + t("dead_data.Clean_before_fit"),
-                    QMessageBox.StandardButton.Yes
-                    | QMessageBox.StandardButton.No
-                    | QMessageBox.StandardButton.Cancel,
-                )
-                if reply == QMessageBox.StandardButton.Cancel:
-                    return
-                if reply == QMessageBox.StandardButton.Yes:
-                    fit_points = clean_dead_points(
-                        fit_points, report=report,
-                    )
-                    if not fit_points:
-                        self.fit_info.setText(t("model.No_data"))
-                        return
+    def _accept_the_model(self, model: TubeModelProtocol, label: str) -> None:
+        self._result_model = model
+        self._result_grid = self._build_grid()
+        self._result_label = label
+        self.accept()
 
-            self.fit_info.setText(t("model.Fitting"))
-            try:
-                fit_result = entry.fitter(fit_points, topology)
-            except (ValueError, RuntimeError, KeyError,
-                    np.linalg.LinAlgError) as e:
-                # ML-086: narrow except — programming errors (Attribute/
-                # TypeError from a refactor) propagate with a traceback
-                # instead of showing an empty str(e) in fit_info.
-                log.exception("Fit failed")
-                self.fit_info.setText(str(e) or type(e).__name__)
-                return
-            self._result_model = fit_result.model
-            self._result_grid = grid
-            fit_source = self._series_name
-            if fit_source:
-                fit_desc = f"{fit_source}, {entry.label}"
-            else:
-                fit_desc = entry.label
-            self._result_label = t(
-                "model.Label_fit",
-                type=fit_desc,
-                rms=f"{fit_result.rms_error:.2f}",
-            )
-            # Format fit info with quality verdict (color) + convergence badge.
-            # Quality buckets (compute_fit_quality): good < 2%, fair < 10%,
-            # poor >= 10% — surfaces silently-bad fits to the user instead
-            # of just a raw RMS number with no context.
-            quality = getattr(fit_result, "quality", "unknown")
-            rms_pct = getattr(fit_result, "rms_pct", 0.0)
-            converged = getattr(fit_result, "converged", True)
-            verdict = t(f"model.Quality_{quality}")
-            color = _QUALITY_COLORS.get(quality, COLOR_ORANGE)
-            badge = "" if converged else f"  ⚠ {t('model.Partial_fit')}"
-            text = (
-                f"{t('model.Fit_done')}: "
-                f"{t('model.RMS')} = {fit_result.rms_error:.2f} mA "
-                f"({rms_pct:.1f}% {t('model.of_mean_Ia')}) — {verdict}"
-                f"{badge}"
-            )
-            # Fitter degradation signals (few Ug2 levels, triode-form
-            # fallback, knee masking) — failure-visibility rule: the log warning
-            # alone never reaches the user.
-            for w in getattr(fit_result, "warnings", []):
-                code = w.get("code", "")
-                params = {k: v for k, v in w.items() if k != "code"}
-                line = t(f"model.warn_{code}", **params)
-                if line == f"model.warn_{code}":
-                    line = code  # missing i18n key must not hide the signal
-                text += f"\n⚠ {line}"
-            self.fit_info.setText(text)
-            self.fit_info.setStyleSheet(f"color: {color};")
-            # ML-087: accept() closes the dialog the same instant this
-            # label is set — the verdict (and the fitter ⚠ lines) must
-            # survive the dialog. The parent shows fit_verdict in the
-            # status bar and feeds fit_alerts to the ⚠ indicator.
-            self.fit_verdict = text.replace("\n", "  ")
-            if quality == "poor" or not converged or getattr(
-                    fit_result, "warnings", []):
-                self.fit_alerts.append(text)
-            self.accept()
+    def _take_a_reference(self, entry: ModelRegistryEntry) -> None:
+        """The model of the tube chosen in the list."""
+        name = self.tube_combo.currentText()
+        if not name:
+            self.reject()
+            return
+        model = entry.loader(name)
+        if model is None:
+            self.fit_info.setVisible(True)
+            self.fit_info.setText(t("model.Not_found", name=name))
+            return
+        self._accept_the_model(model, t("model.Label_ref", name=name))
+
+    def _take_a_fit(self, entry: ModelRegistryEntry) -> None:
+        """A model is fitted to the points of the series; the dialog closes
+        when there is one."""
+        topology = self._get_topology()
+        points = self._points_to_fit(topology) if self._points else []
+        if points is None:
+            return
+        if not points:
+            self.fit_info.setText(t("model.No_data"))
+            return
+        self.fit_info.setText(t("model.Fitting"))
+        self._fit_worker = _FitWorker(entry, points, topology, self)
+        self._fit_worker.fitted.connect(self._on_fitted)
+        self._fit_worker.failed.connect(self.fit_info.setText)
+        self._fit_worker.finished.connect(self._on_fit_thread_done)
+        self._on_compare_cancel()       # (the dialog closes on this one)
+        self._offer_what_can_be_asked()
+        self._fit_worker.start()
+
+    def _offer_what_can_be_asked(self) -> None:
+        """While a model is fitted no other can be asked for; the ranges it is
+        drawn over are taken as they stand in the end."""
+        for widget in (self.model_type_combo, self.ref_radio, self.fit_radio, self._add_selected_btn, self._add_btn):
+            widget.setEnabled(self._fit_worker is None)
+        self._compare_btn.setEnabled(bool(self._points) and self._fit_worker is None and self._compare_worker is None)
+
+    def _on_fitted(self, fitted: ModelFitResult) -> None:
+        worker = self._fit_worker
+        if worker is None or worker.told_to_stop:
+            return
+        self._say_how_it_fits(fitted)
+        self._accept_the_model(fitted.model, self._label_of_a_fit(worker.entry.label, fitted.rms_error))
+
+    def _on_fit_thread_done(self) -> None:
+        if self._fit_worker is not None:
+            self._fit_worker.cleanup()
+        self._fit_worker = None
+        self._offer_what_can_be_asked()
+
+    def _label_of_a_fit(self, kind: str, rms_ma: Optional[float]) -> str:
+        """What a model fitted here is called on the plots, the lamp it was
+        fitted to first: of two of them nobody could tell whose each was."""
+        return t("model.Label_fit", type=f"{self._series_name}, {kind}" if self._series_name else kind,
+                 rms="?" if rms_ma is None else f"{rms_ma:.2f}")
+
+    def _points_to_fit(self, topology: str) -> Optional[List[Dict]]:
+        """The points a fit is made to: the user is asked about those a
+        protection has left dead. ``None`` — the fit was given up over them."""
+        report = detect_dead_data(self._points, ia_thr=self._ia_dead_thr, topology=topology)
+        if not report.has_dead_data:
+            return self._points
+        reply = QMessageBox.warning(
+            self,
+            t("dead_data.Title"),
+            self._format_dead_data_msg(report) + "\n\n" + t("dead_data.Clean_before_fit"),
+            QMessageBox.StandardButton.Yes
+            | QMessageBox.StandardButton.No
+            | QMessageBox.StandardButton.Cancel,
+        )
+        if reply == QMessageBox.StandardButton.Cancel:
+            return None
+        if reply == QMessageBox.StandardButton.Yes:
+            return clean_dead_points(self._points, report=report)
+        return self._points
+
+    def _say_how_it_fits(self, fitted: ModelFitResult) -> None:
+        """The verdict in its colour (compute_fit_quality: good < 2%, fair
+        < 10%, poor above), and under it all that is wrong with the fit.
+        accept() closes the dialog the same instant this label is set:
+        what is wrong outlives it with the model."""
+        self.fit_info.setText("\n".join([
+            f"{t('model.Fit_done')}: "
+            f"{t('model.RMS')} = {fitted.rms_error:.2f} mA "
+            f"({fitted.rms_pct:.1f}% {t('model.of_mean_Ia')}) — "
+            f"{t(f'model.Quality_{fitted.quality}')}",
+            *fit_warning_lines(fitted.warnings)]))
+        self.fit_info.setStyleSheet(text_color_style(
+            _QUALITY_COLORS.get(fitted.quality, COLOR_ORANGE)))
 
     @staticmethod
-    def _format_dead_data_msg(report) -> str:
+    def _format_dead_data_msg(report: DeadDataReport) -> str:
         """Build a human-readable dead-data warning message."""
         lines = [
             t("dead_data.Summary",
@@ -685,40 +729,57 @@ class ModelDialog(QDialog):
             fit_points, ia_thr=self._ia_dead_thr, topology=topology)
         if report.has_dead_data:
             fit_points = clean_dead_points(fit_points, report=report)
+        self._compared_without = len(self._points) - len(fit_points)
         if not fit_points:
             self._compare_status.setText(t("model.No_data"))
             return
 
-        self._compare_btn.setEnabled(False)
+        self._cancel_btn.setEnabled(True)
         self._cancel_btn.setVisible(True)
         self._compare_status.setText("")
         self._compare_table.setVisible(False)
+        self._compare_notes_area.setVisible(False)
 
         self._compare_worker = _CompareWorker(fit_points, topology, self)
         self._compare_worker.progress.connect(self._on_compare_progress)
         self._compare_worker.finished_ok.connect(self._on_compare_done)
-        # ML-088: failed was never connected — a compare error left the
-        # status stuck on "Fitting X" with no message at all.
+        # (without it an error leaves the status at "Fitting X" for ever)
         self._compare_worker.failed.connect(self._on_compare_failed)
         self._compare_worker.finished.connect(self._on_compare_thread_done)
+        self._offer_what_can_be_asked()
         self._compare_worker.start()
 
     def _on_compare_cancel(self) -> None:
         if self._compare_worker:
-            self._compare_worker.cancel()
+            self._compare_worker.stop()
+            # the stop is taken between two models: the one being fitted is
+            # fitted to its end
+            self._cancel_btn.setEnabled(False)
+            self._compare_status.setText(t("model.Compare_cancelling"))
 
-    def _on_compare_progress(self, current: int, total: int, label: str):
-        if label:
+    def _compare_told_to_stop(self) -> bool:
+        """The comparison was cancelled: what still arrives from it is of a
+        run that is over for the dialog."""
+        return (self._compare_worker is not None
+                and self._compare_worker.told_to_stop)
+
+    def _on_compare_progress(self, current: int, total: int, label: str) -> None:
+        if label and not self._compare_told_to_stop():
             self._compare_status.setText(
                 t("model.Compare_fitting",
                   name=label, n=str(current + 1), total=str(total)))
 
-    def _on_compare_done(self, rows: list) -> None:
+    def _on_compare_done(self, rows: List[CompareRow]) -> None:
+        if self._compare_told_to_stop():
+            return
         self._compare_rows = rows
         self._fill_compare_table(rows)
         self._compare_table.setVisible(True)
         self._add_selected_btn.setVisible(True)
-        self._compare_status.setText(t("model.Compare_done"))
+        # (nobody was asked about the points of a protection, as before a fit)
+        self._compare_status.setText(
+            t("model.Compare_done_without", dead=self._compared_without, total=len(self._points))
+            if self._compared_without else t("model.Compare_done"))
 
     def _on_compare_failed(self, message: str) -> None:
         self._compare_status.setText(
@@ -726,117 +787,74 @@ class ModelDialog(QDialog):
         log.warning("Model compare failed: %s", message)
 
     def _on_compare_thread_done(self) -> None:
-        self._compare_btn.setEnabled(True)
         self._cancel_btn.setVisible(False)
+        if self._compare_told_to_stop():
+            self._compare_status.setText(t("model.Compare_cancelled"))
         # Disconnect signals via cleanup() so receivers aren't held
         # alive across repeated compares.
         if self._compare_worker is not None:
             self._compare_worker.cleanup()
         self._compare_worker = None
+        self._offer_what_can_be_asked()
 
-    def _stop_compare_worker(self) -> None:
-        """Stop a running compare worker before the dialog closes.
+    def _stop_the_workers(self) -> None:
+        """Stop what is running before the dialog closes.
 
         Without this, closing the dialog mid-compare (Esc / window ✕ / a
         button that accepts) leaves a live ``QThread`` child that calls
         ``qFatal`` when freed by GC. ``cleanup()`` stops it and disconnects
         signals; keep the reference if it did not drain.
         """
-        if self._compare_worker is not None:
-            if self._compare_worker.cleanup():
-                self._compare_worker = None
+        if self._compare_worker is not None and self._compare_worker.cleanup():
+            self._compare_worker = None
+        if self._fit_worker is not None and self._fit_worker.cleanup():
+            self._fit_worker = None
 
     def done(self, result: int) -> None:
         """QDialog routes accept()/reject()/close through done() — stop the
-        compare worker here so every close path drains it."""
-        self._stop_compare_worker()
+        workers here so every close path drains them."""
+        self._stop_the_workers()
         super().done(result)
 
-    def _fill_compare_table(self, rows: list) -> None:
+    def _fill_compare_table(self, rows: List[CompareRow]) -> None:
         """Populate the QTableWidget with CompareRow data."""
-        is_pentode = not self._is_triode and not self._ug2_track
-
-        # Column definitions: (key, header, visible)
-        cols = [
-            ("check",   "",                      True),
-            ("model",   t("model.col_Model"),    True),
-            ("params",  t("model.col_Params"),   True),
-            ("rms_ia",  t("model.col_RMS_Ia"),   True),
-            ("max_ia",  t("model.col_Max_Ia"),   True),
-            ("rms_ig2", t("model.col_RMS_Ig2"),  is_pentode),
-            ("max_ig2", t("model.col_Max_Ig2"),  is_pentode),
-            ("rms_gm",  t("model.col_RMS_gm"),   True),
-            ("spice",   t("model.col_SPICE"),    True),
-            ("status",  t("model.col_Status"),   True),
-        ]
-        visible_cols = [c for c in cols if c[2]]
-
+        at_levels = not self._is_triode and not self._ug2_track
+        columns = [column for column in _COLUMNS if at_levels or not column.of_the_screen]
         table = self._compare_table
-        table.setColumnCount(len(visible_cols))
+        table.setColumnCount(1 + len(columns))
         table.setRowCount(len(rows))
-        table.setHorizontalHeaderLabels([c[1] for c in visible_cols])
-
-        # Checkbox column
+        table.setHorizontalHeaderLabels(["", *(t(column.heading_key) for column in columns)])
         self._compare_checkboxes = []
-        check_col = next(i for i, (k, _, _) in enumerate(visible_cols) if k == "check")
         for r, row in enumerate(rows):
-            cb = QCheckBox()
-            cb.setToolTip(t("model.Compare_check_tip"))
-            cb.setEnabled(row.status == "OK" and row.fit_result is not None)
-            self._compare_checkboxes.append(cb)
-            w = QWidget()
-            lay = QHBoxLayout(w)
-            lay.addWidget(cb)
-            lay.setContentsMargins(MARGIN, 0, 0, 0)
-            table.setCellWidget(r, check_col, w)
-
-        def _fmt(val, suffix=""):
-            if val is None:
-                return "—"
-            return f"{val:.2f}{suffix}"
-
-        # Fill cells
-        for r, row in enumerate(rows):
-            values = {
-                "model":   row.label,
-                "params":  str(row.n_params) if row.n_params else "—",
-                "rms_ia":  _fmt(row.rms_ia),
-                "max_ia":  _fmt(row.max_ia),
-                "rms_ig2": _fmt(row.rms_ig2),
-                "max_ig2": _fmt(row.max_ig2),
-                "rms_gm":  _fmt(row.rms_gm),
-                "spice":   "✓" if row.spice_support else "",
-                "status":  row.status,
-            }
-            for c, (key, _, vis) in enumerate(visible_cols):
-                if key == "check":
-                    continue
-                item = QTableWidgetItem(values[key])
-                table.setItem(r, c, item)
-
-        # Highlight best (minimum) in numeric columns
-        numeric_keys = {"rms_ia", "max_ia", "rms_ig2", "max_ig2", "rms_gm"}
-        for c, (key, _, _) in enumerate(visible_cols):
-            if key not in numeric_keys:
-                continue
-            # Find min value among OK rows
-            best_val = float("inf")
-            best_row = -1
+            box = QCheckBox()
+            box.setToolTip(t("model.Compare_check_tip"))
+            box.setEnabled(row.fitted and row.fit_result is not None)
+            self._compare_checkboxes.append(box)
+            cell = QWidget()
+            layout = QHBoxLayout(cell)
+            layout.addWidget(box)
+            layout.setContentsMargins(MARGIN, 0, 0, 0)
+            table.setCellWidget(r, 0, cell)
+        for c, column in enumerate(columns, start=1):
             for r, row in enumerate(rows):
-                if row.status != "OK":
-                    continue
-                val = getattr(row, key, None)
-                if val is not None and val < best_val:
-                    best_val = val
-                    best_row = r
-            if best_row >= 0:
-                item = table.item(best_row, c)
-                if item:
-                    item.setBackground(QBrush(MODEL_COMPARE_BEST_BG))
-
+                table.setItem(r, c, QTableWidgetItem(column.text(row)))
+            best = column.best_of(rows)
+            if best is not None:
+                table.item(best, c).setBackground(QBrush(MODEL_COMPARE_BEST_BG))
         table.resizeColumnsToContents()
-        header = table.horizontalHeader()
-        header.setStretchLastSection(True)
+        table.horizontalHeader().setStretchLastSection(True)
+        self._say_what_is_wrong(rows)
+
+    def _say_what_is_wrong(self, rows: List[CompareRow]) -> None:
+        """Under the table: each thing said once, before it the models it is
+        true of."""
+        said_of: Dict[str, List[str]] = {}
+        for row in rows:
+            for line in _wrong_with(row):
+                said_of.setdefault(line, []).append(row.label)
+        self._compare_notes.setText("\n".join(
+            f"{', '.join(models)}: {line}" for line, models in said_of.items()))
+        self._compare_notes_area.setVisible(bool(said_of))
 
     # ------------------------------------------------------------------
     # Public result
@@ -852,12 +870,7 @@ class ModelDialog(QDialog):
             row = self._compare_rows[i]
             if row.fit_result is None or row.fit_result.model is None:
                 continue
-            label = t(
-                "model.Label_fit",
-                type=row.label,
-                rms=f"{row.rms_ia:.2f}" if row.rms_ia is not None else "?",
-            )
-            selected.append((row.fit_result.model, grid, label))
+            selected.append((row.fit_result.model, grid, self._label_of_a_fit(row.label, row.rms_ia)))
         if not selected:
             return
         self._multi_result = selected

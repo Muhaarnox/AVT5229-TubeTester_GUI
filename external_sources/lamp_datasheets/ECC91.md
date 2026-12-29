@@ -1,68 +1,63 @@
 # ECC91 — Datasheet Extract
 
-Primary: `ECC91`
-Aliases: `6J6` (US — direct pin-compatible equivalent), `6J6A`, `CV858`
-Topology: dual triode (high-µ, common-cathode pair, VHF / RF)
-Base/Construction: 7-pin miniature (B7G), all-glass
-Compiled: 2026-05-12
+Primary: `ECC91`  
+Same tube: `6J6`, `CV858`  
+Variants: `6J6A`  
+Topology: dual triode, common cathode, for VHF  
+Base: miniature, 7 pins (B7G), no top cap  
+Heater: 6.3 V / 0.45 A between pins 3 and 4  
+Compiled: 2026-05-12, rewritten from the sheets 2026-12-13
 
 ## Local copies
 
-| File | Source | Manufacturer | Notes |
+| File | Document | Pages | Source |
 |---|---|---|---|
-| [ECC91_mullard.pdf](ECC91_mullard.pdf) | <https://frank.pocnet.net/sheets/030/e/ECC91.pdf> | Mullard | scan, ~137 KB |
+| [ECC91_philips.pdf](ECC91_philips.pdf) | Philips ECC91 (1954) | 3 | <https://frank.pocnet.net/sheets/030/e/ECC91.pdf> |
+| [ECC91_tungsol.pdf](ECC91_tungsol.pdf) | Tung-Sol 6J6, 6J6A (1956) | 3 | <https://frank.pocnet.net/sheets/127/6/6J6.pdf> |
 
-## Typical operating point
+## Operating points
 
-Reference: Ua = 100 V, Rk = 270 Ω self-bias (≈ Ug1 = −1 V)
+| Class | Ua, V | Rk, Ω | Ia, mA | S, mA/V | Ri, kΩ | µ | Sheet | Remark |
+|---|---|---|---|---|---|---|---|---|
+| A1 | 100 | 50 | 8.5 | 5.3 | 7.1 | 38 | [1] | 6J6 sheet; each section; one 50 ohm cathode resistor for both sections (common cathode), bias not printed; fixed bias not recommended |
 
-| Parameter | Mullard ECC91 / 6J6 | Unit |
-|---|---|---|
-| Ia per section | 8.5 | mA |
-| S (gm) | 5.3 | mA/V |
-| μ | 38 | — |
-| Ri (rp) | 7.1 | kΩ |
-| C_in (g-k) | 2.6 | pF |
-| C_gp | 1.5 | pF |
-| C_out (a-k) | 1.6 | pF |
+[1] Tung-Sol 6J6, 6J6A (1956), p. 2  
 
 ## Maximum ratings
 
-| Parameter | Mullard ECC91 | Unit |
+| Limit | [1] | [2] |
 |---|---|---|
-| Ua_max | 300 | V |
-| Pa_max per section | 1.5 | W |
-| Uh | 6.3 ± 10% | V |
-| Ih | 450 | mA |
-| Ik_max per section | 17 | mA |
+| Ua, V | 300 | 300 (550 cold) |
+| Pa, W | 1.5 | 1.5 |
+| Ik, mA |  | 25 |
+| Ih, mA (nominal) | 450 | 450 |
 
-## Pinout (B7G 7-pin miniature, bottom view)
+[1] Tung-Sol 6J6, 6J6A (1956), p. 1, design centre; an anode current of 15 mA is printed for use as an oscillator only  
+[2] Philips ECC91 (1954), p. 1-2  
 
-**Common cathode** (pin 7) shared between both triodes — like 6SC7.
+## Capacitances
 
-| Pin | Function |
+- grid to all but the anode 2, grid to anode 1.6, anode to all but the grid 0.4 pF (Philips ECC91 (1954), p. 1)
+
+## Pinout (B7G, bottom view)
+
+Tung-Sol 6J6, 6J6A (1956), p. 1; the same on Philips ECC91 (1954), p. 1:
+
+| Pin | Electrode |
 |---|---|
-| 1 | Plate A2 |
-| 2 | Grid G2 |
-| 3 | Heater H |
-| 4 | Heater H |
-| 5 | Plate A1 |
-| 6 | Grid G1 |
-| 7 | Common cathode K |
-| top cap | none |
-
-## Equivalents
-
-- Western: `6J6` (RCA — direct), `6J6A` (improved version), `5964` (premium), `CV858` (UK mil-spec)
-- No Soviet equivalent
+| 1 | anode, first system |
+| 2 | anode, second system |
+| 3 | heater |
+| 4 | heater |
+| 5 | grid, second system |
+| 6 | grid, first system |
+| 7 | cathode |
 
 ## Search log
 
-- ✓ frank.pocnet.net/sheets/030/e/ECC91.pdf — Mullard, saved
+- ✓ frank.pocnet.net/sheets/030/e/ECC91.pdf — Philips ECC91 (1954)
+- ✓ frank.pocnet.net/sheets/127/6/6J6.pdf — Tung-Sol 6J6, 6J6A (1956)
 
 ## Notes
 
-- **Common cathode topology** — both triodes share pin 7. Same architecture as 6SC7
-- Designed for VHF amplifier / FM front-end use; also popular as voltage-controlled oscillator
-- Compact 7-pin B7G base — same socket as 6AQ5/EL90, EL95
-- Mullard PDF is image-only scan
+- Both systems share the cathode on pin 7. The operating point is printed with the cathode resistor: 50 ohm for both systems together (Tung-Sol), 100 ohm per system (Philips).

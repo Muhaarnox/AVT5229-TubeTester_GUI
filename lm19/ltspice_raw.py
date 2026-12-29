@@ -15,11 +15,20 @@ from __future__ import annotations
 import re
 import struct
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict
 
 import numpy as np
 
 LTSPICE_EXE = r"C:\Program Files\ADI\LTspice\LTspice.exe"
+
+
+def _told_in(header: str, name: str) -> int:
+    """A count the header of a file gives; ``ValueError`` - it gives none: a file
+    cut short, of a run that was ended."""
+    found = re.search(rf"No\. {name}:\s+(\d+)", header)
+    if found is None:
+        raise ValueError(f"the header of the .raw file gives no 'No. {name}'")
+    return int(found.group(1))
 
 
 def parse_raw(path: str) -> Dict:
@@ -31,6 +40,8 @@ def parse_raw(path: str) -> Dict:
             types: List[str] — variable types ("voltage", "device_current")
             data: np.ndarray — shape (n_points, n_variables), float64
             n_points: int
+
+    ``ValueError`` - the file is not whole.
     """
     raw = Path(path).read_bytes()
 
@@ -45,8 +56,7 @@ def parse_raw(path: str) -> Dict:
     data_offset = (marker_idx + len(marker)) * 2  # UTF-16 = 2 bytes/char
 
     # Parse header
-    n_vars = int(re.search(r"No\. Variables:\s+(\d+)", header).group(1))
-    n_pts = int(re.search(r"No\. Points:\s+(\d+)", header).group(1))
+    n_vars, n_pts = _told_in(header, "Variables"), _told_in(header, "Points")
     var_lines = re.findall(r"\t(\d+)\t(.+?)\t(.+)", header)
 
     variables = [name.strip() for _, name, _ in var_lines]

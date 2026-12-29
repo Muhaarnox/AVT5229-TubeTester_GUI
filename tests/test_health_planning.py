@@ -6,25 +6,37 @@ required.
 
 from __future__ import annotations
 
-import os
-import sys
+from collections import Counter
 from typing import Dict, List
 
 import pytest
 
-ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-if ROOT not in sys.path:
-    sys.path.insert(0, ROOT)
 
 from lm19.config import LampConfig, LampRange
+from lm19.app_config import AppConfig
 from lm19.health_planning import compute_planned_steps
 from lm19.constants import (
     TOPOLOGY_PENTODE,
     TOPOLOGY_TRIODE,
 )
+from lm19.tube_bases import BASE_NOVAL
+from lm19.health_events import (
+    STEP_EMISSION_100,
+    STEP_EMISSION_80,
+    STEP_OP,
+    STEP_OP_END,
+    STEP_R,
+    STEP_S,
+    STEP_SG2,
+)
+from i18n_setup import available_locales, locale_override
 
 
 # ─── Helpers ─────────────────────────────────────────────────────────
+
+# the config the steps a plan does not name come from
+CONFIG = AppConfig()
+
 
 def _make_lamp(
     *,
@@ -36,7 +48,7 @@ def _make_lamp(
     """Build a LampConfig for tests with sensible defaults."""
     return LampConfig(
         tube_type=tube_type,
-        socket="noval",
+        socket=BASE_NOVAL,
         anodes=1,
         warmup_s=10,
         topology=topology,
@@ -87,7 +99,7 @@ class TestTriodeMode:
         lamp = _make_lamp(topology=TOPOLOGY_TRIODE)
         steps = compute_planned_steps(
             plan=_basic_plan(), lamp=lamp,
-            emission_enabled=False, uh_ratio_default=0.8,
+            emission_enabled=False, uh_ratio_default=0.8, cfg=CONFIG,
         )
         labels = _step_labels(steps)
         assert "Sg2-" not in labels
@@ -97,7 +109,7 @@ class TestTriodeMode:
         lamp = _make_lamp(topology=TOPOLOGY_TRIODE)
         steps = compute_planned_steps(
             plan=_basic_plan(), lamp=lamp,
-            emission_enabled=False, uh_ratio_default=0.8,
+            emission_enabled=False, uh_ratio_default=0.8, cfg=CONFIG,
         )
         for s in steps:
             assert s["ug2"] == 0.0, f"Step {s['step']} has ug2={s['ug2']!r}, expected 0"
@@ -108,10 +120,31 @@ class TestTriodeMode:
 class TestPentodeIndependentMode:
     """``is_triode=False`` + ``ug2_track_ua=False`` adds Sg2- / Sg2+ steps."""
 
+    @pytest.mark.parametrize("points, of_s", [(5, 2), (9, 6)])
+    def test_every_step_says_what_it_is_of(self, points, of_s):
+        """... whatever it is called: the table is coloured by it."""
+        steps = compute_planned_steps(
+            plan=_basic_plan(points=points), lamp=_make_lamp(),
+            emission_enabled=True, uh_ratio_default=0.8, cfg=CONFIG,
+        )
+        assert Counter(step["of"] for step in steps) == {
+            STEP_OP: 1, STEP_S: of_s, STEP_R: 2, STEP_SG2: 2,
+            STEP_EMISSION_100: 1, STEP_EMISSION_80: 1}
+
+    @pytest.mark.parametrize("ratio", [0.8, 0.7])
+    def test_the_step_at_the_lowered_heater_says_how_low(self, ratio):
+        """It was called "Emission 80%" whatever the ratio of the plan."""
+        steps = compute_planned_steps(
+            plan={**_basic_plan(), "emission": {"uh_ratio": ratio}}, lamp=_make_lamp(),
+            emission_enabled=True, uh_ratio_default=0.8, cfg=CONFIG,
+        )
+        name, = [step["step"] for step in steps if step["of"] == STEP_EMISSION_80]
+        assert f"{100 * ratio:.0f}%" in name
+
     def test_includes_sg2_steps(self):
         steps = compute_planned_steps(
             plan=_basic_plan(), lamp=_make_lamp(),
-            emission_enabled=False, uh_ratio_default=0.8,
+            emission_enabled=False, uh_ratio_default=0.8, cfg=CONFIG,
         )
         labels = _step_labels(steps)
         assert "Sg2-" in labels
@@ -121,7 +154,7 @@ class TestPentodeIndependentMode:
         plan = _basic_plan(ug2=200.0, delta_ug2=10.0)
         steps = compute_planned_steps(
             plan=plan, lamp=_make_lamp(ug2=200.0),
-            emission_enabled=False, uh_ratio_default=0.8,
+            emission_enabled=False, uh_ratio_default=0.8, cfg=CONFIG,
         )
         sg2_minus = next(s for s in steps if s["step"] == "Sg2-")
         sg2_plus = next(s for s in steps if s["step"] == "Sg2+")
@@ -137,7 +170,7 @@ class TestPentodeTriodeConnectedMode:
         plan = _basic_plan(ug2_track_ua=True, ug2_offset=0.0)
         steps = compute_planned_steps(
             plan=plan, lamp=_make_lamp(),
-            emission_enabled=False, uh_ratio_default=0.8,
+            emission_enabled=False, uh_ratio_default=0.8, cfg=CONFIG,
         )
         labels = _step_labels(steps)
         assert "Sg2-" not in labels
@@ -148,10 +181,18 @@ class TestPentodeTriodeConnectedMode:
         plan = _basic_plan(ua=200.0, ug2_track_ua=True, ug2_offset=10.0)
         steps = compute_planned_steps(
             plan=plan, lamp=_make_lamp(),
-            emission_enabled=False, uh_ratio_default=0.8,
+            emission_enabled=False, uh_ratio_default=0.8, cfg=CONFIG,
         )
         op_step = steps[0]
         assert op_step["ug2"] == pytest.approx(210.0)
+
+    def test_it_goes_with_the_anode_in_the_steps_of_r(self):
+        plan = _basic_plan(ua=200.0, delta_ua=25.0, ug2_track_ua=True, ug2_offset=10.0)
+        steps = compute_planned_steps(
+            plan=plan, lamp=_make_lamp(),
+            emission_enabled=False, uh_ratio_default=0.8, cfg=CONFIG,
+        )
+        assert [(s["ua"], s["ug2"]) for s in steps if s["of"] == STEP_R] == [(175.0, 185.0), (225.0, 235.0)]
 
 
 # ─── Ug1 sweep guard ─────────────────────────────────────────────────
@@ -161,18 +202,18 @@ class TestBuildUg1SweepGuard:
     sweep (defense-in-depth behind the UI validation)."""
 
     def test_rejects_zero_crossing(self):
-        from lm19.health import _build_ug1_sweep
+        from lm19.health_targets import _build_ug1_sweep
         with pytest.raises(ValueError):
             _build_ug1_sweep(-3.0, 4.0, 5)   # -3 + 4 = +1 > 0
 
     def test_rejects_zero_endpoint(self):
         """Sweep top exactly 0 V is rejected (>= 0), matching the UI boundary."""
-        from lm19.health import _build_ug1_sweep
+        from lm19.health_targets import _build_ug1_sweep
         with pytest.raises(ValueError):
             _build_ug1_sweep(-2.0, 2.0, 5)   # -2 + 2 = 0
 
     def test_ok_within_bounds(self):
-        from lm19.health import _build_ug1_sweep
+        from lm19.health_targets import _build_ug1_sweep
         sweep = _build_ug1_sweep(-8.0, 2.0, 5)   # top -6 < 0
         assert sweep
         assert all(v < 0 for v in sweep)
@@ -187,7 +228,7 @@ class TestSSweepShape:
         # points=5 → n_ug1=3 → S-/S+ branch
         steps = compute_planned_steps(
             plan=_basic_plan(points=5), lamp=_make_lamp(),
-            emission_enabled=False, uh_ratio_default=0.8,
+            emission_enabled=False, uh_ratio_default=0.8, cfg=CONFIG,
         )
         labels = _step_labels(steps)
         assert "S-" in labels
@@ -198,28 +239,20 @@ class TestSSweepShape:
         # points=7 → n_ug1=5 → S1..S5 branch (skipping centre)
         steps = compute_planned_steps(
             plan=_basic_plan(points=7), lamp=_make_lamp(),
-            emission_enabled=False, uh_ratio_default=0.8,
+            emission_enabled=False, uh_ratio_default=0.8, cfg=CONFIG,
         )
         labels = _step_labels(steps)
-        # Should have indexed S labels
-        s_indexed = [l for l in labels if l.startswith("S") and len(l) > 1 and l[1:].isdigit()]
-        # S1/S2/S4/S5 (S3 = centre, skipped)
-        assert len(s_indexed) >= 4
+        # S3 is the centre, and is skipped
+        assert [label for label in labels if label[1:].isdigit()] == ["S1", "S2", "S4", "S5"]
 
     def test_centre_step_skipped_in_sweep(self):
         """In multi-point sweep, the step that equals ug1_0 is dropped."""
         plan = _basic_plan(ug1=-8.0, delta_ug1=2.0, points=7)
         steps = compute_planned_steps(
             plan=plan, lamp=_make_lamp(ug1=-8.0),
-            emission_enabled=False, uh_ratio_default=0.8,
+            emission_enabled=False, uh_ratio_default=0.8, cfg=CONFIG,
         )
-        # Bias is -8V; centre would be at ug1=-8 — should not appear among
-        # S-sweep steps (S1..Sn). Filter only the S-indexed labels (not Sg2*).
-        s_steps = [s for s in steps
-                   if s["step"].startswith("S")
-                   and s["step"][1:].isdigit()]
-        for s in s_steps:
-            assert abs(s["ug1"] - (-8.0)) > 1e-3, f"Step {s['step']} has ug1=-8 (centre, should be skipped)"
+        assert [s["ug1"] for s in steps if s["step"][1:].isdigit()] == [-10.0, -9.0, -7.0, -6.0]
 
 
 # ─── R sweep ─────────────────────────────────────────────────────────
@@ -230,7 +263,7 @@ class TestRSweep:
     def test_includes_r_minus_and_plus(self):
         steps = compute_planned_steps(
             plan=_basic_plan(), lamp=_make_lamp(),
-            emission_enabled=False, uh_ratio_default=0.8,
+            emission_enabled=False, uh_ratio_default=0.8, cfg=CONFIG,
         )
         labels = _step_labels(steps)
         assert "R-" in labels
@@ -241,7 +274,7 @@ class TestRSweep:
         plan = _basic_plan(ua=250.0, delta_ua=25.0)
         steps = compute_planned_steps(
             plan=plan, lamp=_make_lamp(),
-            emission_enabled=False, uh_ratio_default=0.8,
+            emission_enabled=False, uh_ratio_default=0.8, cfg=CONFIG,
         )
         r_minus = next(s for s in steps if s["step"] == "R-")
         r_plus = next(s for s in steps if s["step"] == "R+")
@@ -252,7 +285,7 @@ class TestRSweep:
         """R-sweep keeps ug1 = ug1_0 (only ua moves)."""
         steps = compute_planned_steps(
             plan=_basic_plan(ug1=-7.0), lamp=_make_lamp(),
-            emission_enabled=False, uh_ratio_default=0.8,
+            emission_enabled=False, uh_ratio_default=0.8, cfg=CONFIG,
         )
         r_minus = next(s for s in steps if s["step"] == "R-")
         r_plus = next(s for s in steps if s["step"] == "R+")
@@ -263,33 +296,35 @@ class TestRSweep:
 # ─── Emission test ───────────────────────────────────────────────────
 
 class TestEmissionSteps:
-    """``emission_enabled`` toggles two extra steps at end of list."""
+    """``emission_enabled`` puts its steps at the end of the list, the first of
+    them a reading of the point; without them the point is read once more."""
 
     def test_no_emission_steps_when_disabled(self):
         steps = compute_planned_steps(
             plan=_basic_plan(), lamp=_make_lamp(),
-            emission_enabled=False, uh_ratio_default=0.8,
+            emission_enabled=False, uh_ratio_default=0.8, cfg=CONFIG,
         )
-        # Last step should be Sg2+ for pentode (no emission)
-        assert steps[-1]["step"] == "Sg2+"
+        assert [step["of"] for step in steps[-2:]] == [STEP_SG2, STEP_OP_END]
+        assert (steps[-1]["ua"], steps[-1]["ug1"]) == (steps[0]["ua"], steps[0]["ug1"])
 
     def test_emission_adds_two_steps(self):
         steps_off = compute_planned_steps(
             plan=_basic_plan(), lamp=_make_lamp(),
-            emission_enabled=False, uh_ratio_default=0.8,
+            emission_enabled=False, uh_ratio_default=0.8, cfg=CONFIG,
         )
         steps_on = compute_planned_steps(
             plan=_basic_plan(), lamp=_make_lamp(),
-            emission_enabled=True, uh_ratio_default=0.8,
+            emission_enabled=True, uh_ratio_default=0.8, cfg=CONFIG,
         )
-        assert len(steps_on) == len(steps_off) + 2
+        assert [step["of"] for step in steps_on[-2:]] == [STEP_EMISSION_100, STEP_EMISSION_80]
+        assert steps_on[:-2] == steps_off[:-1]
 
     def test_emission_uses_explicit_uh_ratio(self):
         """``plan['emission']['uh_ratio']`` overrides ``uh_ratio_default``."""
         plan = _basic_plan(uh_ratio=0.7)
         steps = compute_planned_steps(
             plan=plan, lamp=_make_lamp(uh=6.3),
-            emission_enabled=True, uh_ratio_default=0.8,
+            emission_enabled=True, uh_ratio_default=0.8, cfg=CONFIG,
         )
         em_steps = [s for s in steps[-2:]]
         assert em_steps[0]["uh"] == pytest.approx(6.3)        # 100%
@@ -301,7 +336,7 @@ class TestEmissionSteps:
         plan["emission"] = {}  # remove uh_ratio
         steps = compute_planned_steps(
             plan=plan, lamp=_make_lamp(uh=6.3),
-            emission_enabled=True, uh_ratio_default=0.85,
+            emission_enabled=True, uh_ratio_default=0.85, cfg=CONFIG,
         )
         em_steps = steps[-2:]
         assert em_steps[1]["uh"] == pytest.approx(6.3 * 0.85)
@@ -315,7 +350,7 @@ class TestHeaterFields:
     def test_voltage_heater_sets_uh_only(self):
         steps = compute_planned_steps(
             plan=_basic_plan(), lamp=_make_lamp(uh=6.3, ih=0.0),
-            emission_enabled=False, uh_ratio_default=0.8,
+            emission_enabled=False, uh_ratio_default=0.8, cfg=CONFIG,
         )
         for s in steps:
             assert s["uh"] == pytest.approx(6.3)
@@ -324,7 +359,7 @@ class TestHeaterFields:
     def test_current_heater_sets_ih_only(self):
         steps = compute_planned_steps(
             plan=_basic_plan(), lamp=_make_lamp(uh=0.0, ih=0.3),
-            emission_enabled=False, uh_ratio_default=0.8,
+            emission_enabled=False, uh_ratio_default=0.8, cfg=CONFIG,
         )
         for s in steps:
             assert s["uh"] is None
@@ -339,7 +374,7 @@ class TestOpStep:
     def test_op_is_first(self):
         steps = compute_planned_steps(
             plan=_basic_plan(ua=250, ug1=-8, ug2=200), lamp=_make_lamp(),
-            emission_enabled=False, uh_ratio_default=0.8,
+            emission_enabled=False, uh_ratio_default=0.8, cfg=CONFIG,
         )
         op = steps[0]
         assert op["ua"] == pytest.approx(250)
@@ -357,7 +392,7 @@ class TestPlanDefaults:
         lamp = _make_lamp(ua=180, ug1=-5, ug2=150)
         steps = compute_planned_steps(
             plan=plan, lamp=lamp,
-            emission_enabled=False, uh_ratio_default=0.8,
+            emission_enabled=False, uh_ratio_default=0.8, cfg=CONFIG,
         )
         op = steps[0]
         assert op["ua"] == pytest.approx(180)
@@ -370,11 +405,23 @@ class TestPlanDefaults:
                 "srk": {}, "emission": {}}
         steps = compute_planned_steps(
             plan=plan, lamp=_make_lamp(),
-            emission_enabled=False, uh_ratio_default=0.8,
+            emission_enabled=False, uh_ratio_default=0.8, cfg=CONFIG,
         )
         labels = _step_labels(steps)
         assert "S-" in labels and "S+" in labels
 
 
-if __name__ == "__main__":
-    pytest.main([__file__, "-v"])
+class TestEachStepSaysWhatItIsOf:
+    """The name in the table is of the user, in his language; what the step is
+    of goes by a word of the program: the table takes its colours by it."""
+
+    @pytest.mark.parametrize("locale", sorted(available_locales()))
+    def test_in_every_language(self, locale: str) -> None:
+        with locale_override(locale):
+            steps = compute_planned_steps(plan=_basic_plan(), lamp=_make_lamp(), emission_enabled=True,
+                                          uh_ratio_default=0.8, cfg=CONFIG)
+        of = [step["of"] for step in steps]
+        assert of == [STEP_OP, STEP_S, STEP_S, STEP_R, STEP_R, STEP_SG2, STEP_SG2,
+                      STEP_EMISSION_100, STEP_EMISSION_80]
+        by_letter = {STEP_S: "S", STEP_R: "R", STEP_SG2: "Sg2"}
+        assert all(step["step"].startswith(by_letter.get(step["of"], "")) for step in steps)

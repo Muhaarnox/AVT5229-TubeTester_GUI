@@ -1,35 +1,33 @@
 """Math guards of the optimizer/amplifier analysis.
 
-Pins (integrating earlier fixes — UL-Chebyshev, ML-118):
-- ML-063: a SINGLE UL anchor (ug2_nom) for grid, swing sweep and
+What is pinned:
+- a SINGLE UL anchor (ug2_nom) for grid, swing sweep and
   refine — the median of measured Ug2 when no filter is set;
   previously grid used ub_values[0] and refine used best.ub, so the
   phases modeled different screen physics during a Ub sweep;
-- ML-053: DFT without ug1_bias derives a mid-range bias from the
+- DFT without ug1_bias derives a mid-range bias from the
   intersections (previously 0 V: a fully open tube, garbage THD
   silently);
-- ML-052: a manual PP half_swing beyond the data is clamped with the
+- a manual PP half_swing beyond the data is clamped with the
   ``manual_swing_clamped`` flag (SE convention), the panel shows a
   notice;
-- ML-051: a tiny manual swing yields a reachable
+- a tiny manual swing yields a reachable
   ``DIST_ERR_MANUAL_SWING_SMALL`` (5-point AND chebyshev; DFT
-  returned None); - ML-066: the reference x0 is clipped to bounds (triode and pentode) so scipy no longer fails "x0 is infeasible".
+  returned None);
+- the reference x0 is clipped to bounds (triode and pentode) so scipy
+  no longer fails "x0 is infeasible".
 """
 
 from __future__ import annotations
 
-import sys
-from pathlib import Path
-from typing import Dict, List
+from typing import List
 
 import numpy as np
 import pytest
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(PROJECT_ROOT))
 
 from lm19.amplifier import PushPullLoadLine, ResistiveLoadLine
-from lm19.amplifier.constants import DIST_ERR_MANUAL_SWING_SMALL, MIN_SWING_V
+from lm19.amplifier.constants import DIST_ERR_MANUAL_SWING_SMALL, MIN_SWING_V, TAP_SWEEP_OFF
 from lm19.amplifier.constants import (
     CIRCUIT_PP,
     HD_METHOD_5POINT,
@@ -38,18 +36,12 @@ from lm19.amplifier.constants import (
 
 
 @pytest.fixture(scope="module")
-def el84():
-    from lm19.tube_sim import quick_pentode
-    return quick_pentode("EL84")
-
-
-@pytest.fixture(scope="module")
 def triode_12au7():
     from lm19.tube_sim import quick_triode
     return quick_triode("12AU7")
 
 
-# -- ML-063: single UL anchor ----------------------------------------
+# -- single UL anchor ------------------------------------------------
 
 class TestUlAnchorUnified:
 
@@ -65,35 +57,44 @@ class TestUlAnchorUnified:
 
     def test_grid_and_refine_share_anchor(self, el84, monkeypatch):
         """With a Ub grid and NO ug2_filter, grid and refine must build
-        the UL wrapper with ONE ug2_nom (data median = 250), not with
-        ub_values[0]=290 and best.ub respectively."""
+        the stage model with ONE screen supply (data median = 250), not
+        with ub_values[0]=290 and best.ub respectively.
+
+        The supply voltage of the stage is a different matter: it is the
+        pivot of the winding laws, so every Ub of the grid has to reach
+        the stage model that is evaluated at that Ub."""
         import lm19.optimizer as opt
+        import lm19.optimizer_point as optimizer_point
         model, pts = el84
         noms: List[float] = []
-        orig = opt.UltralinearModelWrapper
+        pivots: List[float] = []
+        orig = optimizer_point.wrap_model_for_stage
 
-        class Spy(orig):
-            def __init__(self, m, ug2_nom, tap):
-                noms.append(float(ug2_nom))
-                super().__init__(m, ug2_nom=ug2_nom, tap=tap)
+        def spy(m, coupling, *, ub, ug2_supply):
+            if coupling is not None and not coupling.is_identity:
+                noms.append(float(ug2_supply))
+                pivots.append(float(ub))
+            return orig(m, coupling, ub=ub, ug2_supply=ug2_supply)
 
-        monkeypatch.setattr(opt, "UltralinearModelWrapper", Spy)
+        monkeypatch.setattr(optimizer_point, "wrap_model_for_stage", spy)
         c = opt.OptimizerConstraints(
             circuit=CIRCUIT_PP, pp_raa=8.0, pa_max_w=12.0, hd_method=HD_METHOD_DFT,
             ug1_range=(-12.0, -10.0), ra_range=(8.0, 8.0),
             ug1_steps=2, ra_steps=1, swing_steps=2,
             ub_range=(290.0, 310.0), ub_steps=2,
-            ul_tap_mode="off", ul_tap_manual=0.43,
+            ul_tap_mode=TAP_SWEEP_OFF, ul_tap_manual=0.43,
         )
         r = opt.optimize_pp(pts, ub=300.0, constraints=c, model=model)
         assert r.best is not None
         opt.refine_optimum(r.best, pts, model, c)
-        assert noms, "UL wrapper must have been built"
+        assert noms, "the stage model must have been built"
         assert set(noms) == {250.0}, \
             f"grid/refine must share the median anchor, got {sorted(set(noms))}"
+        assert {290.0, 310.0} <= set(pivots), \
+            f"each grid Ub must pivot its own stage model, got {sorted(set(pivots))}"
 
 
-# -- ML-053: DFT bias from data, not 0 V -----------------------------
+# -- DFT bias from data, not 0 V -------------------------------------
 
 class TestDftBiasDerivation:
 
@@ -106,9 +107,9 @@ class TestDftBiasDerivation:
         from lm19.amplifier.sweeps import _compute_hd
         model, _ = triode_12au7
         ll = ResistiveLoadLine(250.0, 10.0)
-        got = _compute_hd("dft", self._isects(), model, ll,
+        got = _compute_hd(HD_METHOD_DFT, self._isects(), model, ll,
                           ug1_bias=None, half_swing=3.0)
-        want = _compute_hd("dft", self._isects(), model, ll,
+        want = _compute_hd(HD_METHOD_DFT, self._isects(), model, ll,
                            ug1_bias=-8.0, half_swing=3.0)
         assert got is not None and want is not None
         assert got["ug1_0"] == pytest.approx(-8.0)
@@ -120,9 +121,9 @@ class TestDftBiasDerivation:
         from lm19.amplifier.sweeps import _compute_hd
         model, _ = triode_12au7
         ll = ResistiveLoadLine(250.0, 10.0)
-        derived = _compute_hd("dft", self._isects(), model, ll,
+        derived = _compute_hd(HD_METHOD_DFT, self._isects(), model, ll,
                               ug1_bias=None, half_swing=3.0)
-        at_zero = _compute_hd("dft", self._isects(), model, ll,
+        at_zero = _compute_hd(HD_METHOD_DFT, self._isects(), model, ll,
                               ug1_bias=0.0, half_swing=3.0)
         assert derived is not None
         assert at_zero is None or \
@@ -136,7 +137,7 @@ class TestDftBiasDerivation:
         ll = ResistiveLoadLine(250.0, 10.0)
         with caplog.at_level(logging.WARNING,
                              logger="lm19.amplifier.sweeps"):
-            _compute_hd("dft", self._isects(), model, ll,
+            _compute_hd(HD_METHOD_DFT, self._isects(), model, ll,
                         ug1_bias=None, half_swing=3.0)
         assert any("derived" in r.message for r in caplog.records)
 
@@ -144,11 +145,11 @@ class TestDftBiasDerivation:
         from lm19.amplifier.sweeps import _compute_hd
         model, _ = triode_12au7
         ll = ResistiveLoadLine(250.0, 10.0)
-        assert _compute_hd("dft", [], model, ll,
+        assert _compute_hd(HD_METHOD_DFT, [], model, ll,
                            ug1_bias=None, half_swing=3.0) is None
 
 
-# -- ML-052: PP manual-swing clamp -----------------------------------
+# -- PP manual-swing clamp -------------------------------------------
 
 class TestPpManualSwingClamp:
 
@@ -178,7 +179,8 @@ class TestPpManualSwingClamp:
         assert d["half_swing"] == pytest.approx(inside)
 
     def test_pp_panel_shows_clamp_notice(self, qapp, el84):
-        from app.amplifier_tab import AmplifierTab
+        from app.amp_results_text import pair_html
+        from i18n_setup import t
         from lm19.amp_engine import AmpParams, AmplifierEngine
         model, pts = el84
         eng = AmplifierEngine()
@@ -189,19 +191,16 @@ class TestPpManualSwingClamp:
             hd_method=HD_METHOD_5POINT))
         assert result.pp_dist is not None
         assert result.pp_dist.get("manual_swing_clamped") is True
-        tab = AmplifierTab()
-        html = tab._format_pp_results(result)
-        # notice = amp.swing_clamped with requested/used
-        assert "50.0" in html
+        html = pair_html(result, result.params)
+        # the swing asked for and the one the measured levels allow
+        used = result.pp_dist["half_swing"]
+        assert used < 50.0
+        assert t("amp.swing_clamped", requested="50.0", used=f"{used:.1f}") in html
 
 
-# -- ML-051: a tiny manual swing is a reachable error ----------------
+# -- a tiny manual swing is a reachable error ------------------------
 
 class TestTinyManualSwingSurfaces:
-
-    def _pts(self, el84):
-        _, pts = el84
-        return pts
 
     def test_5point_returns_none_and_diagnoses(self, el84):
         from lm19.amplifier import compute_distortion, find_intersections
@@ -242,7 +241,7 @@ class TestTinyManualSwingSurfaces:
 class TestChebyshevClampFlags:
     """Both chebyshev variants used to clamp silently — the panel
     notice did not work for the chebyshev method; the PP variant
-    also lacked the ML-051 tiny guard."""
+    also lacked the guard of a tiny swing."""
 
     def test_se_chebyshev_flags_oversized_swing(self, el84):
         from lm19.amplifier import (
@@ -293,7 +292,7 @@ class TestChebyshevClampFlags:
         assert d["manual_swing_clamped"] is False
 
 
-# -- ML-066: x0 clipped to bounds ------------------------------------
+# -- x0 clipped to bounds --------------------------------------------
 
 class TestX0ClippedToBounds:
 
@@ -304,23 +303,16 @@ class TestX0ClippedToBounds:
         ia = np.array([p["ia"] for p in pts]) / 1000.0
         return ua, ug1, ia
 
-    def test_exotic_ref_does_not_crash_triode(self, triode_12au7):
+    @pytest.mark.parametrize("reference", [
+        dict(mu=17.0, ex=1.35, kg1=60000.0, kp=5000.0, kvb=300.0),
+        dict(mu=1.0, ex=0.5, kg1=5.0, kp=1.0, kvb=1.0),
+    ], ids=["over them", "under them"])
+    def test_a_triode_set_outside_the_bounds_is_a_start(self, triode_12au7, reference):
         from lm19.spice_export import _fit_koren_scipy
         from lm19.tube_params import KorenParams
         ua, ug1, ia = self._arrays(triode_12au7)
-        ref = KorenParams(mu=17.0, ex=1.35, kg1=60000.0,  # kg1 > hi=50000
-                          kp=5000.0, kvb=300.0)           # kp > hi
-        params, _cost, _conv = _fit_koren_scipy(ua, ug1, ia, ref_koren=ref)
-        assert len(params) == 5 and np.all(np.isfinite(params))
-
-    def test_low_side_ref_does_not_crash(self, triode_12au7):
-        """Clipping only the upper bound would let a reference BELOW
-        the bounds through (mu=1.0 < lo, kvb=1 < lo)."""
-        from lm19.spice_export import _fit_koren_scipy
-        from lm19.tube_params import KorenParams
-        ua, ug1, ia = self._arrays(triode_12au7)
-        ref = KorenParams(mu=1.0, ex=0.5, kg1=5.0, kp=1.0, kvb=1.0)
-        params, _cost, _conv = _fit_koren_scipy(ua, ug1, ia, ref_koren=ref)
+        params, _cost, _conv = _fit_koren_scipy(
+            ua, ug1, ia, ref_koren=KorenParams(**reference))
         assert len(params) == 5 and np.all(np.isfinite(params))
 
     def test_exotic_ref_does_not_crash_pentode(self, el84):
@@ -337,7 +329,3 @@ class TestX0ClippedToBounds:
         params, _cost, _conv = _fit_pentode_scipy(
             ua, ug1, ug2, ia, ig2, ref_koren=ref)
         assert len(params) == 6 and np.all(np.isfinite(params))
-
-
-if __name__ == "__main__":
-    pytest.main([__file__, "-v"])

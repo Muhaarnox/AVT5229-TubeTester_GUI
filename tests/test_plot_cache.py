@@ -1,19 +1,20 @@
 """Tests for PlotRenderer grouping cache.
 
 Verifies that:
-  - _ensure_2d_cache returns consistent groupings
+  - _groups_of returns consistent groupings
   - invalidate_cache clears the cache
   - Repeated calls with same data reuse the cache
   - Cache is invalidated when data length changes
 """
 
-import os
-import sys
-import unittest
-
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+import pytest
 
 from app.plotting import PlotRenderer
+from app.plotting.groups_2d import SeriesCurves
+from app.plotting.line_plot import SeriesShown
+from tests._plots import line_renderer
+
+pytestmark = pytest.mark.usefixtures("qapp")
 
 
 def _make_points(n_ug1=3, n_ua=5, ug2=250.0, series_id=0):
@@ -30,64 +31,54 @@ def _make_points(n_ug1=3, n_ua=5, ug2=250.0, series_id=0):
     return pts
 
 
-class TestEnsure2dCache(unittest.TestCase):
-    """Test _ensure_2d_cache grouping and caching."""
+class TestEnsure2dCache:
+    """Test _groups_of grouping and caching."""
 
-    def _make_renderer(self):
-        """Create a PlotRenderer with None plots (no Qt needed for cache)."""
-        r = object.__new__(PlotRenderer)
-        r.is_triode = True
-        r.ua_cluster_thr = 2.0
-        r.ug1_cluster_thr = 0.3
-        r.ug2_cluster_thr = 2.0
-        r._2d_cache = None
-        r._ll_cache = {}
-        return r
+    def _make_renderer(self) -> PlotRenderer:
+        return line_renderer(ua_cluster_thr=2.0, ug1_cluster_thr=0.3, ug2_cluster_thr=2.0)
 
     def test_groups_by_ug1(self):
         r = self._make_renderer()
         pts = _make_points(n_ug1=3, n_ua=5)
-        cache = r._ensure_2d_cache(pts, track_sids=set(),
-                                   series_labels={})
-        self.assertEqual(len(cache["ug1_values"]), 3)
-        self.assertEqual(len(cache["by_ug1"]), 3)
-        for ug1, grouped in cache["by_ug1"].items():
-            self.assertEqual(len(grouped), 5)
+        scan = r._groups_of(pts, SeriesShown()).scan
+        assert len(scan.grid_levels) == 3
+        assert len(scan.by_grid) == 3
+        for ug1, grouped in scan.by_grid.items():
+            assert len(grouped) == 5
             uas = [p["ua"] for p in grouped]
-            self.assertEqual(uas, sorted(uas))
+            assert uas == sorted(uas)
 
     def test_groups_by_ug1_ug2(self):
         r = self._make_renderer()
         pts = _make_points(n_ug1=2, n_ua=4, ug2=200)
         pts += [dict(p, ug2=300) for p in _make_points(n_ug1=2, n_ua=4)]
-        cache = r._ensure_2d_cache(pts, track_sids=set(),
-                                   series_labels={})
-        self.assertEqual(len(cache["ug2_values"]), 2)
-        self.assertGreater(len(cache["by_ug1_ug2"]), 0)
+        scan = r._groups_of(pts, SeriesShown()).scan
+        assert len(scan.screens) == 2
+        assert len(scan.by_grid_and_screen) > 0
 
     def test_cache_reuse(self):
         r = self._make_renderer()
         pts = _make_points()
-        c1 = r._ensure_2d_cache(pts, set(), {})
-        c2 = r._ensure_2d_cache(pts, set(), {})
-        self.assertIs(c1, c2)
+        c1 = r._groups_of(pts, SeriesShown())
+        c2 = r._groups_of(pts, SeriesShown())
+        assert c1 is c2
 
     def test_invalidate_clears(self):
         r = self._make_renderer()
         pts = _make_points()
-        r._ensure_2d_cache(pts, set(), {})
-        self.assertIsNotNone(r._2d_cache)
+        r._groups_of(pts, SeriesShown())
+        assert r._groups is not None
         r.invalidate_cache()
-        self.assertIsNone(r._2d_cache)
+        assert r._groups is None
 
     def test_new_data_recomputes(self):
         r = self._make_renderer()
         pts = _make_points(n_ug1=2, n_ua=3)
-        c1 = r._ensure_2d_cache(pts, set(), {})
+        c1 = r._groups_of(pts, SeriesShown())
         pts.append({"ua": 999, "ia": 1, "ug1": -5, "ug2": 250,
                      "ig2": 0, "uh": 6.3, "ih": 0.3})
-        c2 = r._ensure_2d_cache(pts, set(), {})
-        self.assertIsNot(c1, c2)
+        c2 = r._groups_of(pts, SeriesShown())
+        assert c1 is not c2
 
     def test_cache_keyed_by_identity_not_id(self):
         """Two distinct same-length lists must not share a cache even when id()
@@ -100,24 +91,33 @@ class TestEnsure2dCache(unittest.TestCase):
         # Force the id() collision the bug relies on; the fixed code uses `is`
         # (no id() call), so this patch is a no-op for it but makes the old
         # id()+len path deterministically serve A's stale cache for B.
-        with mock.patch("app.plotting._plot_2d_mixin.id",
+        with mock.patch("app.plotting.groups_2d.id",
                         return_value=12345, create=True):
-            ca = r._ensure_2d_cache(a, set(), {})
-            cb = r._ensure_2d_cache(b, set(), {})
-        self.assertIsNot(ca, cb)
-        self.assertIn(999.0, cb["ug2_values"])
-        self.assertNotIn(250.0, cb["ug2_values"])
+            ca = r._groups_of(a, SeriesShown())
+            cb = r._groups_of(b, SeriesShown())
+        assert ca is not cb
+        assert 999.0 in cb.scan.screens
+        assert 250.0 not in cb.scan.screens
 
     def test_compare_pts_split(self):
         r = self._make_renderer()
         pts = _make_points(n_ug1=2, n_ua=3, series_id=0)
         compare = _make_points(n_ug1=1, n_ua=3, series_id=1)
         all_pts = pts + compare
-        cache = r._ensure_2d_cache(all_pts, set(), {})
-        self.assertEqual(len(cache["compare_pts"]), 3)
-        self.assertEqual(len(cache["current_pts"]), 6)
-        self.assertIn(1, cache["compare_by_sid"])
+        groups = r._groups_of(all_pts, SeriesShown())
+        assert sum(map(len, groups.beside[1].by_grid.values())) == 3
+        assert sum(map(len, groups.scan.by_grid.values())) == 6
+        assert set(groups.beside) == {1}
 
+    def test_a_series_of_no_screen_level_has_curves_without_one(self) -> None:
+        """A screen that follows the anode reads another voltage at every
+        point: parted by it, each point would be a curve of its own."""
+        following = [dict(p, ug2=p["ua"]) for p in _make_points(n_ug1=2, n_ua=4)]
+        curves = SeriesCurves.of(following, 0.3, 2.0, at_levels=False).curves(by_screen=False)
+        assert [(ug1, ug2, len(points)) for ug1, ug2, points in curves] == [(-1.0, None, 4), (0.0, None, 4)]
 
-if __name__ == "__main__":
-    unittest.main()
+    def test_a_series_at_levels_has_a_curve_for_each(self) -> None:
+        pts = [dict(p, ug2=ug2) for ug2 in (300.0, 200.0) for p in _make_points(n_ug1=2, n_ua=4)]
+        curves = SeriesCurves.of(pts, 0.3, 2.0).curves(by_screen=True)
+        assert [(ug1, ug2, len(points)) for ug1, ug2, points in curves] == [
+            (-1.0, 200.0, 4), (-1.0, 300.0, 4), (0.0, 200.0, 4), (0.0, 300.0, 4)]

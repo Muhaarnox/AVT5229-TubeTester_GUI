@@ -12,10 +12,9 @@ optimizer status panel.
 
 from __future__ import annotations
 
-from typing import List, Optional, TYPE_CHECKING
+from typing import List, Optional, Tuple, TYPE_CHECKING
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
@@ -23,10 +22,17 @@ from PySide6.QtWidgets import (
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
+    QWidget,
 )
 
+from app.amplifier_report import method_label
+from app.stage_text import LOAD_NAME_KEYS, dissipation_sign, thd_of_a_point
+from app.ui_theme import OPT_TOP_N_RANK_COL_BG
 from app.widget_factory import FormattedNumericItem
 from i18n_setup import t
+from lm19.amplifier.constants import CIRCUIT_SE
+from lm19.label_formats import AT_LEAST_MARK, NO_VALUE
+from lm19.constants import MW_PER_W, PERCENT
 
 if TYPE_CHECKING:
     from lm19.optimizer import OptPoint
@@ -34,13 +40,19 @@ if TYPE_CHECKING:
 
 # ── Module local constants ──
 _PA_COL_INDEX = 8                     # P_A column is hidden when not PP
-_RANK_COL_BG = QColor("#e8f4f8")      # subtle blue tint for rank column
 _UL_COL_INDEX = 10                    # UL tap column hidden if all = 0
+_CATHODE_COL_INDEX = 11               # cathode winding, hidden if all = 0
+_PG2_COL_INDEX = 13                   # screen dissipation, hidden if all = 0
+_BEST_MARK = " \u2605"               # the point the run chose
 _TABLE_MIN_WIDTH = 760
 _TABLE_MIN_HEIGHT = 320
 _THD_PRECISION = 2
 _POUT_PRECISION_W = 3
 _PA_PRECISION_W = 2
+# What the fields of the panel hold of the voltages and the load of a point:
+# rounded further, two rows of the list read the same and a bias of four
+# hundredths of a volt "-0.0 V".
+_FIELD_PRECISION = 2
 
 
 class OptimizerTopNDialog(QDialog):
@@ -49,10 +61,19 @@ class OptimizerTopNDialog(QDialog):
     def __init__(
         self,
         candidates: List["OptPoint"],
-        parent=None,
+        parent: Optional[QWidget] = None,
+        *,
+        best: Optional["OptPoint"] = None,
+        circuit: str = CIRCUIT_SE,
     ) -> None:
+        """``best`` — the point the run chose for its target: its row
+        is marked and selected (the first row of the list is merely the
+        one with the least distortion). ``circuit`` — the circuit the
+        points were computed for: it names the load column."""
         super().__init__(parent)
         self._candidates: List["OptPoint"] = list(candidates)
+        self._best = best
+        self._circuit = circuit
         self.selected_point: Optional["OptPoint"] = None
 
         self.setWindowTitle(t("amp.opt_top_n_title"))
@@ -77,22 +98,26 @@ class OptimizerTopNDialog(QDialog):
 
     # ── UI construction ──
 
+    def _columns(self) -> List[Tuple[str, str]]:
+        """The header of every column with what it says of itself, in pairs:
+        a list of the second apart would slip by a column."""
+        load = LOAD_NAME_KEYS.get(self._circuit, "amp.opt_col_ra")
+        keys = ("amp.opt_col_ub", "amp.opt_col_ug2", "amp.opt_col_ug1", load,
+                "amp.opt_col_swing", "amp.opt_col_thd", "amp.opt_col_pout",
+                "amp.opt_col_pa", "amp.opt_col_method", "amp.opt_col_ul_tap",
+                "amp.opt_col_cathode", "amp.opt_col_pa_rest",
+                "amp.opt_col_pg2_rest", "amp.opt_col_class")
+        return [("#", t("amp.opt_col_rank_tip", best=_BEST_MARK.strip()))] + [
+            (t(key), t(f"{key}_tip")) for key in keys]
+
     def _build_table(self) -> QTableWidget:
-        headers = [
-            "#",
-            t("amp.opt_col_ub"),
-            t("amp.opt_col_ug2"),
-            t("amp.opt_col_ug1"),
-            t("amp.opt_col_ra"),
-            t("amp.opt_col_swing"),
-            t("amp.opt_col_thd"),
-            t("amp.opt_col_pout"),
-            t("amp.opt_col_pa"),
-            t("amp.opt_col_method"),
-            t("amp.opt_col_ul_tap"),
-        ]
+        headers = self._columns()
         table = QTableWidget(len(self._candidates), len(headers), self)
-        table.setHorizontalHeaderLabels(headers)
+        table.setHorizontalHeaderLabels([name for name, _tip in headers])
+        for column, (_name, tip) in enumerate(headers):
+            table.horizontalHeaderItem(column).setToolTip(tip)
+        # (the rows are numbered by the column of the rank)
+        table.verticalHeader().setVisible(False)
         table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
         table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
@@ -102,14 +127,22 @@ class OptimizerTopNDialog(QDialog):
         table.doubleClicked.connect(lambda _idx: self._accept_selection())
 
         # P_A column meaningful only when at least one row reports > 0 (PP).
-        any_pp = any(getattr(p, "p_classA_w", 0.0) > 0.0 for p in self._candidates)
+        any_pp = any(p.p_classA_w > 0.0 for p in self._candidates)
         if not any_pp:
             table.setColumnHidden(_PA_COL_INDEX, True)
 
-        # UL tap column meaningful only when at least one row has UL > 0
-        any_ul = any(getattr(p, "ul_tap", 0.0) > 0.0 for p in self._candidates)
+        # The windings columns are meaningful only when at least one
+        # row has the winding (a reversed screen winding is a negative
+        # tap — still a tap).
+        any_ul = any(p.ul_tap != 0.0 for p in self._candidates)
         if not any_ul:
             table.setColumnHidden(_UL_COL_INDEX, True)
+        if not any(p.pg2_mw > 0 for p in self._candidates):
+            table.setColumnHidden(_PG2_COL_INDEX, True)
+        any_cathode = any(p.cathode_winding != 0.0
+                          for p in self._candidates)
+        if not any_cathode:
+            table.setColumnHidden(_CATHODE_COL_INDEX, True)
 
         for row, pt in enumerate(self._candidates):
             self._populate_row(table, row, pt)
@@ -127,11 +160,20 @@ class OptimizerTopNDialog(QDialog):
             header.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
             table.setColumnWidth(0, 40)
 
-        # Pre-select the first row (typically lowest THD)
+        # The row offered is the point the run chose for its target;
+        # without one among the candidates — the first row.
         if self._candidates:
-            table.selectRow(0)
+            table.selectRow(self._best_row())
 
         return table
+
+    def _best_row(self) -> int:
+        """Index of the candidate the run chose; 0 when it is none of
+        them."""
+        for index, point in enumerate(self._candidates):
+            if point is self._best:
+                return index
+        return 0
 
     def _populate_row(
         self, table: QTableWidget, row: int, pt: "OptPoint",
@@ -141,41 +183,67 @@ class OptimizerTopNDialog(QDialog):
 
         # Rank: numeric cell so the # column sorts 1,2,..,10 not "1","10","2".
         # UserRole still holds the original candidate index (int) for selection.
-        rank_item = FormattedNumericItem(float(row + 1), str(row + 1))
+        rank_item = FormattedNumericItem(
+            float(row + 1),
+            f"{row + 1}{_BEST_MARK if pt is self._best else ''}")
         rank_item.setData(Qt.ItemDataRole.UserRole, row)
         cells.append(rank_item)
 
-        cells.append(self._numeric_item(pt.ub, "{:.0f} V"))
+        volts = f"{{:.{_FIELD_PRECISION}f}} V"
+        cells.append(self._numeric_item(pt.ub, volts))
         cells.append(self._numeric_item(pt.ug2, "{:.0f} V") if pt.ug2 > 0
                      else self._dash_item())
-        cells.append(self._numeric_item(pt.ug1, "{:.1f} V"))
-        cells.append(self._numeric_item(pt.ra, "{:.2f} kΩ"))
-        cells.append(self._numeric_item(pt.half_swing, "{:.2f} V")
+        cells.append(self._numeric_item(pt.ug1, volts))
+        cells.append(self._numeric_item(pt.ra, f"{{:.{_FIELD_PRECISION}f}} kΩ"))
+        cells.append(self._numeric_item(pt.half_swing, volts)
                      if pt.half_swing > 0 else self._dash_item())
 
-        thd_item = self._numeric_item(pt.thd, f"{{:.{_THD_PRECISION}f}} %")
-        cells.append(thd_item)
+        cells.append(self._numeric_item(
+            pt.thd, f"{{:.{_THD_PRECISION}f}} %{thd_of_a_point(pt, t)}"))
 
         cells.append(self._numeric_item(
-            pt.pout_mw / 1000.0, f"{{:.{_POUT_PRECISION_W}f}} W",
+            pt.pout_mw / MW_PER_W, f"{{:.{_POUT_PRECISION_W}f}} W",
         ))
 
-        p_a = getattr(pt, "p_classA_w", 0.0) or 0.0
-        if p_a > 0:
-            cells.append(self._numeric_item(p_a, f"{{:.{_PA_PRECISION_W}f}} W"))
+        if pt.p_classA_w > 0:
+            cells.append(self._numeric_item(
+                pt.p_classA_w, f"{AT_LEAST_MARK} {{:.{_PA_PRECISION_W}f}} W"))
         else:
             cells.append(self._dash_item())
 
-        cells.append(QTableWidgetItem(str(getattr(pt, "hd_method", "?"))))
+        cells.append(QTableWidgetItem(method_label(pt.hd_method)))
 
-        ul = getattr(pt, "ul_tap", 0.0) or 0.0
-        if ul > 0.0:
-            cells.append(self._numeric_item(ul * 100.0, "{:.0f} %"))
+        if pt.ul_tap != 0.0:
+            cells.append(self._numeric_item(pt.ul_tap * PERCENT, "{:.0f} %"))
         else:
             cells.append(self._dash_item())
+
+        if pt.cathode_winding != 0.0:
+            cells.append(self._numeric_item(
+                pt.cathode_winding * PERCENT, "{:.1f} %"))
+        else:
+            cells.append(self._dash_item())
+
+        # anode dissipation at rest and the class: what a point costs
+        # the tube, beside what it gives
+        sign = dissipation_sign(pt)
+        for rest_mw, signal_mw in ((pt.pa_mw, pt.pa_signal_mw),
+                                   (pt.pg2_mw, pt.pg2_signal_mw)):
+            if rest_mw <= 0:
+                cells.append(self._dash_item())
+                continue
+            cells.append(self._numeric_item(
+                rest_mw / MW_PER_W, f"{sign} {{:.{_PA_PRECISION_W}f}} W".lstrip()))
+            told = [t("amp.opt_power_tip", rest=f"{rest_mw / MW_PER_W:.2f}",
+                      signal=f"{signal_mw / MW_PER_W:.2f}")] if signal_mw > 0 else []
+            if sign:
+                told.append(t("amp.opt_pa_estimate_tip",
+                              volts=f"{pt.rest_beyond_scan_v:.0f}"))
+            cells[-1].setToolTip("\n".join(told))
+        cells.append(QTableWidgetItem(pt.amp_class))
 
         # Color rank column subtly so the table isn't visually flat
-        rank_item.setBackground(_RANK_COL_BG)
+        rank_item.setBackground(OPT_TOP_N_RANK_COL_BG)
 
         for col, item in enumerate(cells):
             item.setTextAlignment(
@@ -190,14 +258,15 @@ class OptimizerTopNDialog(QDialog):
         Plain QTableWidgetItem sorts by the DisplayRole string (lexicographic:
         "10 kΩ" < "2 kΩ"); FormattedNumericItem compares the float in __lt__.
         """
-        return FormattedNumericItem(float(value), fmt.format(value))
+        # (adding zero turns the "minus zero" a rounding leaves into zero)
+        return FormattedNumericItem(float(value), fmt.format(value + 0.0))
 
     @staticmethod
     def _dash_item() -> QTableWidgetItem:
         """A '—' cell that still sorts NUMERICALLY (value 0). A plain
         QTableWidgetItem here would mix with FormattedNumericItem in the column
         and break sorting (the C++ vs Python __lt__ paths disagree)."""
-        return FormattedNumericItem(0.0, "—")
+        return FormattedNumericItem(0.0, NO_VALUE)
 
     # ── Actions ──
 

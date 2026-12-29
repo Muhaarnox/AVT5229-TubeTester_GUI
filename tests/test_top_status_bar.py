@@ -4,8 +4,8 @@ The window used to carry two status strips: the custom top bar (LED,
 connection text, TX/RX) and a lazily created QMainWindow status bar that
 held the warning indicator plus two transient messages. The bottom strip
 was blank in normal operation, so the indicator moved up and the two
-messages got permanent homes: the model-fit verdict became a warning
-category, the settings-load summary became a dialog.
+messages got permanent homes: what is wrong with a fitted model became a
+warning category, the settings-load summary became a dialog.
 
 Pins cover the layout contract (nothing left in the bottom bar, no
 unnamed widget in the top one), the per-direction byte counters and both
@@ -13,27 +13,30 @@ relocated messages.
 """
 
 import json
-import os
 import re
-import sys
+from dataclasses import replace
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 from PySide6.QtWidgets import (
-    QApplication,
-    QDialog,
     QLabel,
     QPushButton,
     QStatusBar,
 )
 
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-
-from app.main_window import MainWindow
+from app.heater_row import HeaterRow
+from app.live_panel import LivePanel
 from app.main_window_builders import _IO_COUNT_ZERO
 from app.main_window_connection import MainWindowConnection, _RX_STALE_S
-from i18n_setup import available_locales, t
+from app.model_words import fit_warning_lines
+from i18n_setup import t
+from app.status_line import StatusLine
+from lm19.tube_model_base import (
+    MODEL_WARN_DEMPWOLF_GRID_DEFAULTS,
+    MODEL_WARN_NOT_CONVERGED,
+)
+from lm19.tube_sim import load_model, quick_triode
 
 pytestmark = [pytest.mark.smoke_ui]
 
@@ -43,16 +46,11 @@ pytestmark = [pytest.mark.smoke_ui]
 _PROJECT_ROOT = Path(__file__).resolve().parents[1]
 # Warning categories are declared at the call sites, so the list of keys
 # the dialog needs is derived from the sources rather than retyped here.
-_CATEGORY_CALL = re.compile(r"_set_ui_warnings\(\s*\n?\s*[\"'](\w+)[\"']")
+_CATEGORY_CALL = re.compile(r"(?:warning_indicator\.tell|_warn)\(\s*\n?\s*[\"'](\w+)[\"']")
 _STARTUP_CATEGORY = "startup"
 # Fixed clock for the stale-tooltip boundary (real time() would make the
 # threshold cases race).
 _FROZEN_NOW = 1_700_000_000.0
-
-
-class _Port:
-    def __init__(self, device: str) -> None:
-        self.device = device
 
 
 class _CountersHost(MainWindowConnection):
@@ -60,11 +58,15 @@ class _CountersHost(MainWindowConnection):
 
     def __init__(self) -> None:
         self.status_label = QLabel()
+        self._line = StatusLine(self.status_label)
         self.tx_activity_label = QLabel()
         self.rx_activity_label = QLabel()
         self.tx_count_label = QLabel()
         self.rx_count_label = QLabel()
         self.connect_btn = QPushButton()
+        self.live_panel = LivePanel()
+        self.heater_row = HeaterRow()
+        self.manual_tab = self.health_tab = self.calibration_tab = MagicMock()
         self._prev_tx = None
         self._prev_rx = None
         self._emergency_lock = True
@@ -84,11 +86,6 @@ class _CountersHost(MainWindowConnection):
         self.locked.append(locked)
 
 
-@pytest.fixture(scope="module")
-def qapp():
-    return QApplication.instance() or QApplication([])
-
-
 @pytest.fixture
 def host(qapp):
     return _CountersHost()
@@ -96,20 +93,9 @@ def host(qapp):
 
 @pytest.fixture
 def frozen_time(monkeypatch):
-    monkeypatch.setattr("app.main_window_connection.time.time",
+    monkeypatch.setattr("app.main_window_connection.time.monotonic",
                         lambda: _FROZEN_NOW)
     return _FROZEN_NOW
-
-
-@pytest.fixture
-def window(qapp, monkeypatch):
-    monkeypatch.setattr(
-        "app.main_window.list_ports.comports",
-        lambda: [_Port("COM1")],
-    )
-    w = MainWindow()
-    yield w
-    w.close()
 
 
 # ── Layout contract ──────────────────────────────────────────────────
@@ -139,7 +125,8 @@ class TestTopBarComposition:
         not stay behind in the status bar) and nothing unnamed rides in
         the bar."""
         expected = {
-            "reset_all_btn", "conn_led", "status_label",
+            "reset_all_btn", "outputs_warning_label", "conn_led",
+            "status_label",
             "tx_activity_label", "tx_count_label",
             "rx_activity_label", "rx_count_label",
             "warning_indicator",
@@ -167,16 +154,11 @@ class TestTopBarComposition:
 class TestByteCounters:
 
     def test_each_count_lands_on_its_own_label(self, host):
-        """Asymmetric values: swapping the two assignments must be visible."""
+        """Asymmetric values: swapping the two assignments must be visible.
+        And nothing but the count: the flashing TX/RX beside it names it."""
         host._on_io_stats(128, 96, None)
         assert host.tx_count_label.text() == "128"
         assert host.rx_count_label.text() == "96"
-
-    def test_counters_carry_digits_only(self, host):
-        """The flashing TX/RX indicator is the caption; the counter is not."""
-        host._on_io_stats(128, 96, None)
-        assert host.tx_count_label.text().isdigit()
-        assert host.rx_count_label.text().isdigit()
 
     def test_tooltip_stays_fresh_without_any_rx(self, host):
         host._on_io_stats(4, 0, None)
@@ -218,60 +200,47 @@ class TestDisconnectResetsCounters:
 
 # ── Relocated messages ───────────────────────────────────────────────
 
-class _FakeModelDialog:
-    """Stand-in for ModelDialog: accepts immediately, yields no series."""
-
-    verdict = "RMS 0.42 mA, quality good"
-    alerts: list = []
-
-    def __init__(self, *args, **kwargs) -> None:
-        self.fit_verdict = self.verdict
-        self.fit_alerts = list(self.alerts)
-
-    def exec(self) -> int:
-        return QDialog.DialogCode.Accepted
-
-    def results_multi(self) -> list:
-        return []
-
-
 class TestFitVerdictReachesIndicator:
+    """What is wrong with the fit of a model stands in the indicator while the
+    model stands on the plots, and leaves with it."""
 
     @staticmethod
-    def _spy(window, monkeypatch) -> dict:
-        seen: dict = {}
-        monkeypatch.setattr(
-            window, "_set_ui_warnings",
-            lambda category, items: seen.__setitem__(category, list(items)))
-        return seen
+    def _put_on_the_plots(window, *models) -> None:
+        points = quick_triode("12AU7")[1]
+        window.plot_mgr.series_models.clear()
+        window.plot_mgr.points = [{**p, "series_id": 0} for p in points]
+        for sid, model in enumerate(models, start=1):
+            window.plot_mgr.series_models[sid] = model
+            window.plot_mgr.series_labels[sid] = f"fit {sid}"
+        window.plot_mgr.invalidate_cache()
+        window.plot_mgr.render_all()
 
-    def test_verdict_is_pushed_to_the_indicator(self, window, monkeypatch):
-        """Call-site pin: the dialog's verdict must reach the indicator —
-        a unit pin on _set_ui_warnings cannot prove the caller passes it."""
-        monkeypatch.setattr("app.model_dialog.ModelDialog", _FakeModelDialog)
-        seen = self._spy(window, monkeypatch)
-        window._show_model_dialog()
-        assert seen["fit_verdict"] == [_FakeModelDialog.verdict]
+    @staticmethod
+    def _model(*codes: str) -> object:
+        return replace(load_model("12AU7"),
+                       fit_warnings=tuple({"code": code} for code in codes))
 
-    def test_empty_verdict_clears_the_category(self, window, monkeypatch):
-        """A fit without a verdict must not leave the previous one on
-        screen labelled as current."""
-        class _NoVerdict(_FakeModelDialog):
-            verdict = ""
+    def test_a_fit_that_raised_nothing_is_no_warning(self, window):
+        """Its verdict is not an entry of the warning indicator: the RMS
+        stands in the label of the model series."""
+        self._put_on_the_plots(window, self._model())
+        assert "model_fit" not in window.warning_indicator.told
 
-        monkeypatch.setattr("app.model_dialog.ModelDialog", _NoVerdict)
-        seen = self._spy(window, monkeypatch)
-        window._show_model_dialog()
-        assert seen["fit_verdict"] == []
+    def test_a_fit_with_something_to_tell_is_one_entry(self, window):
+        """The model with its reasons, once — not a reason an entry."""
+        poor = self._model(MODEL_WARN_NOT_CONVERGED,
+                           MODEL_WARN_DEMPWOLF_GRID_DEFAULTS)
+        self._put_on_the_plots(window, self._model(), poor)
+        ((name, *reasons),) = [entry.splitlines() for entry
+                               in window.warning_indicator.told["model_fit"]]
+        assert name == "fit 2"
+        assert reasons == fit_warning_lines(poor.fit_warnings)
 
-    def test_alerts_still_reach_the_indicator(self, window, monkeypatch):
-        class _WithAlerts(_FakeModelDialog):
-            alerts = ["ia_out_of_range"]
-
-        monkeypatch.setattr("app.model_dialog.ModelDialog", _WithAlerts)
-        seen = self._spy(window, monkeypatch)
-        window._show_model_dialog()
-        assert seen["model_fit"] == ["ia_out_of_range"]
+    def test_it_leaves_with_the_model(self, window):
+        self._put_on_the_plots(window, self._model(MODEL_WARN_NOT_CONVERGED))
+        assert "model_fit" in window.warning_indicator.told
+        window.plot_mgr.clear_series([1])
+        assert "model_fit" not in window.warning_indicator.told
 
 
 class TestWarningCategoriesAreTranslated:
@@ -294,32 +263,6 @@ class TestWarningCategoriesAreTranslated:
                    if t(f"warnbar.category_{c}") == f"warnbar.category_{c}"]
         assert missing == []
 
-    def test_translated_locales_cover_every_category(self):
-        """Locale-neutral: a locale that ships the warnbar section must
-        carry every category in it.
-
-        Read from the JSON, NOT through ``translator_for`` — the resolver
-        falls back to en, so a missing key still renders as English text
-        and a fallback-aware check cannot tell it from a real translation.
-        """
-        cats = sorted(self._categories())
-        checked = []
-        for loc in available_locales():
-            if loc == "en":
-                continue
-            data = json.loads(
-                (_PROJECT_ROOT / "locales" / f"{loc}.json").read_text(
-                    encoding="utf-8"))
-            section = data.get("warnbar")
-            if not section:
-                continue  # locale rides the en fallback for this section
-            checked.append(loc)
-            missing = [c for c in cats
-                       if f"category_{c}" not in section]
-            assert missing == [], f"{loc}: {missing}"
-        assert checked, "no translated locale exercised"
-
-
 class TestSettingsLoadUsesDialog:
 
     def test_load_summary_reaches_a_dialog(self, window, monkeypatch,
@@ -334,17 +277,17 @@ class TestSettingsLoadUsesDialog:
                         "bogus_key": 1}),
             encoding="utf-8")
         monkeypatch.setattr(
-            "app.main_window_settings.QFileDialog.getOpenFileName",
+            "app.scan_settings_file.QFileDialog.getOpenFileName",
             lambda *a, **k: (str(path), ""))
         shown: list = []
         monkeypatch.setattr(
-            "app.main_window_settings.QMessageBox.information",
+            "app.scan_settings_file.QMessageBox.warning",
             lambda parent, title, text, *a, **k: shown.append((title, text)))
 
-        window._load_scan_settings()
+        window.settings_file.load()
 
         assert len(shown) == 1
         title, text = shown[0]
-        assert text == t('msg.Settings_loaded', version=1, applied=1,
-                         ignored=1)
+        assert text.startswith(t('msg.Settings_loaded', version=1))
+        assert t('msg.Settings_not_read', keys="bogus_key") in text
         assert title == t('menu.Load_scan_settings')

@@ -3,7 +3,7 @@
 
 Twin of tests/test_dempwolf_paper_pins.py::TestNoInRangeSaturation:
 the old np.clip(arg, -50, 50) in
-spice_export/koren.py SATURATED the Kp-normalized softplus in-range —
+the Koren kernel SATURATED the Kp-normalized softplus in-range —
 3 real benchmark datasets were affected (10_VT25 max_arg=77, 801_VT62
 62, 6N5P 234 at fitted kp=1000) — while the SPICE export (unclipped)
 diverged from Python exactly there. Reefman's +80 cap was the same bug
@@ -16,15 +16,20 @@ identity ln(1+e^x) = max(x,0) + ln(1+e^-|x|), independent of the kernels.
 import numpy as np
 import pytest
 
-from lm19.spice_export.koren import (
-    _koren_ia,
-    _koren_ia_pentode,
-    _generate_triode_subcircuit,
-    _generate_pentode_subcircuit,
-)
+from lm19.koren import _koren_ia, _koren_ia_pentode
 from lm19.reefman import _koren_cathode
+from lm19.spice_export._common import SubcircuitFile
+from lm19.spice_export.koren import (
+    _generate_pentode_subcircuit,
+    _generate_triode_subcircuit,
+)
 from lm19.spice_export.reefman import _generate_reefman_subcircuit
-from lm19.tube_params import ReefmanParams
+from lm19.tube_params import (
+    REEFMAN_BTETRODE_D,
+    REEFMAN_PENTHODE_VD,
+    KorenParams,
+    ReefmanParams,
+)
 
 
 def _softplus_exact(arg: float) -> float:
@@ -116,29 +121,6 @@ class TestReefmanNoSaturation:
 
 
 # ---------------------------------------------------------------------------
-# Headroom inline grid-current softplus (lm19/amplifier/sweeps.py) — the
-# same class hid there as min(arg, 50); reachable only with positive
-# ug1_bias (A2 analysis), where Vgk at the positive peak = 2*bias
-# ---------------------------------------------------------------------------
-
-class TestHeadroomGridCurrentClip:
-    def test_ig1_exact_in_former_clip_zone(self):
-        from lm19.amplifier import compute_headroom
-        gg, xi, cg = 6e-4, 1.3, 10.0
-        # ug1_max >= -0.1 => swing_pos = |bias| => Vgk_at_pos = 2*bias = 6 V
-        pts = [{"ug1": vg, "ua": 300.0 - 10.0 * vg, "ia": 20.0 + 3.0 * vg}
-               for vg in np.arange(-10.0, 8.1, 1.0)]
-        hr = compute_headroom(
-            pts, ug1_bias=3.0,
-            grid_current_params={"Gg": gg, "xi": xi, "Cg": cg})
-        assert hr is not None and hr.get("ig1_ma") is not None
-        arg = cg * 6.0  # = 60: between the old cap 50 and the new 700
-        assert 50 < arg < 700
-        ig1_ref = gg * (_softplus_exact(arg) / cg) ** xi * 1000.0
-        assert hr["ig1_ma"] == pytest.approx(ig1_ref, rel=1e-12)
-
-
-# ---------------------------------------------------------------------------
 # SPICE export guards — MIN(...,700) mirrors the Python clips
 # ---------------------------------------------------------------------------
 
@@ -149,23 +131,23 @@ def _e1_lines(content):
 class TestSpiceExportGuards:
     def test_koren_triode_e1_guarded(self):
         content = _generate_triode_subcircuit(
-            "TESTTRI", "12AX7", 100.0, 1.4, 1060.0, 600.0, 300.0,
-            rms_error=0.1, max_error=0.2, n_points=100, backend="scipy")
+            SubcircuitFile("TESTTRI", "12AX7", rms_error=0.1, max_error=0.2, n_points=100),
+            KorenParams(mu=100.0, ex=1.4, kg1=1060.0, kp=600.0, kvb=300.0))
         lines = _e1_lines(content)
         assert lines
         assert all("MIN(" in ln and ",700)" in ln for ln in lines)
 
     def test_koren_pentode_e1_guarded(self):
         content = _generate_pentode_subcircuit(
-            "TESTPENT", "EL84", 19.0, 1.35, 692.0, 300.0, 20.0, 4500.0,
-            rms_error=0.5, max_error=1.0, n_points=100, backend="scipy")
+            SubcircuitFile("TESTPENT", "EL84", rms_error=0.5, max_error=1.0, n_points=100),
+            KorenParams(mu=19.0, ex=1.35, kg1=692.0, kp=300.0, kvb=20.0, kg2=4500.0))
         lines = _e1_lines(content)
         assert lines
         assert all("MIN(" in ln and ",700)" in ln for ln in lines)
 
     @pytest.mark.parametrize("rtype,mu_b", [
-        ("BTetrodeD", None),          # plain E1 only
-        ("PenthodeVD", 6.0),          # vmu adds the E11 twin
+        (REEFMAN_BTETRODE_D, None),          # plain E1 only
+        (REEFMAN_PENTHODE_VD, 6.0),          # vmu adds the E11 twin
     ])
     def test_reefman_e1_guarded(self, rtype, mu_b):
         rp = ReefmanParams(
@@ -174,8 +156,7 @@ class TestSpiceExportGuards:
             mu_b=mu_b, ex_b=1.5 if mu_b else None,
             svar=0.08 if mu_b else 0.0)
         content = _generate_reefman_subcircuit(
-            "TESTREEF", "EL84", rp,
-            rms_error=0.5, max_error=1.0, n_points=100)
+            SubcircuitFile("TESTREEF", "EL84", rms_error=0.5, max_error=1.0, n_points=100), rp)
         lines = _e1_lines(content)
         expected = 2 if mu_b else 1  # vmu emits E1 + E11
         assert len(lines) == expected

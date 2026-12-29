@@ -3,16 +3,15 @@
 from __future__ import annotations
 
 import importlib.util
-import sys
 from pathlib import Path
 
 import pytest
 from lm19.constants import (
     TOPOLOGY_PENTODE,
 )
+from lm19.tube_params import REEFMAN_BTETRODE_D, REEFMAN_BTETRODE_DE
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(PROJECT_ROOT))
 
 
 def _load_compare_models_module():
@@ -30,66 +29,35 @@ def cm():
 
 
 class TestSelectTubeDirs:
-    @pytest.fixture
-    def root_with_dirs(self, tmp_path: Path) -> Path:
-        for name in ["EL84", "6S19P", "ECC83", "6P14P"]:
+
+    @pytest.mark.parametrize("asked, taken", [
+        ([], []), (["EL84"], ["EL84"]), (["el84"], ["EL84"]),
+        (["6"], ["6P14P", "6S19P"]), (["EL84", "6S19P"], ["6S19P", "EL84"]),
+        (["README"], []), (["NONEXISTENT"], []),
+    ], ids=["nothing asked", "a name", "in small letters", "a part of a name",
+            "two names", "a file, not a folder", "no such tube"])
+    def test_the_folders_asked_for(self, cm, tmp_path: Path, asked, taken) -> None:
+        """Nothing asked for takes nothing: a whole store is read only on
+        ``--all``."""
+        for name in ("EL84", "6S19P", "ECC83", "6P14P"):
             (tmp_path / name).mkdir()
-        (tmp_path / "README.txt").write_text("ignore me")  # not a dir
-        return tmp_path
+        (tmp_path / "README.txt").write_text("not a tube")
+        assert sorted(p.name for p in cm._select_tube_dirs(tmp_path, asked)) == taken
 
-    def test_no_filter_returns_empty(self, cm, root_with_dirs: Path) -> None:
-        # Explicit --all path lives in main(); _select_tube_dirs only filters.
-        # Empty filter must NOT silently return everything, to avoid accidental
-        # full-database scans when user forgets the argument.
-        result = cm._select_tube_dirs(root_with_dirs, [])
-        assert result == []
-
-    def test_files_are_ignored(self, cm, root_with_dirs: Path) -> None:
-        result = cm._select_tube_dirs(root_with_dirs, ["EL84"])
-        assert all(p.is_dir() for p in result)
-        assert "README.txt" not in [p.name for p in result]
-
-    def test_single_filter_matches_exact_name(self, cm, root_with_dirs: Path) -> None:
-        result = cm._select_tube_dirs(root_with_dirs, ["EL84"])
-        assert [p.name for p in result] == ["EL84"]
-
-    def test_filter_is_case_insensitive(self, cm, root_with_dirs: Path) -> None:
-        result = cm._select_tube_dirs(root_with_dirs, ["el84"])
-        assert [p.name for p in result] == ["EL84"]
-
-    def test_filter_is_substring_match(self, cm, root_with_dirs: Path) -> None:
-        # "6" matches "6S19P" and "6P14P"
-        result = cm._select_tube_dirs(root_with_dirs, ["6"])
-        assert sorted(p.name for p in result) == ["6P14P", "6S19P"]
-
-    def test_multiple_filters_union(self, cm, root_with_dirs: Path) -> None:
-        result = cm._select_tube_dirs(root_with_dirs, ["EL84", "6S19P"])
-        assert sorted(p.name for p in result) == ["6S19P", "EL84"]
-
-    def test_filter_no_match_returns_empty(self, cm, root_with_dirs: Path) -> None:
-        result = cm._select_tube_dirs(root_with_dirs, ["NONEXISTENT"])
-        assert result == []
-
-    def test_empty_root(self, cm, tmp_path: Path) -> None:
-        # Even with a filter, empty root yields nothing.
-        result = cm._select_tube_dirs(tmp_path, ["EL84"])
-        assert result == []
+    def test_an_empty_store(self, cm, tmp_path: Path) -> None:
+        assert cm._select_tube_dirs(tmp_path, ["EL84"]) == []
 
 
-class TestListAvailableTubeTypes:
-    def test_lists_only_directories_sorted(self, cm, tmp_path: Path) -> None:
-        for name in ["EL84", "6S19P", "ECC83"]:
-            (tmp_path / name).mkdir()
-        (tmp_path / "stray.json").write_text("{}")
-        result = cm._list_available_tube_types(tmp_path)
-        assert result == ["6S19P", "ECC83", "EL84"]
-
-    def test_empty_root(self, cm, tmp_path: Path) -> None:
-        assert cm._list_available_tube_types(tmp_path) == []
+def test_the_tubes_of_a_store_are_its_folders(cm, tmp_path: Path) -> None:
+    assert cm._list_available_tube_types(tmp_path) == []
+    for name in ("EL84", "6S19P", "ECC83"):
+        (tmp_path / name).mkdir()
+    (tmp_path / "stray.json").write_text("{}")
+    assert cm._list_available_tube_types(tmp_path) == ["6S19P", "ECC83", "EL84"]
 
 
 class TestReefmanRowProduction:
-    """ML-137: the local Derk/DerkE copy is removed — the Reefman row
+    """The local Derk/DerkE copy is removed — the Reefman row
     is computed by the PRODUCTION fitter lm19.reefman.fit_reefman
     (what the application user actually gets)."""
 
@@ -98,7 +66,7 @@ class TestReefmanRowProduction:
 
         class _FakeModel:
             def params_dict(self):
-                return {"type": "BTetrodeDE"}
+                return {"type": REEFMAN_BTETRODE_DE}
 
         class _FakeResult:
             model = _FakeModel()
@@ -126,7 +94,7 @@ class TestReefmanRowProduction:
 
         class _FakeModel:
             def params_dict(self):
-                return {"type": "BTetrodeD"}
+                return {"type": REEFMAN_BTETRODE_D}
 
         class _FakeResult:
             model = _FakeModel()

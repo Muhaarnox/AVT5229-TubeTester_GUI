@@ -1,11 +1,29 @@
+"""The readings of the tester as they are now, on the tabs that show them."""
+
+from __future__ import annotations
+
 import math
+from typing import Dict, Optional
 
-from PySide6.QtWidgets import QGroupBox, QGridLayout, QLabel
+from PySide6.QtWidgets import QGroupBox, QGridLayout, QLabel, QWidget
 
-from lm19.calibration import CalibrationData
-from lm19.label_formats import format_label
+from lm19.calibration import (
+    CHANNEL_IA,
+    CHANNEL_IG2,
+    CHANNEL_IH,
+    CHANNEL_UA,
+    CHANNEL_UG1,
+    CHANNEL_UG2,
+    CHANNEL_UH,
+    CalibrationData,
+)
+from lm19.label_formats import format_label, NO_VALUE, no_reading, power_against_limit
 from lm19.protocol import decode_ia, decode_ig2, decode_ih, decode_ug1, decode_uh, decode_err
-from app.ui_theme import COLOR_GREEN, COLOR_ORANGE, COLOR_RED
+from lm19.constants import MW_PER_W, PERCENT
+from app.ui_theme import (
+    COLOR_GREEN, COLOR_MUTED_TEXT, COLOR_ORANGE, COLOR_RED, LIVE_EMPHASIS_FONT_DELTA_PT,
+    STYLE_BOLD_LARGE, text_color_style,
+)
 from i18n_setup import t
 
 # Pa label colours
@@ -13,9 +31,12 @@ _PA_NORMAL = ""
 _PA_WARN = f"color: {COLOR_ORANGE}"       # orange — approaching limit
 _PA_OVER = f"color: {COLOR_RED}"          # red — over limit
 
+# A reading the tester no longer answers for
+OLD_READING_STYLE = text_color_style(COLOR_MUTED_TEXT)
+
 # Error label styles
 _ERR_OK_STYLE = f"color: {COLOR_GREEN}; font-weight: bold;"
-_ERR_FAULT_STYLE = f"color: {COLOR_RED}; font-weight: bold; font-size: 12pt;"
+_ERR_FAULT_STYLE = f"color: {COLOR_RED}; {STYLE_BOLD_LARGE}"
 
 # ── module local constants ──
 # The heater readout flags as "off-nominal" when |actual - nominal| / nominal
@@ -24,6 +45,16 @@ _ERR_FAULT_STYLE = f"color: {COLOR_RED}; font-weight: bold; font-size: 12pt;"
 # emission Uh80 phase — where the auto-preheat 75 % gate would silently pass
 # and the next test would measure a cold cathode).
 HEATER_NOMINAL_TOLERANCE_PCT = 5.0
+# The red frame of a panel under protection, and where along it the title
+# stands, pixels.
+_FRAME_PX = 2
+_TITLE_INDENT_PX = 8
+
+
+# How the readings are laid out: in two rows, or in rows by what they are of.
+LIVE_COMPACT = "compact"
+LIVE_GROUPED = "grouped"
+LIVE_LAYOUTS = frozenset({LIVE_COMPACT, LIVE_GROUPED})
 
 
 class LivePanel(QGroupBox):
@@ -38,8 +69,8 @@ class LivePanel(QGroupBox):
     bold_ia : bool
         If True, Ia label is bold and larger (used on Manual tab).
     layout_mode : str
-        ``"compact"`` — 2-row layout (Measure tab).
-        ``"grouped"`` — 4-row layout grouped by domain (Manual tab).
+        ``LIVE_COMPACT`` — 2-row layout (Measure and Health tabs).
+        ``LIVE_GROUPED`` — 4-row layout grouped by domain (Manual tab).
     """
 
     def __init__(
@@ -47,9 +78,9 @@ class LivePanel(QGroupBox):
         title: str = "",
         sep: str = ": ",
         bold_ia: bool = False,
-        layout_mode: str = "compact",
-        parent=None,
-    ):
+        layout_mode: str = LIVE_COMPACT,
+        parent: Optional[QWidget] = None,
+    ) -> None:
         super().__init__(title or t("live.Live_parameters"), parent)
         self._sep = sep
         self._pa_max: float = 0.0
@@ -60,69 +91,65 @@ class LivePanel(QGroupBox):
         self._nominal_uh: float = 0.0
         self._nominal_ih: float = 0.0
 
-        grid = QGridLayout(self)
-        grid.setContentsMargins(6, 6, 6, 6)
-
         # --- labels ---
-        self.lbl_ua = QLabel(f"{t('common.Ua')}{sep}— {t('common.V')}")
-        self.lbl_ug1 = QLabel(f"{t('common.Ug1')}{sep}— {t('common.V')}")
-        self.lbl_ug2 = QLabel(f"{t('common.Ug2')}{sep}— {t('common.V')}")
-        self.lbl_uh = QLabel(f"{t('common.Uh')}{sep}— {t('common.V')}")
-        self.lbl_ia = QLabel(f"{t('common.Ia')}{sep}— {t('common.mA')}")
-        self.lbl_ig2 = QLabel(f"{t('common.Ig2')}{sep}— {t('common.mA')}")
-        self.lbl_ih = QLabel(f"{t('common.Ih')}{sep}— {t('common.A')}")
-        self.lbl_an = QLabel(f"{t('common.An')}{sep}—")
-        self.lbl_pa = QLabel(f"{t('common.Pa')}{sep}— {t('common.W')}")
-        self.lbl_pg2 = QLabel(f"{t('common.Pg2')}{sep}— {t('common.W')}")
+        self.lbl_ua = self._label('common.Ua', no_reading('ua_unit'))
+        self.lbl_ug1 = self._label('common.Ug1', no_reading('ug1_unit'))
+        self.lbl_ug2 = self._label('common.Ug2', no_reading('ug2_unit'))
+        self.lbl_uh = self._label('common.Uh', no_reading('uh_unit'), emphasized=True)
+        self.lbl_ia = self._label('common.Ia', no_reading('ia_unit'), emphasized=bold_ia)
+        self.lbl_ig2 = self._label('common.Ig2', no_reading('ig2_unit'))
+        self.lbl_ih = self._label('common.Ih', no_reading('ih_unit'))
+        self.lbl_an = self._label('common.An', NO_VALUE)
+        self.lbl_pa = self._label('common.Pa', no_reading('pa_unit'))
+        self.lbl_pg2 = self._label('common.Pg2', no_reading('pg2_unit'))
 
-        # Error status label — green "OK" or red abbreviation
-        self.lbl_err = QLabel(t("live.err_ok"))
-        self.lbl_err.setStyleSheet(_ERR_OK_STYLE)
-        self.lbl_err.setToolTip(t("live.err_ok_tooltip"))
+        # Error status label — green "OK" or red abbreviation; a dash until
+        # the tester was asked
+        self.lbl_err = QLabel()
+        self._say_no_word_of_errors()
         self._has_hw_error = False
         self._has_protection = False
 
-        # Uh is always bold / larger
-        font_uh = self.lbl_uh.font()
-        font_uh.setBold(True)
-        font_uh.setPointSize(font_uh.pointSize() + 2)
-        self.lbl_uh.setFont(font_uh)
+        # what is read off the tester (``readings_are_old``)
+        self._readings = (
+            self.lbl_ua, self.lbl_ug1, self.lbl_ug2, self.lbl_uh, self.lbl_ia,
+            self.lbl_ig2, self.lbl_ih, self.lbl_an, self.lbl_pa, self.lbl_pg2)
+        self._own_title = self.title()
+        self._old_tag = ""
+        self._lay_out(layout_mode)
 
-        if bold_ia:
-            font_ia = self.lbl_ia.font()
-            font_ia.setBold(True)
-            font_ia.setPointSize(font_ia.pointSize() + 2)
-            self.lbl_ia.setFont(font_ia)
+    def _label(self, name: str, reading: str, *, emphasized: bool = False) -> QLabel:
+        label = QLabel()
+        self._show(label, name, reading)
+        if emphasized:
+            font = label.font()
+            font.setBold(True)
+            font.setPointSize(font.pointSize() + LIVE_EMPHASIS_FONT_DELTA_PT)
+            label.setFont(font)
+        return label
 
-        # --- layout ---
-        if layout_mode == "compact":
+    def _show(self, label: QLabel, name: str, reading: str) -> None:
+        """*name* - the key of the name the reading goes by."""
+        label.setText(f"{t(name)}{self._sep}{reading}")
+
+    def _lay_out(self, layout_mode: str) -> None:
+        grid = QGridLayout(self)
+        grid.setContentsMargins(6, 6, 6, 6)
+        if layout_mode == LIVE_COMPACT:
             grid.setHorizontalSpacing(6)
             grid.setVerticalSpacing(2)
-            grid.addWidget(self.lbl_ua, 0, 0)
-            grid.addWidget(self.lbl_ug1, 0, 1)
-            grid.addWidget(self.lbl_ug2, 0, 2)
-            grid.addWidget(self.lbl_uh, 0, 3)
-            grid.addWidget(self.lbl_pa, 0, 4)
-            grid.addWidget(self.lbl_ia, 1, 0)
-            grid.addWidget(self.lbl_an, 1, 1)
-            grid.addWidget(self.lbl_ig2, 1, 2)
-            grid.addWidget(self.lbl_ih, 1, 3)
-            grid.addWidget(self.lbl_pg2, 1, 4)
-            grid.addWidget(self.lbl_err, 1, 5)
-        else:  # "grouped"
+            rows = ((self.lbl_ua, self.lbl_ug1, self.lbl_ug2, self.lbl_uh, self.lbl_pa),
+                    (self.lbl_ia, self.lbl_an, self.lbl_ig2, self.lbl_ih, self.lbl_pg2, self.lbl_err))
+        else:  # LIVE_GROUPED
             grid.setHorizontalSpacing(12)
             grid.setVerticalSpacing(4)
-            grid.addWidget(self.lbl_ua, 0, 0)
-            grid.addWidget(self.lbl_ia, 0, 1)
-            grid.addWidget(self.lbl_pa, 0, 2)
-            grid.addWidget(self.lbl_err, 0, 3)
-            grid.addWidget(self.lbl_ug1, 1, 0)
-            grid.addWidget(self.lbl_an, 1, 1)
-            grid.addWidget(self.lbl_ug2, 2, 0)
-            grid.addWidget(self.lbl_ig2, 2, 1)
-            grid.addWidget(self.lbl_pg2, 2, 2)
-            grid.addWidget(self.lbl_uh, 3, 0)
-            grid.addWidget(self.lbl_ih, 3, 1)
+            rows = ((self.lbl_ua, self.lbl_ia, self.lbl_pa, self.lbl_err),
+                    (self.lbl_ug1, self.lbl_an),
+                    (self.lbl_ug2, self.lbl_ig2, self.lbl_pg2),
+                    (self.lbl_uh, self.lbl_ih))
+        for row, labels in enumerate(rows):
+            for column, label in enumerate(labels):
+                grid.addWidget(label, row, column)
 
     # ------------------------------------------------------------------
     # Pa limits
@@ -150,7 +177,7 @@ class LivePanel(QGroupBox):
         self._nominal_uh = float(uh)
         self._nominal_ih = float(ih)
 
-    def _heater_off_pct(self, actual: float, nominal: float):
+    def _heater_off_pct(self, actual: float, nominal: float) -> Optional[int]:
         """Integer percent of nominal when *actual* is off-nominal — i.e. a
         finite reading, with a reference (``nominal > 0``), deviating beyond the
         tolerance. ``None`` otherwise.
@@ -161,74 +188,52 @@ class LivePanel(QGroupBox):
         (glitch) negative reading reads as "0 %", not a confusing "-8 %"."""
         if nominal <= 0.0 or not math.isfinite(actual):
             return None
-        if abs(actual - nominal) / nominal * 100.0 <= HEATER_NOMINAL_TOLERANCE_PCT:
+        if abs(actual - nominal) / nominal * PERCENT <= HEATER_NOMINAL_TOLERANCE_PCT:
             return None
-        return max(0, round(actual / nominal * 100.0))
+        return max(0, round(actual / nominal * PERCENT))
 
     def _update_uh_label(self, uh_cal: float) -> None:
-        """Set the Uh label (with an off-nominal badge + tooltip when it
-        differs from the lamp nominal)."""
-        pct = self._heater_off_pct(uh_cal, self._nominal_uh)
-        badge = t("live.Heater_off_badge", pct=pct) if pct is not None else ""
-        self.lbl_uh.setText(
-            f"{t('common.Uh')}{self._sep}{format_label('uh_unit', uh_cal)}{badge}")
-        self.lbl_uh.setToolTip(
-            t("live.Uh_off_nominal_tooltip",
-              actual=f"{uh_cal:.2f}", nominal=f"{self._nominal_uh:.2f}", pct=pct)
-            if pct is not None else "")
+        self._show_the_heater(self.lbl_uh, 'common.Uh', format_label('uh_unit', uh_cal), uh_cal, self._nominal_uh,
+                              "live.Uh_off_nominal_tooltip", ".2f")
 
     def _update_ih_label(self, ih_cal: float) -> None:
-        """Set the Ih label (with an off-nominal badge + tooltip when it
-        differs from the lamp nominal)."""
-        pct = self._heater_off_pct(ih_cal, self._nominal_ih)
-        badge = t("live.Heater_off_badge", pct=pct) if pct is not None else ""
-        self.lbl_ih.setText(
-            f"{t('common.Ih')}{self._sep}{format_label('ih_unit', ih_cal)}{badge}")
-        self.lbl_ih.setToolTip(
-            t("live.Ih_off_nominal_tooltip",
-              actual=f"{ih_cal:.3f}", nominal=f"{self._nominal_ih:.3f}", pct=pct)
-            if pct is not None else "")
+        self._show_the_heater(self.lbl_ih, 'common.Ih', format_label('ih_unit', ih_cal), ih_cal, self._nominal_ih,
+                              "live.Ih_off_nominal_tooltip", ".3f")
+
+    def _show_the_heater(self, label: QLabel, name: str, reading: str, value: float, nominal: float,
+                         tip: str, written: str) -> None:
+        """A reading of the heater, with an off-nominal badge + tooltip when it
+        differs from the lamp nominal."""
+        pct = self._heater_off_pct(value, nominal)
+        if pct is None:
+            self._show(label, name, reading)
+            label.setToolTip("")
+            return
+        self._show(label, name, reading + t("live.Heater_off_badge", pct=pct))
+        label.setToolTip(t(tip, actual=format(value, written), nominal=format(nominal, written), pct=pct))
 
     def _update_pa_label(self, pa_w: float) -> None:
-        """Format Pa text and highlight colour based on stored limits."""
-        s = self._sep
-        pa_max = self._pa_max
-        pa_over = self._pa_over_pct
-
-        # Gate on the limit existing, NOT on over_pct>0 — pa_over_pct=0 means an
-        # exact limit (no tolerance band), not "protection off" (matches the
-        # scan layer, which gates only on pa_max_w>0). pa_lim==pa_max at over=0.
-        if pa_max > 0:
-            pa_lim = pa_max * (1.0 + pa_over / 100.0)
-            self.lbl_pa.setText(f"{t('common.Pa')}{s}{format_label('pa_limit', pa_w, limit=pa_lim)}")
-            if pa_w > pa_lim:
-                self.lbl_pa.setStyleSheet(_PA_OVER)
-            elif pa_w > pa_max:
-                self.lbl_pa.setStyleSheet(_PA_WARN)
-            else:
-                self.lbl_pa.setStyleSheet(_PA_NORMAL)
-        else:
-            self.lbl_pa.setText(f"{t('common.Pa')}{s}{format_label('pa_unit', pa_w)}")
-            self.lbl_pa.setStyleSheet(_PA_NORMAL)
+        self._show_the_power(self.lbl_pa, 'common.Pa', 'pa_unit', pa_w, self._pa_max, self._pa_over_pct)
 
     def _update_pg2_label(self, pg2_w: float) -> None:
-        """Format Pg2 text and highlight colour based on stored limits."""
-        s = self._sep
-        pg2_max = self._pg2_max
-        pg2_over = self._pg2_over_pct
+        self._show_the_power(self.lbl_pg2, 'common.Pg2', 'pg2_unit', pg2_w, self._pg2_max, self._pg2_over_pct)
 
-        if pg2_max > 0:  # see _update_pa_label — pg2_over_pct=0 is an exact limit
-            pg2_lim = pg2_max * (1.0 + pg2_over / 100.0)
-            self.lbl_pg2.setText(f"{t('common.Pg2')}{s}{format_label('pg2_limit', pg2_w, limit=pg2_lim)}")
-            if pg2_w > pg2_lim:
-                self.lbl_pg2.setStyleSheet(_PA_OVER)
-            elif pg2_w > pg2_max:
-                self.lbl_pg2.setStyleSheet(_PA_WARN)
-            else:
-                self.lbl_pg2.setStyleSheet(_PA_NORMAL)
-        else:
-            self.lbl_pg2.setText(f"{t('common.Pg2')}{s}{format_label('pg2_unit', pg2_w)}")
-            self.lbl_pg2.setStyleSheet(_PA_NORMAL)
+    def _show_the_power(self, label: QLabel, name: str, unit: str, power_w: float,
+                        most_w: float, over_pct: float) -> None:
+        """A power beside its limit, in the colour of how near to it it is."""
+        # Gate on the limit existing, NOT on over_pct>0 — 0 means an
+        # exact limit (no tolerance band), not "protection off" (matches the
+        # scan layer, which gates only on pa_max_w>0). The limit is the
+        # maximum itself then.
+        if most_w <= 0:
+            self._show(label, name, format_label(unit, power_w))
+            label.setToolTip("")
+            label.setStyleSheet(_PA_NORMAL)
+            return
+        limit_w = most_w * (1.0 + over_pct / PERCENT)
+        self._show(label, name, power_against_limit(power_w, limit_w))
+        label.setToolTip(t("live.Power_limit_tooltip", card=f"{most_w:g}", over=f"{over_pct:g}"))
+        label.setStyleSheet(_PA_OVER if power_w > limit_w else _PA_WARN if power_w > most_w else _PA_NORMAL)
 
     # ------------------------------------------------------------------
     # Hardware error indicator
@@ -239,10 +244,8 @@ class LivePanel(QGroupBox):
         errors = decode_err(er_raw)
         if not errors:
             if self._has_hw_error:
-                self.lbl_err.setText(t("live.err_ok"))
-                self.lbl_err.setStyleSheet(_ERR_OK_STYLE)
-                self.lbl_err.setToolTip(t("live.err_ok_tooltip"))
                 self._has_hw_error = False
+                self._say_no_error()
                 self._clear_err_border()
             return
         abbrs = ", ".join(abbr for abbr, _ in errors)
@@ -255,7 +258,7 @@ class LivePanel(QGroupBox):
             self._apply_err_border()
 
     def _apply_err_border(self) -> None:
-        self.setStyleSheet(self._PROTECTION_STYLE)
+        self.setStyleSheet(self._protection_style())
 
     def _clear_err_border(self) -> None:
         if not self._has_protection:
@@ -265,39 +268,41 @@ class LivePanel(QGroupBox):
     # Public update helpers
     # ------------------------------------------------------------------
 
-    def update_values(self, data: dict, calibration: CalibrationData) -> float:
-        """Update labels from raw poller *data*.  Returns Pa (watts).
-
-        Poller data contains raw protocol integers — decode + calibrate here.
-        """
-        s = self._sep
-        ua_cal = calibration.apply_read("ua", float(data["ua"]))
-        ug1_cal = calibration.apply_read("ug1", decode_ug1(data["ug1"]))
-        ug2_cal = calibration.apply_read("ug2", float(data["ug2"]))
-        uh_cal = calibration.apply_read("uh", decode_uh(data["uh"]))
-        ih_cal = calibration.apply_read("ih", decode_ih(data["ih"]))
-        ia_cal = calibration.apply_read("ia", decode_ia(data["ia"]))
-        ig2_cal = calibration.apply_read("ig2", decode_ig2(data["ig2"]))
-
-        self.lbl_ua.setText(f"{t('common.Ua')}{s}{format_label('ua_unit', ua_cal)}")
-        self.lbl_ug1.setText(f"{t('common.Ug1')}{s}{format_label('ug1_unit', ug1_cal)}")
-        self.lbl_ug2.setText(f"{t('common.Ug2')}{s}{format_label('ug2_unit', ug2_cal)}")
-        self._update_uh_label(uh_cal)
-        self.lbl_ia.setText(f"{t('common.Ia')}{s}{format_label('ia_unit', ia_cal)}")
-        self.lbl_ig2.setText(f"{t('common.Ig2')}{s}{format_label('ig2_unit', ig2_cal)}")
-        self._update_ih_label(ih_cal)
-        self.lbl_an.setText(f"{t('common.An')}{s}{data['an']}")
-
-        self._update_err_label(data.get("er", 0))
-
-        pa_w = ua_cal * ia_cal / 1000.0
+    def _show_the_point(self, ua: float, ug1: float, ug2: float, ia: float, ig2: float) -> float:
+        """The electrodes, and the powers they come to; returned is Pa, W."""
+        self._show(self.lbl_ua, 'common.Ua', format_label('ua_unit', ua))
+        self._show(self.lbl_ug1, 'common.Ug1', format_label('ug1_unit', ug1))
+        self._show(self.lbl_ug2, 'common.Ug2', format_label('ug2_unit', ug2))
+        self._show(self.lbl_ia, 'common.Ia', format_label('ia_unit', ia))
+        self._show(self.lbl_ig2, 'common.Ig2', format_label('ig2_unit', ig2))
+        pa_w = ua * ia / MW_PER_W
         self._update_pa_label(pa_w)
-
-        pg2_w = ug2_cal * ig2_cal / 1000.0
-        self._update_pg2_label(pg2_w)
+        self._update_pg2_label(ug2 * ig2 / MW_PER_W)
         return pa_w
 
-    def update_from_point(self, point: dict) -> float:
+    def update_values(self, data: Dict, calibration: CalibrationData) -> float:
+        """Update labels from raw poller *data*.  Returns Pa (watts).
+
+        Poller data contains raw protocol integers — decode + calibrate here;
+        ``ia_range`` is the firmware range flag of the ``ia`` reading.
+        """
+        ua_cal = calibration.apply_read(CHANNEL_UA, float(data["ua"]))
+        ug1_cal = calibration.apply_read(CHANNEL_UG1, decode_ug1(data["ug1"]))
+        ug2_cal = calibration.apply_read(CHANNEL_UG2, float(data["ug2"]))
+        uh_cal = calibration.apply_read(CHANNEL_UH, decode_uh(data["uh"]))
+        ih_cal = calibration.apply_read(CHANNEL_IH, decode_ih(data["ih"]))
+        ia_cal = calibration.apply_read(CHANNEL_IA, decode_ia(data["ia"]),
+                                        ia_range=data["ia_range"])
+        ig2_cal = calibration.apply_read(CHANNEL_IG2, decode_ig2(data["ig2"]))
+
+        self._read_now(*self._readings)
+        self._update_uh_label(uh_cal)
+        self._update_ih_label(ih_cal)
+        self._show(self.lbl_an, 'common.An', str(data['an']))
+        self._update_err_label(data.get("er", 0))
+        return self._show_the_point(ua_cal, ug1_cal, ug2_cal, ia_cal, ig2_cal)
+
+    def update_from_point(self, point: Dict) -> float:
         """Update labels from already-decoded and calibrated *point* dict.  Returns Pa.
 
         Heater keys are optional. A partial point carries no uh/ih, and
@@ -305,56 +310,111 @@ class LivePanel(QGroupBox):
         indistinguishable from a real one — an absent key leaves the
         heater labels at their last known value instead.
         """
-        s = self._sep
-        ia_val = point.get("ia", 0.0)
+        self._read_now(self.lbl_ua, self.lbl_ug1, self.lbl_ug2, self.lbl_ia,
+                       self.lbl_ig2, self.lbl_pa, self.lbl_pg2)
+        self.update_some({key: point.get(key) for key in ("uh", "ih")})
+        return self._show_the_point(*(point.get(key, 0.0) for key in ("ua", "ug1", "ug2", "ia", "ig2")))
 
-        self.lbl_ua.setText(f"{t('common.Ua')}{s}{format_label('ua_unit', point.get('ua', 0))}")
-        self.lbl_ug1.setText(f"{t('common.Ug1')}{s}{format_label('ug1_unit', point.get('ug1', 0.0))}")
-        self.lbl_ug2.setText(f"{t('common.Ug2')}{s}{format_label('ug2_unit', point.get('ug2', 0))}")
-        uh_val = point.get("uh")
-        if isinstance(uh_val, (int, float)):
-            self._update_uh_label(float(uh_val))
-        self.lbl_ia.setText(f"{t('common.Ia')}{s}{format_label('ia_unit', ia_val)}")
-        self.lbl_ig2.setText(f"{t('common.Ig2')}{s}{format_label('ig2_unit', point.get('ig2', 0.0))}")
-        ih_val = point.get("ih")
-        if isinstance(ih_val, (int, float)):
-            self._update_ih_label(float(ih_val))
+    def update_some(self, values: Dict) -> None:
+        """Update from a progress event that carries some of the readings
+        (``ua``, ``ia``, ``ig2``, ``uh``, ``ih``, decoded and calibrated):
+        what it does not carry stays as it is."""
+        have = {key: float(value) for key, value in values.items()
+                if isinstance(value, (int, float))}
+        if "ia" in have:
+            self._read_now(self.lbl_ia)
+            self._show(self.lbl_ia, 'common.Ia', format_label('ia_unit', have['ia']))
+        if "ig2" in have:
+            self._read_now(self.lbl_ig2)
+            self._show(self.lbl_ig2, 'common.Ig2', format_label('ig2_unit', have['ig2']))
+        if "uh" in have:
+            self._read_now(self.lbl_uh)
+            self._update_uh_label(have["uh"])
+        if "ih" in have:
+            self._read_now(self.lbl_ih)
+            self._update_ih_label(have["ih"])
+        if "ia" in have and "ua" in have:
+            self._update_pa_label(have["ua"] * have["ia"] / MW_PER_W)
 
-        pa_w = point.get("ua", 0.0) * ia_val / 1000.0
-        self._update_pa_label(pa_w)
-
-        pg2_w = point.get("ug2", 0.0) * point.get("ig2", 0.0) / 1000.0
-        self._update_pg2_label(pg2_w)
-        return pa_w
-
-    def set_an(self, an_value) -> None:
-        """Update only the An label."""
-        self.lbl_an.setText(f"{t('common.An')}{self._sep}{an_value}")
+    def set_an(self, an_value: object, *, of_the_run: bool = False) -> None:
+        """Update only the An label. ``of_the_run`` - the run that reads
+        the tester has put it on this anode: its points renew the panel of
+        a paused poller, and do not carry the anode."""
+        if of_the_run:
+            self.lbl_an.setStyleSheet("")
+        self._show(self.lbl_an, 'common.An', str(an_value))
 
     # ------------------------------------------------------------------
     # Protection indicator
     # ------------------------------------------------------------------
 
-    _PROTECTION_STYLE = (
-        f"QGroupBox {{ border: 2px solid {COLOR_RED}; }}"
-        f"QGroupBox::title {{ color: {COLOR_RED}; }}"
-    )
+    def _protection_style(self) -> str:
+        """A red frame and title. A frame of a style sheet takes the room the
+        title has from the frame of the system: the title would lie on the
+        readings, and the panel would grow lower by a line."""
+        title = self.fontMetrics().height()
+        return (
+            f"QGroupBox {{ border: {_FRAME_PX}px solid {COLOR_RED};"
+            f" margin-top: {title // 2}px; padding-top: {title - title // 2 - _FRAME_PX}px; }}"
+            f"QGroupBox::title {{ color: {COLOR_RED}; subcontrol-origin: margin;"
+            f" left: {_TITLE_INDENT_PX}px; background: palette(window); }}"
+        )
 
-    def show_protection(self, param: str = "") -> None:
+    def show_protection(self) -> None:
         """Activate red protection indicator on the panel."""
-        title = self.title()
-        tag = f" {t('live.Protection_tag')}"
-        if tag not in title:
-            self.setTitle(title + tag)
         self._has_protection = True
-        self.setStyleSheet(self._PROTECTION_STYLE)
+        self._retitle()
+        self.setStyleSheet(self._protection_style())
 
     def clear_protection(self) -> None:
         """Remove protection indicator."""
-        title = self.title()
-        tag = f" {t('live.Protection_tag')}"
-        if tag in title:
-            self.setTitle(title.replace(tag, ""))
         self._has_protection = False
+        self._retitle()
         if not self._has_hw_error:
             self.setStyleSheet("")
+
+    def _retitle(self) -> None:
+        """The name of the panel and what there is to say of its readings."""
+        tags = [t("live.Protection_tag")] if self._has_protection else []
+        if self._old_tag:
+            tags.append(self._old_tag)
+        self.setTitle(" ".join([self._own_title, *tags]))
+
+    # ------------------------------------------------------------------
+    # Readings of this moment and the last ones there were
+    # ------------------------------------------------------------------
+
+    def readings_are_old(self, tag: str) -> None:
+        """The tester does not answer, or the port is closed: what stands on
+        the panel is the last that was read, and the voltages may be others
+        by now. The figures go grey, the title says why (``tag``), and no
+        "OK" stands beside them. An error that was read stays: nobody has
+        said it is over."""
+        self._old_tag = tag
+        self._retitle()
+        self.setToolTip(t("live.old_readings_tooltip"))
+        for label in self._readings:
+            label.setStyleSheet(OLD_READING_STYLE)
+        if not self._has_hw_error:
+            self._say_no_word_of_errors()
+
+    def _read_now(self, *labels: QLabel) -> None:
+        """The tester answered with these readings."""
+        for label in labels:
+            label.setStyleSheet("")
+        if self._old_tag:
+            self._old_tag = ""
+            self._retitle()
+            self.setToolTip("")
+        if not self._has_hw_error:
+            self._say_no_error()
+
+    def _say_no_word_of_errors(self) -> None:
+        self.lbl_err.setText(NO_VALUE)
+        self.lbl_err.setStyleSheet("")
+        self.lbl_err.setToolTip(t("live.err_unknown_tooltip"))
+
+    def _say_no_error(self) -> None:
+        self.lbl_err.setText(t("live.err_ok"))
+        self.lbl_err.setStyleSheet(_ERR_OK_STYLE)
+        self.lbl_err.setToolTip(t("live.err_ok_tooltip"))

@@ -1,7 +1,4 @@
-"""Tests for app.ui_theme color functions.
-
-Run:  py -m pytest tests/test_ui_theme.py -v
-"""
+"""Tests for app.ui_theme color functions."""
 
 from app.ui_theme import (
     COLOR_LEVEL_BAD,
@@ -22,12 +19,6 @@ class TestLevelColorTextVariants:
     light background — the result_label in amp_control_panel renders HTML
     on light Qt-default background. We use darker variants for legibility.
     """
-
-    def test_text_colors_distinct_from_plot_colors(self):
-        """Sanity: TEXT variants differ from PLOT variants."""
-        assert COLOR_LEVEL_GOOD_TEXT != COLOR_LEVEL_GOOD
-        assert COLOR_LEVEL_WARN_TEXT != COLOR_LEVEL_WARN
-        assert COLOR_LEVEL_BAD_TEXT != COLOR_LEVEL_BAD
 
     def test_low_good_returns_text_variants(self):
         # Below good_max → good

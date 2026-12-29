@@ -16,18 +16,16 @@ Pins:
 
 from __future__ import annotations
 
-import os
-import sys
-from pathlib import Path
-from typing import Dict, List, Optional
-from unittest.mock import MagicMock
+from typing import Dict, List
 
 import pytest
 
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-
-from lm19.amplifier import composite_characteristic, fold_pp_composite
+from lm19.amplifier import (
+    build_stage_load_line,
+    composite_characteristic,
+    fold_pp_composite,
+    stage_composite,
+)
 from lm19.amplifier.constants import (
     CIRCUIT_PP,
     CIRCUIT_SE,
@@ -35,16 +33,11 @@ from lm19.amplifier.constants import (
 )
 from lm19.amp_engine import AmplifierEngine, AmpParams, WorkingLineView
 from lm19.plot_style import COLOR_PP_COMPOSITE
+from tests._plots import line_renderer, live_line, texts_on
 
 pytestmark = [pytest.mark.smoke_analysis]
 
 BIAS = -10.0
-
-
-@pytest.fixture(scope="module")
-def qapp():
-    from PySide6.QtWidgets import QApplication
-    return QApplication.instance() or QApplication([])
 
 
 # ── Module local helpers ──
@@ -169,44 +162,46 @@ class TestEngineCompositeInView:
             view = eng.analyze(params).working_line
         else:
             view = eng.compute_working_line(params)
-        # At ug1=-4 the mirror point is -16: A gives 0.625·4=2.5 mA,
-        # tube B at half current gives 1.25 — matched would show 2.5.
+        line = build_stage_load_line(CIRCUIT_PP, 250.0, 8.0, ra_dc=0.1)
+        points_a = [p for p in pts if p["series_id"] == 0]
+        points_b = [p for p in pts if p["series_id"] == 2]
+        assert view.pp_composite == stage_composite(
+            points_a, points_b, line, ug1_bias=BIAS, half_swing=params.half_swing)
+        # tube B at half the current: the pair is not the matched one
+        matched = stage_composite(points_a, None, line, ug1_bias=BIAS)
         row = min(view.pp_composite, key=lambda p: abs(p["ug1"] + 4.0))
-        assert row["ia_b"] == pytest.approx(1.25, rel=1e-3)
-        assert row["ia_composite"] == pytest.approx(
-            row["ia_a"] - 1.25, rel=1e-3)
+        twin = min(matched, key=lambda p: abs(p["ug1"] + 4.0))
+        assert row["ia_b"] < 0.7 * twin["ia_b"]
+        # (what the winding carries at rest goes past the load)
+        rest = min(view.pp_composite, key=lambda p: abs(p["ug1"] - BIAS))
+        assert rest["ia_composite"] == pytest.approx(0.0, abs=0.1)
+        past_it = rest["ia_a"] - rest["ia_b"] - rest["ia_composite"]
+        assert past_it > 1.0
+        assert row["ia_composite"] == pytest.approx(row["ia_a"] - row["ia_b"] - past_it, abs=1e-6)
 
     def test_composite_matches_pure_function(self):
-        """The view carries EXACTLY composite_characteristic at Ua=Ub —
-        not some other slice (ua_ref swap would shift values)."""
+        """The view carries EXACTLY the composite of the stage — the
+        pair solved on its measured curves, on the load line of the
+        analysis — not the curves read at the supply voltage."""
         pts = _linear_points()
         eng = _make_engine(pts)
         view = eng.compute_working_line(_pp_params())
-        expected = composite_characteristic(
-            pts, None, ug1_bias=BIAS, ug2_filter=None, ua_ref=250.0)
+        line = build_stage_load_line(CIRCUIT_PP, 250.0, 8.0, ra_dc=0.1)
+        expected = stage_composite(pts, None, line, ug1_bias=BIAS)
         assert view.pp_composite == expected
+        at_supply = composite_characteristic(
+            pts, None, ug1_bias=BIAS, ug2_filter=None, ua_ref=250.0)
+        assert view.pp_composite != at_supply
+        # these tubes lose current with their anode voltage: read at the
+        # supply the pair shows more than it delivers
+        row = min(expected, key=lambda p: abs(p["ug1"] + 4.0))
+        quick = min(at_supply, key=lambda p: abs(p["ug1"] + 4.0))
+        assert quick["ia_composite"] > 1.05 * row["ia_composite"] > 0.0
 
 
 # ======================================================================
 # 4. Rendering on the Transfer plot
 # ======================================================================
-
-
-def _make_renderer():
-    import pyqtgraph as pg
-
-    from app.plotting import PlotRenderer
-
-    r = PlotRenderer(
-        plot=pg.PlotWidget(),
-        contour_plot=pg.PlotWidget(),
-        contour_image=pg.ImageItem(),
-        transfer_plot=pg.PlotWidget(),
-        curves_plot=pg.PlotWidget(),
-    )
-    r.is_triode = True
-    r.track_sids = set()
-    return r
 
 
 def _composite_pens(plot):
@@ -239,27 +234,24 @@ def _feed_composite(r):
 class TestCompositeRendering:
 
     def test_transfer_draws_solid_dashed_and_label(self):
-        r = _make_renderer()
+        r = line_renderer()
         _feed_composite(r)
-        r.render_curves(_linear_points(), y_param="Ia", x_param="Ug1",
-                        target_plot=r.transfer_plot)
+        r.render_transfer(_linear_points())
         solid, dashed = _composite_pens(r.transfer_plot)
         assert solid and dashed, "composite branches missing"
-        texts = [lbl.textItem.toPlainText() for lbl in r._transfer_labels
-                 if hasattr(lbl, "textItem")]
+        texts = [lbl.textItem.toPlainText() for lbl in texts_on(r.transfer_plot)]
         assert any("PP" in tx for tx in texts), texts
 
     def test_no_composite_without_data(self):
-        r = _make_renderer()
-        r.render_curves(_linear_points(), y_param="Ia", x_param="Ug1",
-                        target_plot=r.transfer_plot)
+        r = line_renderer()
+        r.render_transfer(_linear_points())
         solid, dashed = _composite_pens(r.transfer_plot)
         assert not solid and not dashed
 
     def test_gate_only_ia_vs_ug1(self):
         """Composite is a Ug1-domain object: Ia(Ua) and Gm views must
         not draw it."""
-        r = _make_renderer()
+        r = line_renderer()
         _feed_composite(r)
         r.render_curves(_linear_points(), y_param="Ia", x_param="Ua")
         solid, dashed = _composite_pens(r.curves_plot)
@@ -271,7 +263,7 @@ class TestCompositeRendering:
     def test_curves_tab_ia_vs_ug1_also_draws(self):
         """Twin target: the Curves tab shows the same overlay set as
         Transfer for Ia(Ug1) (consistency with the load-line overlay)."""
-        r = _make_renderer()
+        r = line_renderer()
         _feed_composite(r)
         r.render_curves(_linear_points(), y_param="Ia", x_param="Ug1")
         solid, dashed = _composite_pens(r.curves_plot)
@@ -280,22 +272,22 @@ class TestCompositeRendering:
     def test_ua_filter_does_not_hide_composite(self):
         """Negative space: the composite is not a Ua slice — filters
         must leave it alone."""
-        r = _make_renderer()
+        r = line_renderer()
         _feed_composite(r)
-        r.render_curves(_linear_points(), y_param="Ia", x_param="Ug1",
-                        target_plot=r.transfer_plot)
+        r.render_transfer(_linear_points())
         r.set_transfer_ua_visibility([100.0], r.ua_cluster_thr)
         solid, dashed = _composite_pens(r.transfer_plot)
+        assert solid and dashed
         assert all(it.isVisible() for it in solid + dashed)
 
     def test_folded_branches_positive_ia(self):
         """Everything drawn sits in the visible quadrant (Y ≥ 0)."""
         import numpy as np
-        r = _make_renderer()
+        r = line_renderer()
         _feed_composite(r)
-        r.render_curves(_linear_points(), y_param="Ia", x_param="Ug1",
-                        target_plot=r.transfer_plot)
+        r.render_transfer(_linear_points())
         solid, dashed = _composite_pens(r.transfer_plot)
+        assert solid and dashed
         for it in solid + dashed:
             _, ys = it.getData()
             assert np.nanmin(ys) >= -1e-9
@@ -309,15 +301,9 @@ class TestCompositeRendering:
 @pytest.mark.usefixtures("qapp")
 class TestControllerFeed:
 
-    def _controller(self, r):
-        from app.working_line import WorkingLineController
-        return WorkingLineController(
-            plot=r.plot, engine=MagicMock(),
-            get_params=lambda: None, renderer=r)
-
     def test_feed_sets_and_none_resets(self):
-        r = _make_renderer()
-        wl = self._controller(r)
+        r = line_renderer()
+        wl = live_line(r)
         comp = [{"ug1": BIAS, "ia_a": 1.0, "ia_b": 1.0,
                  "ia_composite": 0.0}]
         wl._feed_legacy(WorkingLineView(circuit=CIRCUIT_PP,
@@ -328,8 +314,8 @@ class TestControllerFeed:
 
     def test_se_view_clears_previous_pp(self):
         """PP → SE switch must not leave a stale composite behind."""
-        r = _make_renderer()
-        wl = self._controller(r)
+        r = line_renderer()
+        wl = live_line(r)
         wl._feed_legacy(WorkingLineView(
             circuit=CIRCUIT_PP,
             pp_composite=[{"ug1": BIAS, "ia_a": 1.0, "ia_b": 1.0,

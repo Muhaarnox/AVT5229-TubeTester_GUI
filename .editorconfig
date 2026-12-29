@@ -1,4 +1,4 @@
-# Editor-side mirror of tests/test_code_quality.py::TestLineEndings.
+# Line endings and encodings of this project, for the editor.
 #
 # Authored text is LF with a final newline. Formats whose bytes belong to a
 # third party, to a spreadsheet importer or to an EDA toolchain are left
@@ -33,12 +33,12 @@ end_of_line = unset
 insert_final_newline = unset
 
 # Downloaded originals and third-party sample data.
-[lm19_app/tests/spice_test_data/raw/**]
+[tests/spice_test_data/raw/**]
 charset = unset
 end_of_line = unset
 insert_final_newline = unset
 
-[lm19_app/external_sources/{theory,spice_models,lamp_datasheets,optimization,data}/**]
+[external_sources/lamp_datasheets/**]
 charset = unset
 end_of_line = unset
 insert_final_newline = unset

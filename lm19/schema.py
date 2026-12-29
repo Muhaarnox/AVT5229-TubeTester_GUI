@@ -7,19 +7,11 @@ or silently mis-loading them is a real risk:
 - ``health_measurements/<lamp_type>/*.json`` — saved Health tests
 - arbitrary settings files (Save / Load Settings dialog)
 
-Each save now embeds ``_schema_version: <int>``. Each load reads it and
-warns when the file is newer than the current app (forward-compat hint).
-Files written before this change have no version field; they are treated
-as ``v0`` and load unchanged — no migration is needed yet.
-
-When a real format change lands, the migration ladder grows here:
-
-    _MEASUREMENT_MIGRATIONS = {
-        0: lambda d: ...,   # v0 -> v1
-    }
-
-and ``_check_schema_version`` will route through it. Today the dict is
-empty by design — no migrations to invent in advance.
+Each save embeds ``_schema_version: <int>``. Each load reads it and warns
+when the file is newer than the program. A file without the field is older
+than the field itself: it counts as ``v0`` and loads as it is, for nothing in
+it has to be converted. A format that cannot be read by its ``.get`` defaults
+raises its version here, and its loader converts what is older.
 """
 
 from __future__ import annotations
@@ -40,6 +32,9 @@ MEASUREMENT_SCHEMA_VERSION = 1
 HEALTH_MEASUREMENT_SCHEMA_VERSION = 1
 SETTINGS_SCHEMA_VERSION = 1
 
+
+# The field of a file its version stands in.
+SCHEMA_VERSION_KEY = "_schema_version"
 
 # ── Sentinel for files written before versioning was introduced ──────
 
@@ -62,7 +57,7 @@ def _check_schema_version(
     surfaces the situation in the log so a user reporting a bug after
     upgrading the app and downgrading later sees why fields are missing.
     """
-    raw = data.get("_schema_version", _PRE_VERSIONING)
+    raw = data.get(SCHEMA_VERSION_KEY, _PRE_VERSIONING)
     try:
         version = int(raw)
     except (TypeError, ValueError):
@@ -88,5 +83,5 @@ def stamp_schema_version(data: Dict, version: int) -> Dict:
     Returns the same dict for convenient chaining. Idempotent: if the
     field is already present, it is overwritten with the supplied value.
     """
-    data["_schema_version"] = int(version)
+    data[SCHEMA_VERSION_KEY] = int(version)
     return data

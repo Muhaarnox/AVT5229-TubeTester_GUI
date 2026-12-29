@@ -21,16 +21,25 @@ from typing import List
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from lm19.amplifier import (
-    PushPullLoadLine,
-    UltralinearModelWrapper,
+    StageCoupling,
+    build_stage_load_line,
     compute_distortion_chebyshev_pp_model,
     compute_distortion_dft_pp,
+    wrap_model_for_stage,
 )
+from lm19.amplifier.constants import CIRCUIT_PP
 from lm19.tube_sim import quick_pentode
 
 # Mirrors tests/test_ul_chebyshev_model.py pins
 THD_REL_TOL = 0.02
 POUT_REL_TOL = 0.01
+
+# The stage of the table: screens on a supply of their own, below the
+# anode supply — the tap law pivots on the anode supply.
+UB_V = 300.0
+UG2_V = 250.0
+RAA_KOHM = 8.0
+RA_DC_KOHM = 0.1
 
 TAPS = (0.0, 0.2, 0.43, 1.0)
 BIASES = (-9.0, -11.0, -13.0)
@@ -42,7 +51,7 @@ def main() -> int:
     # Windows console defaults to cp1251 — the table uses Δ/×.
     sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8")
     model, _ = quick_pentode("EL84")
-    ll = PushPullLoadLine(300.0, 8.0)
+    ll = build_stage_load_line(CIRCUIT_PP, UB_V, RAA_KOHM, ra_dc=RA_DC_KOHM)
 
     rows: List[str] = []
     failures = 0
@@ -51,19 +60,20 @@ def main() -> int:
     n_evals = 0
 
     for tap in TAPS:
-        m = (UltralinearModelWrapper(model, ug2_nom=250.0, tap=tap)
-             if tap > 0 else model)
+        # the same assembly the engine and the optimizer use
+        m = wrap_model_for_stage(model, StageCoupling(screen_tap=tap),
+                                 ub=UB_V, ug2_supply=UG2_V)
         for bias in BIASES:
             for swing in SWINGS:
                 t0 = time.perf_counter()
                 for _ in range(N_TIMING_REPEATS):
                     cheb = compute_distortion_chebyshev_pp_model(
-                        m, ll, bias, half_swing=swing, ug2=250.0)
+                        m, ll, bias, half_swing=swing, ug2=UG2_V)
                 t_cheb = (time.perf_counter() - t0) / N_TIMING_REPEATS
                 t0 = time.perf_counter()
                 for _ in range(N_TIMING_REPEATS):
                     dft = compute_distortion_dft_pp(
-                        m, ll, bias, half_swing=swing, ug2=250.0)
+                        m, ll, bias, half_swing=swing, ug2=UG2_V)
                 t_dft = (time.perf_counter() - t0) / N_TIMING_REPEATS
                 if cheb is None or dft is None:
                     rows.append(

@@ -16,13 +16,11 @@ dynamic AC-reach ceiling, fundamental-power / average-Pa fields.
 
 from __future__ import annotations
 
-import os
-import sys
+from typing import Any, Dict
 
 import numpy as np
 import pytest
-
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+from scipy.optimize import brentq
 
 from lm19.amplifier import (
     PushPullLoadLine,
@@ -33,8 +31,11 @@ from lm19.amplifier import (
     find_intersections_model,
     pp_distortion,
 )
-from lm19.amplifier.distortion import _build_transfer_curve
+from lm19.amplifier.pair_composite import _build_transfer_curve
+from lm19.tube_model_base import model_ia_array
 from lm19.tube_sim import load_model, quick_triode
+
+from tests._fixtures import stage_of
 
 # ── module local constants ──
 _UB = 250.0
@@ -42,6 +43,8 @@ _UB = 250.0
 # average over Ua 0..300 gives 15 mA, Ia(250) gives 25 mA: cleanly separates
 # the two definitions.
 _SLOPE_MA_PER_V = 0.1
+# samples of a period in the pair worked out by hand
+_PERIOD = 256
 
 
 def _ua_dependent_points() -> list:
@@ -70,19 +73,34 @@ class TestTransferAtSupply:
     def test_pp_iq_matches_true_supply_current_triode(self) -> None:
         """End-to-end: pp_distortion's iq_per_tube == Ia(Ub, bias) from
         the raw 12AU7 curves. The averaged definition gave ~0.41× of it —
-        understating Pa = Ub·Iq by ~2.4× (the audit's flagged bias)."""
+        understating Pa = Ub·Iq by ~2.4×."""
         _, pts = quick_triode("12AU7")
-        ll = PushPullLoadLine(ub=_UB, ra_aa=8.0)
-        d = pp_distortion(pts, ll, ug1_bias=-10.0, half_swing=5.0)
-        assert d is not None
         lv: dict = {}
         for p in pts:
             lv.setdefault(round(p["ug1"], 1), []).append((p["ua"], p["ia"]))
         curve = sorted(lv[-10.0])
-        true_iq = float(np.interp(
-            _UB, [a for a, _ in curve], [b for _, b in curve]))
+
+        def on_curve(ua: float) -> float:
+            return float(np.interp(
+                ua, [a for a, _ in curve], [b for _, b in curve]))
+
+        # a winding without resistance: the tube rests at the supply
+        ll = PushPullLoadLine(ub=_UB, ra_aa=8.0, ra_dc=0.0)
+        d = pp_distortion(pts, ll, ug1_bias=-10.0, half_swing=5.0)
+        assert d is not None
+        true_iq = on_curve(_UB)
         assert d["iq_per_tube"] == pytest.approx(true_iq, rel=1e-6)
         assert true_iq > 5.0                    # sanity: tube conducts
+
+        # with resistance it rests where the curve meets the DC line —
+        # below the supply by what the rest current drops
+        ra_dc = 1.0
+        wound = pp_distortion(
+            pts, PushPullLoadLine(ub=_UB, ra_aa=8.0, ra_dc=ra_dc),
+            ug1_bias=-10.0, half_swing=5.0)
+        iq = wound["iq_per_tube"]
+        assert iq == pytest.approx(on_curve(_UB - iq * ra_dc), rel=1e-6)
+        assert true_iq - iq > 0.3
 
 
 class TestDynamicAcReach:
@@ -107,56 +125,66 @@ class TestDynamicAcReach:
         assert all(p["ua"] <= 400.0 for p in isects)
 
 
+def _pair_by_hand(model: Any, line: PushPullLoadLine, bias: float, swing: float,
+                  ug2: float) -> Dict[str, float]:
+    """Two equal tubes on the two halves of a winding, sample by sample. The
+    voltage on a half is the one at which the load takes the difference of
+    their currents; it is found by halving the interval, the difference
+    falling as the voltage grows."""
+    phase = 2.0 * np.pi * np.arange(_PERIOD) / _PERIOD
+    grid = swing * np.cos(phase)
+    iq = brentq(lambda i: model.ia(line.ub - line.ra_dc * i, bias, ug2) - i, 0.0, 500.0)
+    rest = line.ub - line.ra_dc * iq
+    low, high = np.full(_PERIOD, -rest), np.full(_PERIOD, rest)
+    for _ in range(60):
+        half = (low + high) / 2.0
+        ia_a = model_ia_array(model, rest - half, bias + grid, ug2)
+        ia_b = model_ia_array(model, rest + half, bias - grid, ug2)
+        more = line.ra_per_tube * (ia_a - ia_b) > half
+        low, high = np.where(more, half, low), np.where(more, high, half)
+    load = half / line.ra_per_tube
+    first = 2.0 * abs(np.fft.rfft(load)[1]) / _PERIOD
+    return {
+        "iq_per_tube": iq,
+        "pout_mw": float((load.max() - load.min()) ** 2 * line.ra_per_tube / 8.0),
+        "pout_fund_mw": float(first ** 2 * line.ra_per_tube / 2.0),
+        "pa_avg_mw": float(((rest - half) * ia_a).mean()),
+    }
+
+
 class TestFundamentalAndAvgPaFields:
-    def test_se_fund_matches_peak_power_for_clean_sine(self) -> None:
-        """Small swing → near-sinusoidal waveforms → the fundamental-only
-        power must agree with the peak-based estimate within a few %."""
+    """The power of the peaks and that of the fundamental. A stage driven
+    into compression flattens the tops of its wave, and the peaks tell less
+    than the fundamental, the figure other tools report."""
+
+    @pytest.mark.parametrize("bias, swing, flattened", [
+        (-7.0, 1.0, False), (-9.0, 8.0, True)])
+    def test_of_a_stage(self, bias: float, swing: float, flattened: bool) -> None:
         el84 = load_model("EL84")
-        ll = ResistiveLoadLine(300.0, 5.0)
-        d = compute_distortion_dft(
-            el84, ll, ug1_bias=-7.0, half_swing=1.0, ug2=250.0, ub=300.0)
-        assert d is not None
-        assert d["pout_fund_mw"] == pytest.approx(d["pout_mw"], rel=0.05)
+        dist = compute_distortion_dft(
+            el84, ResistiveLoadLine(300.0, 5.0), ug1_bias=bias, half_swing=swing,
+            ug2=250.0, ub=300.0)
+        wanted = stage_of(el84, 300.0, 5.0, bias, swing, ug2=250.0)
+        for key in ("pout_mw", "pout_fund_mw"):
+            assert dist[key] == pytest.approx(wanted[key], rel=1e-3), key
+        assert (wanted["pout_fund_mw"] > 1.05 * wanted["pout_mw"]) is flattened
 
-    def test_se_fund_diverges_from_peak_under_distortion(self) -> None:
-        """Hard drive: compression flattens the waveform peaks, so the
-        peak-to-peak estimate UNDERSTATES the fundamental (probed ratio
-        1.39 at THD 20%). The two must diverge measurably yet stay in a
-        physical band — that divergence is exactly why the field exists
-        (external references report the fundamental)."""
+    @pytest.mark.parametrize("bias, swing, flattened", [
+        (-9.0, 0.5, False), (-11.0, 9.0, True)], ids=["class A", "into class AB"])
+    def test_of_a_pair(self, bias: float, swing: float, flattened: bool) -> None:
         el84 = load_model("EL84")
-        ll = ResistiveLoadLine(300.0, 5.0)
-        d = compute_distortion_dft(
-            el84, ll, ug1_bias=-9.0, half_swing=8.0, ug2=250.0, ub=300.0)
-        assert d is not None
-        assert d["thd"] > 5.0                   # genuinely distorted
-        ratio = d["pout_fund_mw"] / d["pout_mw"]
-        assert 1.05 < ratio < 1.6, ratio
+        line = PushPullLoadLine(ub=300.0, ra_aa=8.0, ra_dc=0.1)
+        dist = compute_distortion_dft_pp(
+            el84, line, ug1_bias=bias, half_swing=swing, ug2=300.0)
+        wanted = _pair_by_hand(el84, line, bias, swing, 300.0)
+        for key, figure in wanted.items():
+            assert dist[key] == pytest.approx(figure, rel=2e-3), key
+        assert (wanted["pout_fund_mw"] > 1.05 * wanted["pout_mw"]) is flattened
 
-    def test_pp_fields_present_and_physical(self) -> None:
-        el84 = load_model("EL84")
-        ll = PushPullLoadLine(ub=300.0, ra_aa=8.0, ra_dc=0.1)
-        d = compute_distortion_dft_pp(
-            el84, ll, ug1_bias=-11.0, half_swing=9.0, ug2=300.0)
-        assert d is not None
-        # Compression → peak-based understates the fundamental (see the
-        # SE test above); probed PP ratio 1.22 at this operating point.
-        assert 0 < d["pout_fund_mw"] <= d["pout_mw"] * 1.4
-        # Per-tube dissipation under signal: positive and bounded by the
-        # supply × peak per-tube current (loose physical ceiling).
-        assert 0 < d["pa_avg_mw"] < 300.0 * (d["iq_per_tube"] + d["i_max"])
-
-    def test_pp_class_a_small_signal_pa_avg_near_quiescent(self) -> None:
-        """Class A, tiny swing: average dissipation ≈ Q dissipation
-        (Ub×Iq) — the defining property of class A."""
-        el84 = load_model("EL84")
-        ll = PushPullLoadLine(ub=300.0, ra_aa=8.0, ra_dc=0.1)
-        d = compute_distortion_dft_pp(
-            el84, ll, ug1_bias=-9.0, half_swing=0.5, ug2=300.0)
-        assert d is not None
-        pa_q = 300.0 * d["iq_per_tube"]
-        assert d["pa_avg_mw"] == pytest.approx(pa_q, rel=0.05)
-
-
-if __name__ == "__main__":
-    pytest.main([__file__, "-v"])
+    def test_a_pair_hardly_driven_takes_what_it_takes_at_rest(self) -> None:
+        """Class A: the dissipation under a tiny swing is that of the rest
+        point, the supply times the current."""
+        dist = compute_distortion_dft_pp(
+            load_model("EL84"), PushPullLoadLine(ub=300.0, ra_aa=8.0, ra_dc=0.1),
+            ug1_bias=-9.0, half_swing=0.5, ug2=300.0)
+        assert dist["pa_avg_mw"] == pytest.approx(300.0 * dist["iq_per_tube"], rel=0.05)

@@ -10,7 +10,6 @@ Measures wall-clock on a real scan (offscreen Qt):
 
 Run (manually, wall-clock — NOT part of the suite):
     py tools/working_line_bench.py
-Results are recorded in docs/WORKING_LINE_PLAN.md (measure-first).
 """
 from __future__ import annotations
 
@@ -24,6 +23,8 @@ from pathlib import Path
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from lm19.amplifier.constants import CIRCUIT_PP, HD_METHOD_5POINT, HD_METHOD_CHEBYSHEV
+from lm19.constants import TOPOLOGY_PENTODE
 
 REPEAT_RENDER = 20
 REPEAT_LAYER = 50
@@ -53,6 +54,7 @@ def main() -> None:
     i18n_setup.setup("en")
     _app = QApplication.instance() or QApplication([])
 
+    from app.plotting.line_plot import SeriesShown
     from app.plotting.renderer import PlotRenderer
 
     plot = pg.PlotWidget()
@@ -62,11 +64,9 @@ def main() -> None:
     ll_dict = {"ub": 250.0, "ra": 5.0, "ug1_0": -7.0, "half_swing": 3.0,
                "ug2_filter": 250.0}
 
-    # 1) full render (informational; the line was removed from the
-    #    renderer — the 446 ms baseline with line is recorded in the plan)
+    # 1) full render (informational: the line is not drawn by the renderer)
     def full_render():
-        renderer.render_plot_2d(points, ug2_mode_series=False,
-                                series_labels={}, legend_hidden=True)
+        renderer.render_plot_2d(points, SeriesShown(families=False, legend_hidden=True))
     med, mx = _t(full_render, REPEAT_RENDER)
     print(f"1) FULL render_plot_2d (no line now) median {med:7.1f} ms   max {mx:7.1f} ms")
 
@@ -78,7 +78,7 @@ def main() -> None:
     engine.set_data(points, series_labels={}, srk=None, is_triode=False)
     state = {"p": AmpParams(ub=250.0, ra=5.0, ug1_bias=-10.0,
                             half_swing=1.0, ug2_filter=250.0,
-                            hd_method="5point")}
+                            hd_method=HD_METHOD_5POINT)}
     ctrl = WorkingLineController(plot, engine, lambda: state["p"])
     ctrl.set_visible(True)
 
@@ -90,12 +90,12 @@ def main() -> None:
     for label, mk in (
         ("SE 5-point", lambda: AmpParams(ub=250.0, ra=5.0, ug1_bias=-10.0,
                                          half_swing=1.0, ug2_filter=250.0,
-                                         hd_method="5point")),
-        ("PP Chebyshev", lambda: AmpParams(ub=250.0, circuit="pp",
+                                         hd_method=HD_METHOD_5POINT)),
+        ("PP Chebyshev", lambda: AmpParams(ub=250.0, circuit=CIRCUIT_PP,
                                            pp_raa=8.0, ug1_bias=-10.0,
                                            half_swing=1.5,
                                            ug2_filter=250.0,
-                                           hd_method="chebyshev")),
+                                           hd_method=HD_METHOD_CHEBYSHEV)),
     ):
         params = mk()
         med, mx = _t(lambda: tick(params), REPEAT_LAYER)
@@ -106,9 +106,9 @@ def main() -> None:
         from lm19.tube_sim import quick_pentode
         model_ul, _ = quick_pentode("EL84")
         engine._series_models = {0: model_ul}
-        p_ul = AmpParams(ub=300.0, circuit="pp", pp_raa=8.0,
+        p_ul = AmpParams(ub=300.0, circuit=CIRCUIT_PP, pp_raa=8.0,
                          ug1_bias=-7.0, half_swing=3.0, ug2_filter=250.0,
-                         hd_method="chebyshev", ul_tap=0.35, series_id=0)
+                         hd_method=HD_METHOD_CHEBYSHEV, ul_tap=0.35, series_id=0)
         med, mx = _t(lambda: tick(p_ul), REPEAT_LAYER)
         print(f"2) CONTROLLER tick [PP UL35 cheb ]    median {med:7.1f} ms   max {mx:7.1f} ms")
     except Exception as exc:  # bench-only
@@ -148,7 +148,7 @@ def main() -> None:
     try:
         from lm19.tube_sim import fit_koren
         t0 = time.perf_counter()
-        fit = fit_koren(points, data.get("topology", "pentode"))
+        fit = fit_koren(points, data.get("topology", TOPOLOGY_PENTODE))
         print(f"   (koren fit for DFT: {(time.perf_counter()-t0):.1f} s)")
         model = fit.model
         med, mx = _t(lambda: compute_distortion_dft(

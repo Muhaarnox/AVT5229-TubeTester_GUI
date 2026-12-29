@@ -9,10 +9,10 @@ import pytest
 from lm19.amplifier import (
     ResistiveLoadLine,
     compute_distortion,
-    compute_distortion_chebyshev,
     compute_stage_params,
     find_intersections,
 )
+from lm19.amplifier.constants import MIN_CURVES_IN_SWING
 from lm19.constants import (
     TOPOLOGY_PENTODE,
 )
@@ -20,20 +20,19 @@ from lm19.constants import (
 
 DATA_DIR = Path(__file__).resolve().parent / "spice_test_data" / "converted"
 
-MINIMAL_DATASETS = [
-    "triode_ecc82_datasheet.json",
-    "triode_12AX7AMitch_tuparam.json",
-    "pentode_EL34_tuparam.json",
-    "pentode_6F5P_P_nexttube.json",
-    "triode_EL34_curvetracedata.json",
-    "triode_ECC88_curvetracedata.json",
-]
-
-EXTENDED_DATASETS = [
-    "triode_300B_curvetracedata.json",
-    "triode_6N13S_nexttube.json",
-    "triode_6E5P_curvetracedata.json",
-    "pentode_KT88_tuparam.json",
+# The sets; and, where the slopes of the tube cannot be read at the rest point
+# of the stage below, why.
+DATASETS = [
+    ("triode_ecc82_datasheet.json", ""),
+    ("triode_12AX7AMitch_tuparam.json", "fewer than two curves reach its anode voltage"),
+    ("pentode_EL34_tuparam.json", "one to three readings a curve, of two screen voltages"),
+    ("pentode_6F5P_P_nexttube.json", ""),
+    ("triode_EL34_curvetracedata.json", "cut off"),
+    ("triode_ECC88_curvetracedata.json", ""),
+    ("triode_300B_curvetracedata.json", ""),
+    ("triode_6N13S_nexttube.json", ""),
+    ("triode_6E5P_curvetracedata.json", ""),
+    ("pentode_KT88_tuparam.json", "one to three readings a curve, of four screen voltages"),
 ]
 
 FIXED_WORKING_POINTS = [
@@ -97,8 +96,17 @@ def test_fixed_reference_operating_points(name: str, ub: float, ra: float, ug2_f
     _assert_physical(dist, ll.ub)
 
 
-@pytest.mark.parametrize("name", MINIMAL_DATASETS)
-def test_minimal_spice_datasets_are_physically_plausible(name: str):
+def _the_window_holds_levels(isects, bias: float, half_swing: float) -> bool:
+    """What a swing needs for a figure: as many levels within it as the
+    method takes (``MIN_CURVES_IN_SWING``), one of them inside it."""
+    levels = {round(p["ug1"], 3) for p in isects}
+    within = [u for u in levels if bias - half_swing - 1e-6 <= u <= bias + half_swing + 1e-6]
+    inside = [u for u in within if bias - half_swing + 1e-6 < u < bias + half_swing - 1e-6]
+    return len(within) >= MIN_CURVES_IN_SWING and bool(inside)
+
+
+@pytest.mark.parametrize("name, no_slopes", DATASETS, ids=[name for name, _why in DATASETS])
+def test_spice_datasets_are_physically_plausible(name: str, no_slopes: str):
     data = _load(name)
     points = data.get("points", [])
     assert points, f"{name}: no points"
@@ -107,52 +115,22 @@ def test_minimal_spice_datasets_are_physically_plausible(name: str):
     ll, isects = _try_find_working_setup(points, ug2)
     assert ll is not None, f"{name}: failed to find load-line with intersections"
 
-    # Some SPICE reference datasets are too sparse (≤3 intersections on the
-    # auto-found load-line) for harmonic analysis. For those, the load-line and
-    # intersection extraction ARE validated above (assert ll is not None); the
-    # distortion physics is not — but instead of a silent skip we assert the
-    # two methods are *consistent* (when 5-point declines, Chebyshev declines
-    # too — no method silently returns garbage). When 5-point does produce a
-    # result, it is validated as physical.
     dist_auto = compute_distortion(isects, ug1_bias=None, half_swing=None)
-    if dist_auto is None:
-        assert compute_distortion_chebyshev(isects, ug1_bias=None, half_swing=None) is None, \
-            f"{name}: 5-point rejected sparse data but Chebyshev returned a result"
-        return
+    assert dist_auto is not None, f"{name}: the widest swing gave no figure"
     _assert_physical(dist_auto, ll.ub)
 
+    # a swing of 3 V, held to the widest one, gives a figure exactly when
+    # its window holds enough levels with one inside
     dist_manual = compute_distortion(isects, ug1_bias=dist_auto["ug1_0"], half_swing=3.0)
+    assert (dist_manual is not None) == _the_window_holds_levels(
+        isects, dist_auto["ug1_0"], min(3.0, dist_auto["half_swing"])), name
     if dist_manual is not None:
         _assert_physical(dist_manual, ll.ub)
 
     stage = compute_stage_params(isects, ll, ug1_bias=dist_auto["ug1_0"], srk=None, points=points)
+    assert (stage is None) == bool(no_slopes), name
     if stage is not None:
-        assert stage["gain"] >= 0.0
-        assert stage["zout"] >= 0.0
-        # Anti-regression limit for obvious outlier spikes.
-        assert stage["gain"] < 200.0
-
-
-@pytest.mark.parametrize("name", EXTENDED_DATASETS)
-def test_extended_spice_datasets_are_physically_plausible(name: str):
-    data = _load(name)
-    points = data.get("points", [])
-    assert points, f"{name}: no points"
-
-    ug2 = _dominant_ug2(points) if data.get("topology") == TOPOLOGY_PENTODE else None
-    ll, isects = _try_find_working_setup(points, ug2)
-    assert ll is not None, f"{name}: failed to find load-line with intersections"
-
-    # See test_minimal: consistent sparse-data handling instead of a silent
-    # skip — when 5-point declines, Chebyshev must decline too.
-    dist_auto = compute_distortion(isects, ug1_bias=None, half_swing=None)
-    if dist_auto is None:
-        assert compute_distortion_chebyshev(isects, ug1_bias=None, half_swing=None) is None, \
-            f"{name}: 5-point rejected sparse data but Chebyshev returned a result"
-        return
-    _assert_physical(dist_auto, ll.ub)
-
-    dist_manual = compute_distortion(isects, ug1_bias=dist_auto["ug1_0"], half_swing=3.0)
-    if dist_manual is not None:
-        _assert_physical(dist_manual, ll.ub)
-
+        # the load takes a part of the mu of the tube, and stands across
+        # its internal resistance
+        assert 0.0 < stage["gain"] < stage["mu"]
+        assert 0.0 < stage["zout"] < ll.ra

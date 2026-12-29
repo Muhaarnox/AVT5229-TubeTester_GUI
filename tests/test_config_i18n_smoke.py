@@ -2,14 +2,11 @@
 
 import json
 import re
-import sys
 from pathlib import Path
 
 import pytest
 
 from i18n_setup import available_locales
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from i18n_setup import setup, t
 from lm19.app_config import load_app_config
@@ -75,12 +72,13 @@ def test_no_bare_interpolation_vars(locale_path: Path):
 
 
 @pytest.mark.smoke
-@pytest.mark.parametrize("locale_path", _locale_files(), ids=lambda p: p.stem)
+@pytest.mark.parametrize(
+    "locale_path",
+    [path for path in _locale_files() if path.name != "en.json"],
+    ids=lambda p: p.stem)
 def test_locales_have_same_keys(locale_path: Path):
     """Every locale file must have the same set of keys as en.json."""
     en_path = _LOCALES_DIR / "en.json"
-    if locale_path == en_path:
-        pytest.skip("reference locale")
     en_keys = set(_flatten(json.loads(en_path.read_text(encoding="utf-8"))).keys())
     other_keys = set(_flatten(json.loads(locale_path.read_text(encoding="utf-8"))).keys())
     missing = en_keys - other_keys
@@ -93,22 +91,24 @@ def test_locales_have_same_keys(locale_path: Path):
     assert not msgs, "\n".join(msgs)
 
 
-@pytest.mark.smoke
+# Texts of three words and more that read alike in another language: names
+# and terms that are not translated.
+_TERMS = frozenset({
+    "tubes.caps_triode", "amp.pareto_title", "msg.Max_Pout", "msg.Min_THD"})
+
+
+def _words(text: str) -> list:
+    return re.findall(r"[A-Za-z]{3,}", re.sub(r"%\{\w+\}|<[^>]+>", " ", text))
+
+
 @pytest.mark.parametrize("locale_path", _locale_files(), ids=lambda p: p.stem)
-def test_interpolation_vars_consistent(locale_path: Path):
-    """Each key must have the same %{var} placeholders across all locales."""
-    en_path = _LOCALES_DIR / "en.json"
-    if locale_path == en_path:
-        pytest.skip("reference locale")
-    var_re = re.compile(r"%\{([a-z_]+)\}")
-    en_flat = _flatten(json.loads(en_path.read_text(encoding="utf-8")))
-    other_flat = _flatten(json.loads(locale_path.read_text(encoding="utf-8")))
-    bad = []
-    for key in sorted(set(en_flat) & set(other_flat)):
-        en_vars = set(var_re.findall(en_flat[key]))
-        other_vars = set(var_re.findall(other_flat[key]))
-        if en_vars != other_vars:
-            bad.append(f"  {key}: en={en_vars} {locale_path.stem}={other_vars}")
-    assert not bad, (
-        f"Mismatched interpolation vars in {locale_path.name}:\n" + "\n".join(bad)
-    )
+def test_every_text_is_written_and_translated(locale_path: Path):
+    """No text is empty, and no sentence of a translation is the English one
+    (a word or two may be a term)."""
+    english = _flatten(json.loads((_LOCALES_DIR / "en.json").read_text(encoding="utf-8")))
+    texts = _flatten(json.loads(locale_path.read_text(encoding="utf-8")))
+    assert [key for key, text in texts.items() if not text.strip()] == []
+    if locale_path.name != "en.json":
+        assert [key for key, text in texts.items()
+                if text == english.get(key) and len(_words(text)) >= 3
+                and key not in _TERMS] == []

@@ -1,7 +1,18 @@
-# LM19 Tube Tester GUI
+# AVT5229 Tube Tester GUI
 
 Python GUI application for the LM19 (AVT5229) vacuum tube tester.  
 Communicates with the device over COM port.
+
+The tester has to run the firmware from
+[AVT5229-Firmware](https://github.com/Muhaarnox/AVT5229-Firmware), 1.16.Y.12 or
+newer: the stock one takes no commands from a computer. Without a tester the
+application runs on a simulated one (port `SIM`).
+
+> **High voltage.** The tester puts up to 300 V on the tube, its socket and the
+> test leads. Keep your hands off them while a run goes on, and make sure that
+> the voltages are off before you change a tube or a wire: the program takes
+> them off after a run, but it cannot do that over a broken link. You use the
+> instrument and this program at your own risk.
 
 ![Measure tab — I-V curve family with load line](docs/images/screenMeasure.png)
 
@@ -33,6 +44,8 @@ The full breakdown follows.
 
 ## Features
 
+- **Works without hardware** — a built-in simulated tester on the `SIM` port, with any tube the reference has a model of in its socket, deliberate faults and a panel to drive it (`docs/SIMULATOR.md`)
+
 ### Measure Tab
 - **Automated scanning** — full parametric sweep of Ua, Ug1, Ug2 with configurable ranges and steps
 - **Two scan modes**: Sweep (independent Ug2) for pentodes/tetrodes and Track (Ug2 = Ua + offset) for triode connection
@@ -40,7 +53,7 @@ The full breakdown follows.
 - **Ia/Ig2 averaging** — configurable number of interleaved current readings per point (Samples control in UI)
 - **Adaptive refine** — optional two-pass scan: coarse sweep then automatic bisection in knee/onset/kink regions (5 physics-based criteria)
 - **S/R/K measurement** — transconductance (S), plate resistance (R), amplification factor (K) via 4-point zone method with configurable averaging
-- **Heater preheat** — configurable ramp and warmup time before measurements
+- **Heater preheat** — the heater is brought up step by step and given the warmup time you set; a scan waits until the tube is warm
 - **Plot types**:
   - 2D plot: Ia(Ua) curves grouped by Ug1, colored by Ug2
   - Transfer plot: Ia(Ug1) for each Ua value, with view presets
@@ -69,15 +82,16 @@ The full breakdown follows.
 ![Health tab — verdict, S/R/K and per-tube history](docs/images/screenTubeHealth.png)
 
 - **Tube health assessment** — automated quick test with SRK + emission measurement
-- **Accuracy options** — bias servo (S measured at the reference anode current;
+- **Accuracy options** — a hold at the operating point, so that the current has
+  settled before it is read; bias servo (S measured at the reference anode current;
   the bias shift itself is a wear-vs-grid-contamination discriminator) and
   deep-emission sweep (Ia(Uh) curve with cathode-reserve knee detection)
 - **Planned-steps preview** — the upcoming test plan (Ua/Ug1/Ug2/Uh/Ih per step) is shown before the run
-- **Protection dialog** — a protection trip during the OP ramp shows every measured value, both limits, and likely causes
-- **Verdicts** — Good / Weak / Replace based on configurable thresholds vs tube type nominals
+- **Protection dialog** — a protection trip on the way to the operating point or during the hold there shows every measured value, both limits, and likely causes
+- **Verdicts** — Strong / Good / Weak / Replace based on configurable thresholds vs tube type nominals
 - **Measurement history** — persistent tracking per tube with timestamps
 - **Tube matching** — two modes:
-  - **Groups** — pair/quad matching by Ia, S, R (Hungarian algorithm for pairs, greedy for larger groups)
+  - **Groups** — pair/quad matching by Ia, S, R (tightest-first or minimum-sum pairing; larger groups by the least overall spread or the best group first)
   - **Similar to** — rank tubes by distance from a selected reference
 - **Curve-based matching** (Compare sub-tab) — full Ia(Ua) curve comparison with amp-class weighting (A/AB/B)
 - **Configurable weights** — auto-switch between pentode (Ia+S) and triode (Ia+S+R) profiles
@@ -92,6 +106,11 @@ The full breakdown follows.
 - **Sortable table** by lamp type, ID, name, timestamp, S/R/K values
 - **Details panel** with full measurement metadata
 - **Export dropdown** — CSV, uTracer (.utd), SPICE (.sub), PDF for checked measurements with combined/separate modes
+
+### Reference Tab
+- **Tube reference** — opens wherever a tube is chosen for a measurement, the simulator or a model: search by any name in any script, filters, favourites; the card of a tube with its data-sheet modes, limits, pinout, socket wiring, analogs and local data sheets (`docs/TUBE_REFERENCE.md`)
+- **Comparing types** — parameters, pinouts, modes and model curves of two to four tubes side by side
+- **Your scans over the reference model** — with S, Ri, µ against the tester card
 
 ### Amplifier Tab
 - **Amplifier topologies** — SE Resistive, SE Transformer, Cathode Follower, Push-Pull (triode and pentode variants)
@@ -108,7 +127,10 @@ The full breakdown follows.
 
 ### Calibration Tab
 - **Calibration wizard** — step-by-step calibration of all channels (Ua, Ug1, Ug2, Uh, Ih, Ia, Ig2);
-  SET corrections are auto-derived from READ
+  SET corrections are auto-derived from READ. Voltages against a multimeter;
+  currents against a load resistor with the tester's own calibrated Ua/Ug2 (or
+  an external voltmeter) as the reference, each Ia range on its own and the
+  two ranges stitched together at the switch-over
 - **Gain/offset coefficients** — stored in `config/calibration.json`
 - **Feedforward** — SET corrections pre-correct every working-point command,
   READ corrections apply to every measurement (see `docs/CALIBRATION_GUIDE.md`)
@@ -138,8 +160,9 @@ The full breakdown follows.
 
 ## Setup
 
-Requires **Python 3.12+**. Runtime dependencies (PySide6, pyqtgraph,
-pyserial, numpy, scipy) are listed in `requirements.txt`; test tooling
+Requires **Python 3.12+**. Developed and tested on Windows 10; other systems
+have not been tried. Runtime dependencies (PySide6, pyqtgraph,
+pyserial, numpy, scipy, networkx) are listed in `requirements.txt`; test tooling
 (pytest and plugins) in `requirements-dev.txt`.
 
 Installing into a virtual environment is recommended — the runtime
@@ -199,8 +222,9 @@ Full reference: `docs/CONFIG_REFERENCE.md`.
 | `config/health.json` | Health thresholds, matching weights and config |
 | `config/calibration.json` | Calibration coefficients (gain/offset per channel) |
 | `config/lamps.json` | Lamp database (nominals, topology, scan ranges, limits) |
-| `config/lamp_limits.json` | Extended lamp safety limits |
-| `config/tube_params.json` | SPICE model reference parameters |
+| `config/lamp_limits.json` | Where the limits of the lamp database are from: data sheet and page per tube |
+| `config/tube_params.json` | Reference sets: tube models and interelectrode capacitances |
+| `config/tube_catalog.json` | Tube reference: names, pinouts, data-sheet modes |
 
 ### Measurements
 
@@ -225,8 +249,10 @@ User guides:
 | `docs/FEATURES.md` | Comprehensive feature list with all tabs |
 | `docs/AMPLIFIER_GUIDE.md` | Amplifier tab operation and theory |
 | `docs/PLOTS_GUIDE.md` | Plot types and interpretation |
+| `docs/TUBE_REFERENCE.md` | The tube reference: search, card, pinouts, comparing types, data files |
 | `docs/CONFIG_REFERENCE.md` | Configuration files reference |
 | `docs/CALIBRATION_GUIDE.md` | Calibrating the device: wizard walkthrough, verification, limits |
+| `docs/SIMULATOR.md` | The built-in simulated tester: running the application without hardware |
 
 Theory and methods:
 
@@ -239,13 +265,16 @@ Theory and methods:
 | `docs/DEMPWOLF_EXTENDED_MODEL.md` | Dempwolf extended pentode model |
 | `docs/TUBE_MODELS_COMPARISON.md` | Model comparison methodology |
 
-The remaining files in `docs/` are internal development documents (plans, audits, research notes, session log).
+For developers:
+
+| Document | Description |
+|----------|-------------|
+| `docs/TESTING_SMOKE.md` | Smoke tests, developer tools, checks against LTspice |
 
 ## Tools
 
-- `tools/extract_lamps.py` — extracts lamp definitions from the firmware source (`TTesterLCD.c`) and generates `config/lamps.json`
-- `tools/sync_tdsl_limits.py` — synchronizes supported limit fields from TDSL and updates `config/lamp_limits.json`
-- `tools/revise_lamp_params_from_tdsl.py` — nominal operating point revision using TDSL Application Data
+- `tools/extract_lamps.py`, `tools/sync_tdsl_limits.py`, `tools/revise_lamp_params_from_tdsl.py` — how the lamp database was first made: lamp definitions from the firmware source (`TTesterLCD.c`), limits and operating points from TDSL. The files have been corrected against the data sheets since, so each tool refuses to overwrite them without `--force-overwrite`
+- `tools/refit_reference_models.py` — makes the Koren sets of `config/tube_params.json` again from the data sheets and measured curves, and prints each against the points of its sheet; changes no file
 - `tools/parse_tubelib.py` — parses TubeLib.inc SPICE library into structured data
 - `tools/compare_models.py` — compares the production tube fitters (Koren, Dempwolf, Reefman — the latter picks the better of Derk/DerkE) against measured data. Run without args to list available tube types; pass type names to filter, or `--all` to process every type
 - `tools/fit_benchmark.py` — benchmarks the three fitters on all converted test datasets (`python tools/fit_benchmark.py [filter] [--real] [--no-ref]`)
@@ -255,6 +284,11 @@ The remaining files in `docs/` are internal development documents (plans, audits
 - `tools/working_line_bench.py` — performance gate for the live working-line render path
 - `tools/koren_knee_research.py` — computes the EL84 reference-calibration anchors (single source for the calibration pin tests)
 - `tools/ul_cheb_vs_dft.py` — regenerates the UL Chebyshev vs DFT equivalence table
+- `tools/run_suite.py` — the whole suite in two steps, the tests that start LTspice after the others; `tools/run_checked.py` — tests started only where the computer has room for them (Windows); `tools/low_priority.py` — any command below normal priority
+- `tools/sim_gui_check.py`, `tools/ui_check/`, `tools/trip_check/` — drive the application on the simulated tester: pictures of its tabs, and scans through protection trips, stops and a dead line
+- `tools/scan_safety_matrix.py` — what a scan and the S/R/K after it put a tube through, on the simulated tester
+- `tools/stage_windings_table.py` — what the windings of the output transformer do to a stage, as a table; `tools/screen_settled_check.py` — a bypassed screen resistor under a sustained signal, checked against LTspice
+- `tools/mutation_audit.py` — breaks the code on purpose to see whether a test notices
 
 ## Tube Models
 
@@ -262,30 +296,28 @@ Three tube model fitters, all implementing `TubeModelProtocol`:
 
 | Model | Module | Description |
 |-------|--------|-------------|
-| Koren | `lm19/tube_sim.py` | Classic SPICE model, LTspice export |
+| Koren | `lm19/tube_sim.py`, `lm19/koren.py` | Classic SPICE model, LTspice export |
 | Dempwolf | `lm19/dempwolf.py` | Extended model with improved knee |
 | Reefman | `lm19/reefman.py` | Extended model |
 
 SPICE export generates `.sub` subcircuit + `.asy` symbol + test/amplifier `.asc` schematics.
-Templates in `config/templates/` cover 10 amplifier topologies (SE/SE-xfmr/CF/PP × triode/pentode).
-
-
+Templates in `config/templates/` cover 8 amplifier circuits (SE/SE-xfmr/CF/PP × triode/pentode) and a test circuit for each kind of tube.
 
 ## External Data Sources and Theory References
 
 ### Data Sources
 
+- **Manufacturers' data sheets**
+  https://frank.pocnet.net/sheets/ (Frank's Electron Tube Data Sheets), https://eandc.ru (Soviet handbook pages), https://www.jj-electronic.com
+  The nominal values and limits of `config/lamps.json`, the modes and pinouts of `config/tube_catalog.json`, the level of the reference models. The sheet, the page and the address of a limit are in `config/lamp_limits.json`, of a mode or a pinout in the catalogue.
+
 - **TDSL (Duncan Tube Data Sheet Locator)**
   https://tdsl.duncanamps.com/show.php?des=...
-  Used for lamp limits and reference values in `config/lamp_limits.json`, and in sync/revision tools.
+  Used by the first sync and revision tools; the shipped values follow the data sheets.
 
-- **Frank Pocnet tube datasheets (fallback sources)**
-  https://frank.pocnet.net/sheets/
-  Used as fallback references for missing TDSL entries in limits revision flow.
-
-- **JJ Electronic datasheet (fallback source)**
-  https://www.jj-electronic.com/images/stories/productinfo/ECC99.pdf
-  Used as fallback reference for `ECC99` in lamp limits revision.
+- **TubeLib.inc (Reefman's ExtractModel library) and Tube_IM.lib (Next-Tube)**
+  https://www.dos4ever.com/uTracer3/TubeLib.inc, https://next-tube.com/libs.php
+  The shape of the curves of the reference models.
 
 - **Norman Koren model/data sources**
   https://www.normankoren.com/Audio/Tube_params.html
@@ -333,14 +365,25 @@ Templates in `config/templates/` cover 10 amplifier topologies (SE/SE-xfmr/CF/PP
 ## License and provenance
 
 The code in this repository is released under the MIT license (see
-`LICENSE`). Test fixtures under `tests/spice_test_data/converted/` are
-derived from external measurement datasets; the origin of each fixture
-and the terms stated by its source are listed in (tests/spice_test_data/SOURCES.md).
-Those terms, not the MIT license, govern the fixture data — notably the
-`*_tuparam.json` set, which derives from Norman Koren's Tuparam data,
-stated by its author as free for non-commercial use. Rights holders may
-open an issue in this repository and any fixture will be removed on
-request.
+`LICENSE`). The license does not cover the data of others:
+
+- Test fixtures under `tests/spice_test_data/converted/` are derived from
+  external measurement datasets, and `raw/etracer_samples/` beside them are
+  files of one of these as they were published. The origin of each fixture and
+  the terms stated by its source, where it states any, are listed in
+  [tests/spice_test_data/SOURCES.md](tests/spice_test_data/SOURCES.md): those
+  terms, not the MIT license, govern the fixture data. The `*_datasheet.json`
+  set derives from loadline_plotter and is under GPL-3.0
+  ([text](tests/spice_test_data/LICENSE-GPL-3.0.txt)); the eTracer files and the
+  `*_etracer.json` set are (C) VT52.com, to be shared where no commercial
+  interest is involved; the `*_tuparam.json` set derives from the data of the
+  Tuparam program of Norman Koren, which he calls free.
+- Most reference models in `config/tube_params.json` take the shape of their
+  curves, and the Reefman ones their parameters, from TubeLib.inc and
+  Tube_IM.lib (see above), which state no terms.
+
+Rights holders may open an issue in this repository and any fixture will be
+removed on request.
 
 ## Acknowledgments
 

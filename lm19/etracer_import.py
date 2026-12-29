@@ -13,28 +13,56 @@ import logging
 import math
 import re
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
+
 from lm19.constants import (
     TOPOLOGY_PENTODE,
     TOPOLOGY_TRIODE,
     TOPOLOGY_TRIODE_CONNECTED,
 )
+from lm19.import_helpers import date_in_comments
+from lm19.io_utils import FILE_WITHOUT_CURVES, FileNotTaken, text_of_file
 
 log = logging.getLogger(__name__)
 
 # ── module local constants ──
 _ROWS_PER_CURVE = 6
-_SWEEP_NEGV = 1.0
+# The rows of a set with a reading per point, in the order of the file; the last
+# row says what was swept.
+_READINGS = ("hv1_v", "hv1_i", "hv2_v", "hv2_i", "negv")
 _SWEEP_HV2 = 2.0
+
+Setting = Optional[Tuple[float, float, float]]
+# What a comment may say, and what is taken of it.
+_COMMENTS: Tuple[Tuple[str, Callable[[re.Match], Dict]], ...] = (
+    (r"ETRACER_CSV_FORMAT_VERSION:\s*(\S+)", lambda m: {"version": m[1]}),
+    (r"ETD_FILE:\s*(.+)", lambda m: {"etd_file": m[1].strip()}),
+    (r"HV2:(\w+)\s+HV2_LINK:(\w+)", lambda m: {
+        "hv2_on": m[1].upper() == "ON", "hv2_link": m[2].upper() == "ON"}),
+    (r"NEGV_SETTING:\s*\[([^\]]+)\]", lambda m: {"negv_setting": _parse_setting(m[1])}),
+    (r"HV2_SETTING:\s*\[([^\]]+)\]", lambda m: {"hv2_setting": _parse_setting(m[1])}),
+)
+
+
+def _no_curves(message: str) -> FileNotTaken:
+    return FileNotTaken(message, FILE_WITHOUT_CURVES, program="eTracer")
 
 
 def parse_etracer_csv(filepath: str, stats: Optional[Dict] = None) -> Dict:
     """Parse an eTracer CSV v2.0 file.
 
+    Args:
+        filepath: path to the .csv file.
+        stats: optional out-dict — ``nan_points`` counts the points without
+            a reading of one of their values, ``skipped_rows`` those and the
+            lines of the file that could not be used, so the UI can say so.
+
     Returns:
         dict with keys:
           version: str (format version, e.g. '2.0')
           etd_file: str (original .etd path from header)
+          taken: str or None (ISO date of the measurement, where a
+            comment of the file names one)
           hv2_on: bool
           hv2_link: bool
           negv_setting: tuple(start, stop, step) or None
@@ -49,139 +77,98 @@ def parse_etracer_csv(filepath: str, stats: Optional[Dict] = None) -> Dict:
             sweep_src: float    (0, 1, or 2)
 
     Raises:
-        ValueError: if the file cannot be parsed.
+        FileNotTaken: if the file cannot be parsed.
     """
-    # utf-8-sig: strip BOM if present (Windows exports often add one).
-    # With plain utf-8 the BOM would land in lines[0], breaking
-    # header parsing silently.
-    text = Path(filepath).read_text(encoding="utf-8-sig", errors="replace")
-    lines = text.splitlines()
-
-    # --- Parse header comments ---
-    version = ""
-    etd_file = ""
-    hv2_on = False
-    hv2_link = False
-    negv_setting: Optional[tuple] = None
-    hv2_setting: Optional[tuple] = None
-
-    data_lines: List[str] = []
-    for line in lines:
-        stripped = line.strip()
-        if not stripped:
-            continue
-        if stripped.startswith("#"):
-            comment = stripped.lstrip("#").strip()
-            m = re.search(r"ETRACER_CSV_FORMAT_VERSION:\s*(\S+)", comment)
-            if m:
-                version = m.group(1)
-            m = re.search(r"ETD_FILE:\s*(.+)", comment)
-            if m:
-                etd_file = m.group(1).strip()
-            m = re.search(r"HV2:(\w+)\s+HV2_LINK:(\w+)", comment)
-            if m:
-                hv2_on = m.group(1).upper() == "ON"
-                hv2_link = m.group(2).upper() == "ON"
-            m = re.search(r"NEGV_SETTING:\s*\[([^\]]+)\]", comment)
-            if m:
-                negv_setting = _parse_setting(m.group(1))
-            m = re.search(r"HV2_SETTING:\s*\[([^\]]+)\]", comment)
-            if m:
-                hv2_setting = _parse_setting(m.group(1))
-        else:
-            data_lines.append(stripped)
-
+    text = text_of_file(Path(filepath))
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    data_lines = [line for line in lines if not line.startswith("#")]
     if not data_lines:
-        raise ValueError("No data rows found in eTracer CSV file")
+        raise _no_curves("No data rows found in eTracer CSV file")
 
-    # --- Parse data rows into curve groups ---
-    rows_by_idx: Dict[int, List[List[float]]] = {}
-    for line in data_lines:
-        parts = line.split(",")
-        if len(parts) < 2:
-            continue
-        try:
-            idx = int(float(parts[0]))
-        except (ValueError, IndexError):
-            continue
-        values = []
-        for v in parts[1:]:
-            v = v.strip()
-            if not v or v.lower() == "nan":
-                values.append(float("nan"))
-            else:
-                try:
-                    values.append(float(v))
-                except ValueError:
-                    values.append(float("nan"))
-        if idx not in rows_by_idx:
-            rows_by_idx[idx] = []
-        rows_by_idx[idx].append(values)
-
-    # --- Build curve list ---
+    rows_by_idx, unused_lines = _rows_by_curve(data_lines)
     curves: List[Dict] = []
     nan_points = 0
-    for idx in sorted(rows_by_idx.keys()):
-        group = rows_by_idx[idx]
-        if len(group) < _ROWS_PER_CURVE:
-            continue  # incomplete curve-set, skip
-
-        hv1_v = _strip_nan(group[0])
-        hv1_i = _strip_nan(group[1])
-        hv2_v = _strip_nan(group[2])
-        hv2_i = _strip_nan(group[3])
-        negv = _strip_nan(group[4])
-        sweep_raw = _strip_nan(group[5])
-
-        # All sweep_src values in a curve should be the same; take the
-        # first FINITE one (a corrupt first cell must not become 'nan').
-        sweep_src = next((v for v in sweep_raw if not math.isnan(v)), 0.0)
-
-        # Trim all lists to the shortest length (misaligned nan padding).
-        min_len = min(len(hv1_v), len(hv1_i), len(hv2_v), len(hv2_i),
-                      len(negv), len(sweep_raw))
-        if min_len == 0:
+    for idx, rows in sorted(rows_by_idx.items()):
+        if len(rows) < _ROWS_PER_CURVE:
+            # (a file cut short ends in the middle of a set)
+            unused_lines += len(rows)
             continue
+        curve, without_a_reading = _curve_of(idx, rows)
+        nan_points += without_a_reading
+        if curve is not None:
+            curves.append(curve)
 
-        # ML-059: _strip_nan removes only TRAILING padding now — the old
-        # break-at-first-NaN lost the whole tail of valid data after one
-        # corrupt cell. Drop just the corrupt point indices instead.
-        data_arrays = (hv1_v, hv1_i, hv2_v, hv2_i, negv)
-        keep = [i for i in range(min_len)
-                if not any(math.isnan(a[i]) for a in data_arrays)]
-        nan_points += min_len - len(keep)
-        if not keep:
-            continue
-
-        curves.append({
-            "curve_idx": idx,
-            "hv1_v": [hv1_v[i] for i in keep],
-            "hv1_i": [hv1_i[i] for i in keep],
-            "hv2_v": [hv2_v[i] for i in keep],
-            "hv2_i": [hv2_i[i] for i in keep],
-            "negv": [negv[i] for i in keep],
-            "sweep_src": sweep_src,
-        })
-
-    if nan_points:
+    if nan_points or unused_lines:
         log.warning(
-            "eTracer import: dropped %d point(s) with NaN cells inside "
-            "curve data", nan_points)
+            "eTracer import: dropped %d point(s) that lack a reading and %d "
+            "line(s) that belong to no whole curve-set", nan_points, unused_lines)
     if stats is not None:
         stats["nan_points"] = nan_points
-
+        stats["skipped_rows"] = nan_points + unused_lines
     if not curves:
-        raise ValueError("No valid curve-sets found in eTracer CSV file")
+        raise _no_curves("No valid curve-sets found in eTracer CSV file")
+    return {**_said_in_the_comments(lines), "taken": date_in_comments(text), "curves": curves}
 
-    return {
-        "version": version,
-        "etd_file": etd_file,
-        "hv2_on": hv2_on,
-        "hv2_link": hv2_link,
-        "negv_setting": negv_setting,
-        "hv2_setting": hv2_setting,
-        "curves": curves,
-    }
+
+def _said_in_the_comments(lines: Sequence[str]) -> Dict:
+    """What the comments at the head of a file say of the run: the last word of
+    each counts."""
+    said = {"version": "", "etd_file": "", "hv2_on": False, "hv2_link": False,
+            "negv_setting": None, "hv2_setting": None}
+    for line in lines:
+        if not line.startswith("#"):
+            continue
+        comment = line.lstrip("#").strip()
+        for pattern, take in _COMMENTS:
+            found = re.search(pattern, comment)
+            if found:
+                said.update(take(found))
+    return said
+
+
+def _rows_by_curve(lines: Sequence[str]) -> Tuple[Dict[int, List[List[float]]], int]:
+    """The rows of each curve-set by its number, and how many lines are of none.
+    A cell without a figure is a NaN."""
+    rows: Dict[int, List[List[float]]] = {}
+    unused = 0
+    for line in lines:
+        number, *cells = line.split(",")
+        try:
+            idx = int(float(number))
+        except (ValueError, OverflowError):
+            unused += 1
+            continue
+        rows.setdefault(idx, []).append([_figure(cell) for cell in cells])
+    return rows, unused
+
+
+def _figure(cell: str) -> float:
+    """(An infinity is no figure: taken for a current, it was drawn, and the
+    file it was saved in could not be read back.)"""
+    try:
+        number = float(cell)
+    except ValueError:
+        return math.nan
+    return number if math.isfinite(number) else math.nan
+
+
+def _curve_of(idx: int, rows: List[List[float]]) -> Tuple[Optional[Dict], int]:
+    """A curve by the rows of its set — ``None``, where no point has all of its
+    readings — and how many of its points lack one."""
+    *readings, sweep = (_strip_nan(row) for row in rows[:_ROWS_PER_CURVE])
+    # A set is as long as the shortest of its rows: past the end of that
+    # one a point lacks a reading.
+    lengths = [len(row) for row in (*readings, sweep)]
+    # Drop just the points a corrupt cell is in: the valid data after them stay.
+    keep = [i for i in range(min(lengths)) if not any(math.isnan(row[i]) for row in readings)]
+    lost = max(lengths) - len(keep)
+    if not keep:
+        return None, lost
+    # All sweep_src values in a curve should be the same; take the
+    # first FINITE one (a corrupt first cell must not become 'nan').
+    return {"curve_idx": idx,
+            **{name: [row[i] for i in keep] for name, row in zip(_READINGS, readings)},
+            "sweep_src": next((v for v in sweep if not math.isnan(v)), 0.0)}, lost
 
 
 def detect_topology(parsed: Dict) -> str:
@@ -216,7 +203,9 @@ def etracer_to_lm19_points(
         vh: heater voltage (not stored in eTracer CSV).
 
     Returns:
-        list of dicts {ua, ug1, ug2, ia, ig2, uh, ih}.
+        list of point dicts: ua, ug1, ia always; ug2 and ig2 of a tube
+        with a screen; uh as given, none when not given (0); no ih -- the
+        file holds no heater current.
     """
     topology = detect_topology(parsed)
     points: List[Dict] = []
@@ -229,36 +218,21 @@ def etracer_to_lm19_points(
             ua = curve["hv1_v"][i]
             ia = curve["hv1_i"][i]
 
-            if sweep_src == _SWEEP_HV2:
-                # Pentode: NEGV row has the grid voltage, HV2 is the screen
-                ug1 = curve["negv"][i]
-                ug2 = curve["hv2_v"][i]
-                ig2 = curve["hv2_i"][i]
-            else:
-                # NEGV is the grid sweep. Any non-triode topology has a driven
-                # screen (triode-connected OR fixed-screen pentode) — keep its
-                # recorded Ug2/Ig2; only a pure triode has no screen.
-                ug1 = curve["negv"][i]
-                if topology != TOPOLOGY_TRIODE:
-                    ug2 = curve["hv2_v"][i]
-                    ig2 = curve["hv2_i"][i]
-                else:
-                    ug2 = 0.0
-                    ig2 = 0.0
+            # (eTracer stores the grid voltage as positive)
+            ug1 = -abs(curve["negv"][i])
+            # HV2 is a driven screen, tied to the anode or on its own voltage,
+            # of any tube but a triode
+            has_screen = sweep_src == _SWEEP_HV2 or topology != TOPOLOGY_TRIODE
+            ug2, ig2 = (curve["hv2_v"][i], curve["hv2_i"][i]) if has_screen else (None, None)
 
-            # eTracer stores grid voltage as positive; LM19 expects negative.
-            if ug1 > 0:
-                ug1 = -ug1
-
-            points.append({
-                "ua": round(ua, 2),
-                "ug1": round(ug1, 2),
-                "ug2": round(ug2, 2),
-                "ia": round(ia, 3),
-                "ig2": round(ig2, 3),
-                "uh": vh,
-                "ih": 0.0,
-            })
+            # (+ 0.0: a grid at nought is not written "-0.0")
+            point = {"ua": round(ua, 2), "ug1": round(ug1, 2) + 0.0, "ia": round(ia, 3)}
+            if ug2 is not None:
+                point["ug2"] = round(ug2, 2)
+                point["ig2"] = round(ig2, 3)
+            if vh:
+                point["uh"] = vh
+            points.append(point)
 
     return points
 
@@ -334,16 +308,18 @@ def extract_heater_from_etd(csv_path: str, etd_filename: str) -> Optional[float]
     if not candidate.is_file():
         return None
     try:
-        text = candidate.read_text(encoding="utf-8-sig", errors="replace")
+        text = text_of_file(candidate)
         m = re.search(r"HEATER_V\s*=\s*([\d.]+)", text)
         if m:
             return float(m.group(1))
-    except (OSError, ValueError):
-        pass
+    except (OSError, ValueError) as exc:
+        # (the dialog of the import then opens with no heater voltage in it)
+        log.warning("eTracer import: the heater voltage of %s could not be "
+                    "read: %s", candidate, exc)
     return None
 
 
-def _parse_setting(s: str) -> Optional[tuple]:
+def _parse_setting(s: str) -> Setting:
     """Parse a setting string like '0.0:70.0:10.0' into (start, stop, step)."""
     parts = s.strip().split(":")
     if len(parts) == 3:
@@ -357,9 +333,8 @@ def _parse_setting(s: str) -> Optional[tuple]:
 def _strip_nan(values: List[float]) -> List[float]:
     """Return values with trailing NaN (alignment padding) removed.
 
-    ML-059: only TRAILING NaN is padding; an interior NaN is a corrupt
-    cell and is handled per-point by the caller. The old implementation
-    broke at the FIRST NaN and lost the tail of valid data.
+    Only TRAILING NaN is padding; an interior NaN is a corrupt
+    cell and is handled per-point by the caller: behind it the data go on.
     """
     end = len(values)
     while end > 0 and isinstance(values[end - 1], float) and math.isnan(values[end - 1]):

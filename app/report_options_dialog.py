@@ -1,7 +1,7 @@
 """PDF report options dialog: section checkboxes, language, presets.
 
 Shared by every PDF export entry point (main window, Compare tab). The
-section list comes from :data:`app.report.REPORT_SECTIONS` (source of
+section list comes from :data:`app.report_sections.REPORT_SECTIONS` (source of
 truth); sections whose data is unavailable are greyed out with the
 reason in the tooltip instead of being hidden (failure visibility).
 
@@ -10,15 +10,15 @@ permanent defaults live in ``config/app.json`` (``report_language``,
 ``report_sections``, ``report_ask``) — config files are read-only for
 the UI, same pattern as the matching-algorithm dropdowns.
 """
+from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from typing import Callable, Dict, Optional, Set, Tuple
+from typing import TYPE_CHECKING, Callable, Dict, Optional, Set, Tuple
 
 from PySide6.QtWidgets import (
     QCheckBox,
     QDialog,
-    QDialogButtonBox,
     QGroupBox,
     QHBoxLayout,
     QPushButton,
@@ -26,22 +26,37 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from app.report import (
+from app.report_sections import (
     BRIEF_SECTION_IDS,
     REPORT_SECTIONS,
     ReportSection,
     sections_from_config,
 )
+from app.widget_factory import ok_and_cancel
 from i18n_setup import available_locales, t
+
+if TYPE_CHECKING:
+    from lm19.app_config import AppConfig
 
 log = logging.getLogger(__name__)
 
+
+@dataclass
+class _Chosen:
+    """What was chosen in the dialog last; ``None`` — nothing yet: the
+    configuration says."""
+
+    sections: Optional[Set[str]] = None
+    ask: Optional[bool] = None
+    bw_print: Optional[bool] = None
+
+
 # Session memory for dialog choices, per report kind ("scan", "amp", …) —
-# config stays read-only. Each entry: {"sections": Set[str], "ask": bool}.
-_SESSION: Dict[str, Dict[str, object]] = {}
+# config stays read-only.
+_SESSION: Dict[str, _Chosen] = {}
 
 
-def resolve_report_language(config) -> str:
+def resolve_report_language(config: Optional[AppConfig]) -> str:
     """Report language from ``app.json: report_language`` ONLY (no UI
     selector by design). "" → English (documented default); a
     code without a ``locales/<code>.json`` file → English with a loud
@@ -65,10 +80,12 @@ def reset_session() -> None:
 
 @dataclass(frozen=True)
 class ReportOptions:
-    """User's choice for one PDF export."""
+    """User's choice for one PDF export. ``bw_print`` — the plots of
+    the report are drawn for a black-and-white printer."""
 
     sections: Set[str]
     language: str
+    bw_print: bool = False
 
 
 class ReportOptionsDialog(QDialog):
@@ -81,10 +98,14 @@ class ReportOptionsDialog(QDialog):
         available: Dict[str, str],
         sections: Set[str],
         specs: Tuple[ReportSection, ...] = REPORT_SECTIONS,
+        bw_print: Optional[bool] = None,
     ) -> None:
         """``available``: sid → "" when the section has data, else the
         i18n key of the reason it is unavailable (greyed out).
         ``specs`` selects the section list (scan report by default).
+        ``bw_print``: the state the "for a black-and-white printer"
+        checkbox opens with; ``None`` — the report has no plots that can
+        be redrawn for one, and the checkbox is not there.
         The report language is NOT chosen here — it comes from
         ``app.json: report_language`` (see ``resolve_report_language``).
         """
@@ -129,16 +150,18 @@ class ReportOptionsDialog(QDialog):
         presets.addStretch(1)
         layout.addLayout(presets)
 
+        self.bw_print_cb: Optional[QCheckBox] = None
+        if bw_print is not None:
+            self.bw_print_cb = QCheckBox(t("report.Dlg_bw_print"))
+            self.bw_print_cb.setToolTip(t("report.Tip_bw_print"))
+            self.bw_print_cb.setChecked(bw_print)
+            layout.addWidget(self.bw_print_cb)
+
         self.dont_ask_cb = QCheckBox(t("report.Dlg_dont_ask"))
         self.dont_ask_cb.setToolTip(t("report.Tip_dont_ask"))
         layout.addWidget(self.dont_ask_cb)
 
-        buttons = QDialogButtonBox(
-            QDialogButtonBox.StandardButton.Ok
-            | QDialogButtonBox.StandardButton.Cancel)
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
+        layout.addWidget(ok_and_cancel(self))
 
     def _apply_preset(self, ids: Set[str]) -> None:
         for sid, cb in self._boxes.items():
@@ -154,15 +177,22 @@ class ReportOptionsDialog(QDialog):
     def dont_ask(self) -> bool:
         return self.dont_ask_cb.isChecked()
 
+    def bw_print(self) -> bool:
+        """The plots are asked to be drawn for a black-and-white
+        printer (never, where the dialog does not offer it)."""
+        return bool(self.bw_print_cb is not None
+                    and self.bw_print_cb.isChecked())
+
 
 def ask_report_options(
     parent: Optional[QWidget],
     available: Dict[str, str],
-    config,
+    config: AppConfig,
     *,
     dialog_cls: Callable[..., ReportOptionsDialog] = ReportOptionsDialog,
     specs: Tuple[ReportSection, ...] = REPORT_SECTIONS,
     session_key: str = "scan",
+    bw_print_offered: bool = False,
 ) -> Optional[ReportOptions]:
     """Resolve report options for one export; ``None`` = user cancelled.
 
@@ -170,26 +200,42 @@ def ask_report_options(
     ``config.report_ask``; in the silent path the remembered/config
     sections are still clipped to what is actually available. The
     language always comes from the config (``resolve_report_language``).
+    ``bw_print_offered`` — the caller can redraw the plots of the report
+    for a black-and-white printer: the choice starts from
+    ``config.report_bw_print``, is remembered for the session, and is
+    never made for a caller that does not offer it.
     """
-    sess = _SESSION.setdefault(session_key, {})
-    if specs is REPORT_SECTIONS:
-        default_secs = sections_from_config(config.report_sections)
+    chosen = _SESSION.setdefault(session_key, _Chosen())
+    if chosen.sections is not None:
+        remembered = chosen.sections
+    elif specs is REPORT_SECTIONS:
+        remembered = sections_from_config(config.report_sections)
     else:
-        default_secs = {s.sid for s in specs if s.default_on}
-    remembered: Set[str] = sess.get("sections", default_secs)
+        remembered = {s.sid for s in specs if s.default_on}
     language = resolve_report_language(config)
-    ask = bool(sess.get("ask", config.report_ask))
+    ask = bool(config.report_ask if chosen.ask is None else chosen.ask)
+    bw_print = bool(bw_print_offered and (
+        config.report_bw_print if chosen.bw_print is None else chosen.bw_print))
 
     if not ask:
         usable = {sid for sid in remembered if not available.get(sid, "")}
-        return ReportOptions(sections=usable, language=language)
+        return ReportOptions(sections=usable, language=language,
+                             bw_print=bw_print)
 
     dlg = dialog_cls(parent, available=available,
-                     sections=remembered, specs=specs)
+                     sections=remembered, specs=specs,
+                     bw_print=bw_print if bw_print_offered else None)
     if dlg.exec() != QDialog.DialogCode.Accepted:
         return None
-    opts = ReportOptions(sections=dlg.selected_sections(),
-                         language=language)
-    sess["sections"] = set(opts.sections)
-    sess["ask"] = not dlg.dont_ask()
+    opts = ReportOptions(
+        sections=dlg.selected_sections(), language=language,
+        bw_print=bool(bw_print_offered and dlg.bw_print()))
+    # What was chosen is remembered of the sections there was a choice about:
+    # one this measurement could not fill was not turned down, and the next
+    # one of the kind may have it.
+    not_offered = {sid for sid in remembered if available.get(sid, "")}
+    chosen.sections = opts.sections | not_offered
+    chosen.ask = not dlg.dont_ask()
+    if bw_print_offered:
+        chosen.bw_print = opts.bw_print
     return opts

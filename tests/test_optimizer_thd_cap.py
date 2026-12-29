@@ -4,38 +4,40 @@ Datasheet-style semantics: with target=max_pout the cap answers
 "Pout at X% THD" — grid points over the cap keep swing-sweep
 eligibility (``cap_only_fail``), phase 2 finds them a compliant
 reduced swing, refine pushes Pout up to the cap boundary.
-
-Run:  py -m pytest tests/test_optimizer_thd_cap.py -v
 """
 
-import json
-from pathlib import Path
+
+from dataclasses import replace
 
 import pytest
 
-from i18n_setup import available_locales
-
-from lm19.amplifier import ResistiveLoadLine
+from lm19.amplifier import NO_COUPLING, ResistiveLoadLine
 from lm19.optimizer import (
     OptimizerConstraints,
-    _build_opt_point,
+    OptPoint,
+    _search_the_swing,
     _swing_sweep_candidates,
     optimize_measurements,
     optimize_pp,
     refine_optimum,
     TOP_N_FOR_SWING,
 )
-from tests._fixtures import make_triode_points
+from lm19.optimizer_point import StageSetting, _build_opt_point, most_in_class_a_mw
+from tests._fixtures import figures, make_triode_points
 from lm19.amplifier.constants import (
     CIRCUIT_PP,
     HD_METHOD_5POINT,
+    CLASS_A_POWER_ABSOLUTE,
+    CLASS_A_POWER_PERCENT,
+    OPT_TARGET_BALANCED,
+    OPT_TARGET_MAX_POUT,
+    OPT_TARGET_MIN_THD,
 )
 from lm19.optimizer import (
     OPT_ERR_NO_POINTS_WITHIN_CONSTRAINTS,
     OPT_ERR_NO_POINTS_WITHIN_THD_CAP,
 )
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 # ── module local constants ──
 # Grid kept at ≤ TOP_N_FOR_SWING operating points so phase 2 sweeps
@@ -48,7 +50,7 @@ _SWING_STEPS = 5
 
 def _constraints(**kw) -> OptimizerConstraints:
     base = dict(
-        target="max_pout",
+        target=OPT_TARGET_MAX_POUT,
         pa_max_w=100.0,
         ug1_range=(-9.0, -2.0),
         ra_range=(5.0, 20.0),
@@ -62,19 +64,15 @@ def _constraints(**kw) -> OptimizerConstraints:
 
 
 def _dist(thd: float, pout_mw: float = 500.0) -> dict:
-    """Minimal distortion dict for direct _build_opt_point calls."""
-    return {
-        "pout_mw": pout_mw, "ua_0": 200.0, "ia_0": 20.0,
-        "thd": thd, "hd2": 1.0, "hd3": 0.5,
-        "i_min": 5.0, "half_swing": 2.0,
-    }
+    return figures(pout_mw=pout_mw, ua_0=200.0, ia_0=20.0, thd=thd, hd2=1.0, hd3=0.5)
 
 
 def _build(thd: float, pout_mw: float = 500.0, **ckw):
     c = _constraints(**ckw)
     ll = ResistiveLoadLine(250.0, 10.0)
-    return _build_opt_point(_dist(thd, pout_mw), 250.0, 0.0, -5.0, 10.0,
-                            [], ll, c)
+    return _build_opt_point(
+        _dist(thd, pout_mw), StageSetting(250.0, 0.0, -5.0, 10.0, NO_COUPLING), ll, c,
+        HD_METHOD_5POINT, max_swing=0.0)
 
 
 # ═══════════════════════════════════════════════════════════════════
@@ -108,6 +106,18 @@ class TestCapPredicate:
         assert pt.valid is False
         assert pt.cap_only_fail is False
 
+    def test_a_share_of_class_a_is_ranked_by_what_it_leaves(self):
+        """A pair of 20 W with 1 W of class A gives 1 W held to it, and one of
+        4 W with 3 gives 3: the first of the two is the second."""
+        asked = OptimizerConstraints(circuit=CIRCUIT_PP, target=OPT_TARGET_MAX_POUT,
+                                     class_a_power_mode=CLASS_A_POWER_PERCENT, class_a_power_value=100.0)
+        loud, sound = (OptPoint(ub=300.0, ug2=250.0, ug1=-10.0, ra=8.0, thd=3.0, hd2=1.0, hd3=2.0, pout_mw=watts * 1000.0, pa_mw=9000.0,
+                                ia_0=30.0, ua_0=300.0, amp_class="AB", max_swing=9.0, p_classA_w=of_class_a, valid=False,
+                                too_wide=True, cap_only_fail=True) for watts, of_class_a in ((20.0, 1.0), (4.0, 3.0)))
+        assert most_in_class_a_mw(loud, asked) == 1000.0 and most_in_class_a_mw(sound, asked) == 3000.0
+        assert most_in_class_a_mw(loud, OptimizerConstraints(circuit=CIRCUIT_PP)) == 20000.0
+        assert _swing_sweep_candidates([loud, sound], asked) == [sound, loud]
+
     def test_candidates_include_cap_only_fail(self):
         c = _constraints(thd_max_pct=5.0)
         good = _build(thd=2.0, thd_max_pct=5.0)
@@ -119,10 +129,9 @@ class TestCapPredicate:
         assert hard not in cands
 
     def test_candidates_respect_top_n(self):
-        """Mutation-audit: input must be SHUFFLED — ascending
-        input let a no-sort mutation survive (first-N happened to equal
-        best-N)."""
-        c = _constraints(target="min_thd", thd_max_pct=0.0)
+        """The points come SHUFFLED: in ascending order the first N would be
+        the best N without any sorting."""
+        c = _constraints(target=OPT_TARGET_MIN_THD, thd_max_pct=0.0)
         n = TOP_N_FOR_SWING + 10
         # deterministic permutation of 0..n-1 (stride 7, gcd(7, n) = 1)
         order = [(i * 7) % n for i in range(n)]
@@ -135,10 +144,9 @@ class TestCapPredicate:
         assert max(selected) < min(excluded)
 
     def test_candidates_order_follows_target(self):
-        """Mutation-audit: with target=max_pout the top-N cut
-        must be by SCORE (highest Pout), not by THD — a thd-keyed sort
-        survived the original pins (all test grids fit inside top-N)."""
-        c = _constraints(target="max_pout", thd_max_pct=0.0)
+        """With target=max_pout the top-N cut is by SCORE (highest Pout),
+        not by THD; the grid is larger than the top N."""
+        c = _constraints(target=OPT_TARGET_MAX_POUT, thd_max_pct=0.0)
         n = TOP_N_FOR_SWING + 10
         # equal THD, ascending pout: a thd-sort (stable) or no-sort keeps
         # input order and picks the LOWEST-pout points
@@ -153,6 +161,34 @@ class TestCapPredicate:
 # ═══════════════════════════════════════════════════════════════════
 #  Integration: SE (optimize_measurements)
 # ═══════════════════════════════════════════════════════════════════
+
+def test_a_stage_clean_until_it_clips_is_not_judged_by_its_widest_swing() -> None:
+    """There it is the worst of all. By the figures of that swing alone two
+    dozen stages that bend all the way went before it, and it was never looked
+    at under the cap, where it gives ten times what they do."""
+    cap, widest_v, clean = 2.0, 5.0, -20.5
+
+    def stage(bias: float, share: float) -> OptPoint:
+        if bias == clean:
+            thd, pout_mw = 1.0 + 72.0 * max(share - 0.6, 0.0), 1000.0 * share ** 2
+        else:
+            thd, pout_mw = 20.0 * share, 2000.0 * share ** 2
+        return replace(_build(thd, pout_mw, thd_max_pct=cap), ug1=bias, max_swing=widest_v,
+                       half_swing=share * widest_v)
+
+    grid = [stage(bias, 1.0) for bias in (*(-0.5 * n for n in range(TOP_N_FOR_SWING + 5)), clean)]
+    assert all(point.cap_only_fail for point in grid)
+    found = _search_the_swing(grid, lambda point, swing: stage(point.ug1, swing / widest_v),
+                              _constraints(thd_max_pct=cap, swing_steps=4))
+    best = max((point for point in found if point.valid), key=lambda point: point.pout_mw)
+    assert best.ug1 == clean and best.pout_mw > 10.0 * max(
+        point.pout_mw for point in found if point.valid and point.ug1 != clean)
+
+
+@pytest.mark.parametrize("ends, swept", [((240.0, 250.0), True), ((250.0, 250.0), False), (None, False)])
+def test_a_range_of_one_value_is_that_value(ends, swept: bool) -> None:
+    assert _constraints(ub_range=ends).sweeps_the_supply is swept
+
 
 class TestCapFilterSE:
 
@@ -218,8 +254,20 @@ class TestCapFilterSE:
         assert r2.best is not None
         assert r2.best.thd <= cap
 
+    @pytest.mark.parametrize("share", [0.5, 0.85])
+    def test_the_widest_swing_that_holds_it_lies_between_two_steps(self, pts, share):
+        """Three steps offered a stage at two thirds of its swing where it
+        holds the cap at five sixths, or at the third of it below the first
+        step that fits."""
+        one_stage = dict(ug1_range=(-6.0, -6.0), ug1_steps=1, ra_range=(10.0, 10.0), ra_steps=1, swing_steps=3)
+        widest = optimize_measurements(pts, 250.0, _constraints(**one_stage)).best
+        cap = share * widest.thd
+        found = optimize_measurements(pts, 250.0, _constraints(thd_max_pct=cap, **one_stage)).best
+        assert found.half_swing < widest.half_swing
+        assert 0.97 * cap <= found.thd <= cap
+
     def test_all_capped_specific_error(self, pts):
-        r = self._run(pts, thd_max_pct=1e-6)
+        r = self._run(pts, thd_max_pct=1e-6, swing_steps=1)
         assert r.error == OPT_ERR_NO_POINTS_WITHIN_THD_CAP
         assert r.best is None
 
@@ -230,21 +278,19 @@ class TestCapFilterSE:
         assert r.error == OPT_ERR_NO_POINTS_WITHIN_CONSTRAINTS
 
     def test_mixed_failures_specific_error(self, pts):
-        """Mutation-audit: ANY cap-only failure makes the
-        specific error correct (raising the cap alone yields valid
-        points) — an any→all mutation survived because the original
-        all-capped pin had a homogeneous grid. Grid Pa spans
+        """ANY cap-only failure makes the specific error correct: raising
+        the cap alone yields valid points. The Pa of the grid spans
         0.39–2.82 W here, so pa_max=1.0 splits it."""
-        r = self._run(pts, thd_max_pct=1e-6, pa_max_w=1.0)
+        r = self._run(pts, thd_max_pct=1e-6, pa_max_w=1.0, swing_steps=1)
         flags = [(p.valid, p.cap_only_fail) for p in r.grid_points]
         assert any(cof for _, cof in flags), "precondition: cap-only present"
         assert any(not v and not cof for v, cof in flags), \
             "precondition: pure hard-fail present"
         assert r.error == OPT_ERR_NO_POINTS_WITHIN_THD_CAP
 
-    @pytest.mark.parametrize("target", ["min_thd", "max_pout", "balanced"])
+    @pytest.mark.parametrize("target", [OPT_TARGET_MIN_THD, OPT_TARGET_MAX_POUT, OPT_TARGET_BALANCED])
     def test_all_targets_respect_cap(self, pts, target):
-        r0 = self._run(pts, target="min_thd", thd_max_pct=0.0)
+        r0 = self._run(pts, target=OPT_TARGET_MIN_THD, thd_max_pct=0.0)
         cap = r0.best.thd * 1.5 + 0.01   # feasible by construction
         r = self._run(pts, target=target, thd_max_pct=cap)
         assert r.error is None
@@ -297,37 +343,16 @@ class TestCapFilterPP:
             assert any(p.cap_only_fail for p in r.grid_points)
 
     def test_pp_class_a_fail_not_cap_eligible(self):
-        """Mutation-audit: the PP cap block must come AFTER
-        the class-A filter — the class-A threshold is a Q-point property
-        (P_A = Iq²·Ra_aa/8), a smaller swing cannot fix it, so such
-        points are NOT cap_only_fail and the error stays generic.
-        Moving the block above the filter survived the original pins."""
+        """The cap of a pair comes AFTER the class-A filter: the class-A
+        threshold is a Q-point property (P_A = Iq²·Ra_aa/2), a smaller swing
+        cannot fix it, so such points are NOT cap_only_fail and the error
+        stays generic."""
         pts = make_triode_points()
         r = optimize_pp(pts, ub=250.0,
                         constraints=_constraints(
                             circuit=CIRCUIT_PP, thd_max_pct=1e-6,
-                            class_a_power_mode="absolute",
+                            class_a_power_mode=CLASS_A_POWER_ABSOLUTE,
                             class_a_power_value=1e6))
         assert r.grid_points, "precondition: grid evaluated"
         assert not any(p.cap_only_fail for p in r.grid_points)
         assert r.error == OPT_ERR_NO_POINTS_WITHIN_CONSTRAINTS
-
-
-# ═══════════════════════════════════════════════════════════════════
-#  i18n: keys present in BOTH locales
-# ═══════════════════════════════════════════════════════════════════
-
-class TestCapI18n:
-
-    @pytest.mark.parametrize("locale", available_locales())
-    def test_keys_exist(self, locale):
-        data = json.loads((PROJECT_ROOT / "locales" / f"{locale}.json")
-                          .read_text(encoding="utf-8"))
-        amp = data["amp"]
-        for k in ("opt_thd_max", "opt_thd_max_tip",
-                  "opt_err_no_points_within_thd_cap"):
-            assert k in amp, (locale, k)
-
-
-if __name__ == "__main__":
-    pytest.main([__file__, "-v"])

@@ -1,15 +1,16 @@
 """Calibration tab — per-channel gain/offset table, live readings, manual edit, wizard."""
 
+from __future__ import annotations
+
 import logging
 import statistics
 from collections import deque
-from typing import Callable, Deque, Dict, List, Optional
+from typing import Callable, Deque, Dict, List, Optional, Sequence, Tuple
 
-from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QColor
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (
     QCheckBox,
-    QDoubleSpinBox,
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
@@ -18,7 +19,6 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QSizePolicy,
-    QSpinBox,
     QSplitter,
     QTableWidget,
     QTableWidgetItem,
@@ -26,78 +26,87 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from app.ui_theme import STYLE_BOLD, STYLE_BOLD_LARGE, STYLE_ITALIC_PREVIEW
+from app.calibration_load import NOT_ENTERED, calibrated_by
+from app.calibration_wire import DECODE, ENCODE, EXPECTED_RANGE, HEATER_COMPLEMENT, IA_RANGE_LABEL_KEYS, read_as
+from app.export_manager import failure_text
+from app.hw_ownership import may_command, port_is_open
+from app.ui_theme import (
+    COLOR_MUTED_TEXT,
+    CAL_ROW_DEFAULT_BG, CAL_ROW_MANUAL_BG, CAL_ROW_OK_BG,
+    STYLE_BOLD, STYLE_BOLD_LARGE, STYLE_ITALIC_PREVIEW, STYLE_MUTED_ITALIC,
+    STYLE_WARNING_BOLD,
+)
+from app.trip_words import names_of_the_error, say_of_a_trip, why_nothing_is_read
 from app.widget_factory import make_double_spinbox, make_int_spinbox
 from lm19.calibration import (
+    CHANNEL_IA,
+    CHANNEL_IH,
+    CHANNEL_UA,
+    CHANNEL_UG1,
+    CHANNEL_UG2,
+    CHANNEL_UH,
     ALL_READ_CHANNELS,
     ALL_SET_CHANNELS,
     CHANNEL_UNITS,
-    GAIN_BOUNDS,
     IA_RANGE_CHANNELS,
-    OFFSET_BOUNDS,
+    coefficient_bounds,
     fit_within_bounds,
     CalibrationData,
-    ChannelCal,
+    CalibrationState,
+    CAL_READ,
+    CAL_SET,
+    CHANNEL_IA_HIGH,
+    CHANNEL_IA_LOW,
 )
 from lm19.protocol import (
+    PARAM_UA,
+    PARAM_UG2,
     LM19Serial,
-    decode_ia,
-    decode_ig2,
-    decode_ih,
-    decode_ug1,
-    decode_uh,
-    encode_ih,
-    encode_ug1,
-    encode_uh,
 )
 from lm19.app_config import AppConfig, calibration_path
-from serial import SerialException
 
 from i18n_setup import t
-from lm19.constants import EPS
+from lm19.constants import EPS, GRID_STANDS_WITHIN_V, PERCENT
+from lm19.safe_reset import (
+    PORT_ERRORS,
+    NotConfirmed,
+    ProtectionStands,
+    ResetOutcome,
+    zero_outputs,
+    OFF_READS_V,
+    send_by_hand,
+)
+from lm19.scan.io import release_other_heater_channel
+from lm19.label_formats import NO_VALUE, warned, when_text
+from lm19.config import load_device_limits
 
 log = logging.getLogger(__name__)
 
-_COLOR_CAL_OK = QColor(220, 245, 220)
-_COLOR_CAL_MANUAL = QColor(255, 245, 210)
-_COLOR_DEFAULT = QColor(255, 255, 255)
-
-_DECODE_READ = {
-    "ua": lambda raw: float(raw),
-    "ug1": lambda raw: decode_ug1(raw),
-    "ug2": lambda raw: float(raw),
-    "uh": lambda raw: decode_uh(raw),
-    "ih": lambda raw: decode_ih(raw),
-    "ia": lambda raw: decode_ia(raw),
-    "ig2": lambda raw: decode_ig2(raw),
-}
-
 # Build channel rows for the coefficients table.
 # Ia is split into ia_low/ia_high, each READ-only.
-_CHANNEL_ROWS: List[tuple] = []
+_CHANNEL_ROWS: List[Tuple[str, str]] = []
 for _ch in ALL_READ_CHANNELS:
-    if _ch == "ia":
+    if _ch == CHANNEL_IA:
         for _ia_ch in IA_RANGE_CHANNELS:
-            _CHANNEL_ROWS.append((_ia_ch, "read"))
+            _CHANNEL_ROWS.append((_ia_ch, CAL_READ))
     else:
-        _CHANNEL_ROWS.append((_ch, "read"))
+        _CHANNEL_ROWS.append((_ch, CAL_READ))
         if _ch in ALL_SET_CHANNELS:
-            _CHANNEL_ROWS.append((_ch, "set"))
+            _CHANNEL_ROWS.append((_ch, CAL_SET))
+
+
+def _other_ia_range(channel: str) -> str:
+    """The channel of the anode current on the other range."""
+    return CHANNEL_IA_HIGH if channel == CHANNEL_IA_LOW else CHANNEL_IA_LOW
+
 
 _PREVIEW_BUFFER_SIZE = 5
-
-# Encode functions and limits for setting test values on the device
-_SET_ENCODE = {
-    "ua":  ("Ua",  lambda v: int(round(v)),        0, 300),
-    "ug1": ("Ug1", encode_ug1,                     0, 24),
-    "ug2": ("Ug2", lambda v: int(round(v)),        0, 300),
-    "uh":  ("Uh",  encode_uh,                      0, 15),
-    "ih":  ("Ih",  encode_ih,                      0, 2.5),
-}
-
-# Base channel name for ia_low/ia_high → "ia" for protocol access
-def _base_channel(ch: str) -> str:
-    return ch.replace("_low", "").replace("_high", "")
+# How the figures of a channel are written; of the others, with two decimals.
+_FORMAT = {CHANNEL_IH: ".3f", CHANNEL_UA: ".1f", CHANNEL_UG2: ".1f"}
+_USUAL_FORMAT = ".2f"
+# The tester takes a new reading every 0.1 s: asked more often it gives the
+# same one again, and an output on its way would seem to stand.
+_LEAST_INTERVAL_MS = 100
 
 
 class CalibrationTab(QWidget):
@@ -105,33 +114,47 @@ class CalibrationTab(QWidget):
         self,
         get_client: Callable[[], Optional[LM19Serial]],
         get_calibration: Callable[[], CalibrationData],
-        set_calibration: Callable[[CalibrationData], None],
         app_config: AppConfig,
-        parent=None,
-        get_write_locked: Callable[[], bool] = lambda: False,
-        get_hw_busy: Callable[[], Optional[str]] = lambda: None,
-    ):
+        *,
+        get_write_locked: Callable[[], bool],
+        get_hw_busy: Callable[[], Optional[str]],
+        parent: Optional[QWidget] = None,
+        on_reset_outcome: Callable[[ResetOutcome], None] = (
+            lambda outcome: None),
+    ) -> None:
         super().__init__(parent)
         self.get_client = get_client
         self.get_calibration = get_calibration
-        self.set_calibration = set_calibration
         self.app_config = app_config
+        # what the reset of the wizard on close came to: the window keeps
+        # the outputs it did not reach named in its top row
+        self.on_reset_outcome = on_reset_outcome
         # Hardware-write gates — calibration writes setpoints like every
         # other subsystem, so it must honour the emergency write-lock and
-        # the hw-busy arbiter (#14). Safe no-op defaults keep direct
-        # constructions (tests) working unchanged.
+        # the hw-busy arbiter.
         self.get_write_locked = get_write_locked
         self.get_hw_busy = get_hw_busy
-        self._snapshot: Optional[dict] = None
+        # the calibration as it was before the first change not saved
+        self._snapshot: Optional[CalibrationState] = None
+        self._wizard_resistor_ohm: Optional[float] = None
+        self._wizard_resistor_w: Optional[float] = None
+        # the wizard is open: what it drives is a resistor, or nothing at all
+        self.has_a_resistor_in_the_socket = False
         self._raw_buffers: Dict[str, Deque[float]] = {
             ch: deque(maxlen=_PREVIEW_BUFFER_SIZE) for ch in ALL_READ_CHANNELS
         }
+        # What the last poll has read, raw. (Choosing a row of the table
+        # empties its samples.)
+        self._last_read: Dict[str, float] = {}
+        # Range flag of every Ia sample in _raw_buffers["ia"], same order:
+        # the preview of an ia_low / ia_high row must average only the
+        # samples the firmware took on that row's range.
+        self._ia_range_buffer: Deque[int] = deque(maxlen=_PREVIEW_BUFFER_SIZE)
         self._build_ui()
         self._refresh_table()
 
-        self._poll_timer = QTimer(self)
-        self._poll_timer.timeout.connect(self._poll_live)
-        self._poll_timer.setInterval(1000)
+        # (until the window is connected and its poll reads)
+        self.readings_are_old(t("live.Disconnected_tag"))
 
     # ── UI Build ─────────────────────────────────────────────────────
 
@@ -157,6 +180,7 @@ class CalibrationTab(QWidget):
 
     def _build_live_table(self) -> QGroupBox:
         self.live_group = QGroupBox(t("cal.Live_readings"))
+        self._old_tag = ""
         live_layout = QVBoxLayout(self.live_group)
         self.live_table = QTableWidget(len(ALL_READ_CHANNELS), 4)
         self.live_table.setHorizontalHeaderLabels([
@@ -169,11 +193,15 @@ class CalibrationTab(QWidget):
         hdr.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         hdr.setStretchLastSection(True)
         for row, ch in enumerate(ALL_READ_CHANNELS):
-            unit = CHANNEL_UNITS.get(ch, "")
-            self.live_table.setItem(row, 0, QTableWidgetItem(f"{ch.upper()} ({unit})"))
+            self.live_table.setItem(row, 0, QTableWidgetItem(f"{ch.upper()} ({CHANNEL_UNITS[ch]})"))
             for col in range(1, 4):
-                self.live_table.setItem(row, col, QTableWidgetItem("—"))
+                self.live_table.setItem(row, col, QTableWidgetItem(NO_VALUE))
         live_layout.addWidget(self.live_table)
+        self.trip_label = QLabel()
+        self.trip_label.setWordWrap(True)
+        self.trip_label.setStyleSheet(STYLE_WARNING_BOLD)
+        self.trip_label.hide()
+        live_layout.addWidget(self.trip_label)
         return self.live_group
 
     def _build_coefficients_table(self) -> QGroupBox:
@@ -203,7 +231,7 @@ class CalibrationTab(QWidget):
         self.wizard_btn.clicked.connect(self._start_wizard)
         self.reset_sel_btn = QPushButton(t("cal.Reset_selected"))
         self.reset_sel_btn.setToolTip(t("tip.Cal_reset_selected"))
-        self.reset_sel_btn.clicked.connect(self._reset_selected)
+        self.reset_sel_btn.clicked.connect(self._reset_one)
         self.reset_all_btn = QPushButton(t("cal.Reset_all"))
         self.reset_all_btn.setToolTip(t("tip.Cal_reset_all"))
         self.reset_all_btn.clicked.connect(self._reset_all)
@@ -229,14 +257,40 @@ class CalibrationTab(QWidget):
         edit_outer = QVBoxLayout(edit_group)
         edit_outer.setSpacing(4)
 
-        self.edit_channel_label = QLabel("—")
+        self.edit_channel_label = QLabel(NO_VALUE)
         self.edit_channel_label.setStyleSheet(STYLE_BOLD_LARGE)
         edit_outer.addWidget(self.edit_channel_label)
 
         columns = QHBoxLayout()
         columns.setSpacing(6)
+        columns.addWidget(self._build_the_coefficients())
+        columns.addWidget(self._build_the_test())
+        edit_outer.addLayout(columns)
 
-        # Left column: coefficients
+        self.gain_spin.valueChanged.connect(self._update_preview)
+        self.offset_spin.valueChanged.connect(self._update_preview)
+
+        self.both_ia_cb = QCheckBox(t("cal.Apply_both_ia"))
+        self.both_ia_cb.setToolTip(t("tip.Cal_apply_both_ia"))
+        self.both_ia_cb.setVisible(False)
+        edit_outer.addWidget(self.both_ia_cb)
+
+        btn_row = QHBoxLayout()
+        self.apply_btn = QPushButton(t("cal.Apply"))
+        self.apply_btn.setToolTip(t("tip.Cal_apply_manual"))
+        self.apply_btn.clicked.connect(self._apply_manual)
+        self.reset_one_btn = QPushButton(t("cal.Reset"))
+        self.reset_one_btn.setToolTip(t("tip.Cal_reset_one"))
+        self.reset_one_btn.clicked.connect(self._reset_one)
+        btn_row.addWidget(self.apply_btn)
+        btn_row.addWidget(self.reset_one_btn)
+        btn_row.addStretch()
+        edit_outer.addLayout(btn_row)
+        edit_outer.addStretch()
+
+        return edit_group
+
+    def _build_the_coefficients(self) -> QGroupBox:
         coeff_box = QGroupBox(t("cal.Coefficients"))
         coeff_form = QFormLayout(coeff_box)
         coeff_form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.FieldsStayAtSizeHint)
@@ -265,10 +319,11 @@ class CalibrationTab(QWidget):
             tooltip_key="tip.Cal_meter_pct",
         )
         coeff_form.addRow(t("cal.Meter_pct") + ":", self.meter_spin)
+        return coeff_box
 
-        columns.addWidget(coeff_box)
-
-        # Right column: test + preview
+    def _build_the_test(self) -> QGroupBox:
+        """A value put on the output to be looked at with a meter, and what the
+        coefficients in the fields make of the readings."""
         test_box = QGroupBox(t("cal.Test"))
         test_layout = QVBoxLayout(test_box)
 
@@ -279,6 +334,7 @@ class CalibrationTab(QWidget):
             step=1.0, decimals=2,
             tooltip_key="tip.Cal_test_value",
         )
+        self.test_spin.valueChanged.connect(self._update_preview)
         test_row.addWidget(self.test_spin)
         self.test_unit_label = QLabel("")
         test_row.addWidget(self.test_unit_label)
@@ -304,38 +360,12 @@ class CalibrationTab(QWidget):
         preview_hdr.addWidget(self.preview_n_spin)
         test_layout.addLayout(preview_hdr)
 
-        self.preview_label = QLabel("—")
+        self.preview_label = QLabel(NO_VALUE)
         self.preview_label.setWordWrap(True)
         self.preview_label.setStyleSheet(STYLE_ITALIC_PREVIEW)
         test_layout.addWidget(self.preview_label)
         test_layout.addStretch()
-
-        columns.addWidget(test_box)
-
-        edit_outer.addLayout(columns)
-
-        self.gain_spin.valueChanged.connect(self._update_preview)
-        self.offset_spin.valueChanged.connect(self._update_preview)
-
-        self.both_ia_cb = QCheckBox(t("cal.Apply_both_ia"))
-        self.both_ia_cb.setToolTip(t("tip.Cal_apply_both_ia"))
-        self.both_ia_cb.setVisible(False)
-        edit_outer.addWidget(self.both_ia_cb)
-
-        btn_row = QHBoxLayout()
-        self.apply_btn = QPushButton(t("cal.Apply"))
-        self.apply_btn.setToolTip(t("tip.Cal_apply_manual"))
-        self.apply_btn.clicked.connect(self._apply_manual)
-        self.reset_one_btn = QPushButton(t("cal.Reset"))
-        self.reset_one_btn.setToolTip(t("tip.Cal_reset_one"))
-        self.reset_one_btn.clicked.connect(self._reset_one)
-        btn_row.addWidget(self.apply_btn)
-        btn_row.addWidget(self.reset_one_btn)
-        btn_row.addStretch()
-        edit_outer.addLayout(btn_row)
-        edit_outer.addStretch()
-
-        return edit_group
+        return test_box
 
     # ── Table refresh ────────────────────────────────────────────────
 
@@ -343,33 +373,39 @@ class CalibrationTab(QWidget):
         cal = self.get_calibration()
         for row, (ch, direction) in enumerate(_CHANNEL_ROWS):
             cc = cal.get_channel(ch, direction)
-            unit = CHANNEL_UNITS.get(ch, "")
-
-            name_item = QTableWidgetItem(ch.upper())
-            type_item = QTableWidgetItem(direction.upper())
-            gain_item = QTableWidgetItem(f"{cc.gain:.6f}")
-            offset_item = QTableWidgetItem(f"{cc.offset:.4f} {unit}")
-            cal_at = cc.calibrated_at or "—"
-            date_item = QTableWidgetItem(cal_at)
-
             if cc.is_default():
-                bg = _COLOR_DEFAULT
-            elif cc.calibrated_at:
-                bg = _COLOR_CAL_OK
+                bg = CAL_ROW_DEFAULT_BG
+            elif cc.is_by_the_wizard():
+                bg = CAL_ROW_OK_BG
             else:
-                bg = _COLOR_CAL_MANUAL
-
-            for item in (name_item, type_item, gain_item, offset_item, date_item):
+                bg = CAL_ROW_MANUAL_BG
+            for column, text in enumerate((
+                    ch.upper(), direction.upper(), f"{cc.gain:.6f}",
+                    f"{cc.offset:.4f} {CHANNEL_UNITS[ch]}",
+                    when_text(cc.calibrated_at or "") or NO_VALUE)):
+                item = QTableWidgetItem(text)
                 item.setBackground(bg)
                 item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
-
-            self.coeff_table.setItem(row, 0, name_item)
-            self.coeff_table.setItem(row, 1, type_item)
-            self.coeff_table.setItem(row, 2, gain_item)
-            self.coeff_table.setItem(row, 3, offset_item)
-            self.coeff_table.setItem(row, 4, date_item)
-
+                self.coeff_table.setItem(row, column, item)
+        self._show_selected_coefficients()
         self._update_status()
+
+    def _show_selected_coefficients(self) -> None:
+        """Put the coefficients the calibration holds for the selected
+        channel into the edit fields. Whatever changes them behind the
+        fields — the wizard, a reset, a discard — redraws the table, so
+        this runs with the table: fields left at the old values look
+        like the result and, applied, write the old values over it."""
+        selected = self._selected_channel()
+        if not selected:
+            return
+        channel, direction = selected
+        calibration = self.get_calibration()
+        coefficients = calibration.get_channel(channel, direction)
+        self.gain_spin.setValue(coefficients.gain)
+        self.offset_spin.setValue(coefficients.offset)
+        self.meter_spin.setValue(
+            calibration.meter_accuracy_pct.get(channel, 1.0))
 
     def _update_status(self) -> None:
         cal = self.get_calibration()
@@ -384,38 +420,40 @@ class CalibrationTab(QWidget):
 
     # ── Selection ────────────────────────────────────────────────────
 
-    def _selected_channel(self) -> Optional[tuple]:
+    def _selected_channel(self) -> Optional[Tuple[str, str]]:
+        """The channel of the row, and whether it is its READ or its SET."""
         row = self.coeff_table.currentRow()
         if row < 0 or row >= len(_CHANNEL_ROWS):
             return None
         return _CHANNEL_ROWS[row]
 
+    def _channel_of_the_button(self, title: str) -> Optional[Tuple[str, str]]:
+        """The channel a button works on; pressed with none chosen, it says so."""
+        chosen = self._selected_channel()
+        if not chosen:
+            QMessageBox.information(self, title, t("cal.Select_channel_first"))
+        return chosen
+
     def _on_coeff_selection(self, row: int, col: int, prev_row: int, prev_col: int) -> None:
         sel = self._selected_channel()
         if not sel:
-            self.edit_channel_label.setText("—")
+            self.edit_channel_label.setText(NO_VALUE)
             self.both_ia_cb.setVisible(False)
             self.preview_label.setText("")
             self._set_test_box_enabled(False)
             self.meter_spin.setEnabled(False)
             return
         ch, direction = sel
-        base = _base_channel(ch)
-        unit = CHANNEL_UNITS.get(ch, "") or CHANNEL_UNITS.get(base, "")
-        cal = self.get_calibration()
-        cc = cal.get_channel(ch, direction)
+        base, unit = read_as(ch), CHANNEL_UNITS[ch]
         self.edit_channel_label.setText(f"{ch.upper()} {direction.upper()}")
-        self.gain_spin.setValue(cc.gain)
-        self.offset_spin.setValue(cc.offset)
+        self._show_selected_coefficients()
         self.offset_unit_label.setText(unit)
 
         # Meter accuracy: editable for READ, disabled for SET
-        is_read = direction == "read"
+        is_read = direction == CAL_READ
         self.meter_spin.setEnabled(is_read)
-        pct = cal.meter_accuracy_pct.get(ch, 1.0)
-        self.meter_spin.setValue(pct)
 
-        # SET rows are read-only (plan B, docs/CALIBRATION_PLAN.md):
+        # SET rows are read-only:
         # the wizard derives SET from READ — a manual edit would
         # silently desync the pair.
         set_tip = t("cal.Set_auto_tooltip")
@@ -428,18 +466,19 @@ class CalibrationTab(QWidget):
             t("tip.Cal_apply_manual") if is_read else set_tip)
 
         # Test value — visible only for settable channels
-        has_set = base in _SET_ENCODE
+        has_set = base in ENCODE
         self._set_test_box_enabled(has_set)
         if has_set:
-            _, _, lo, hi = _SET_ENCODE[base]
-            self.test_spin.setRange(lo, hi)
+            self.test_spin.setRange(0.0, load_device_limits()[f"{base}_max"])
             self.test_unit_label.setText(unit)
 
         # Clear rolling buffer for the base channel
         buf = self._raw_buffers.get(base)
         if buf is not None:
             buf.clear()
-        self.preview_label.setText("")
+        if base == CHANNEL_IA:
+            self._ia_range_buffer.clear()
+        self._update_preview()
 
         is_ia_range = ch in IA_RANGE_CHANNELS
         self.both_ia_cb.setVisible(is_ia_range)
@@ -448,43 +487,57 @@ class CalibrationTab(QWidget):
 
     # ── Manual edit ──────────────────────────────────────────────────
 
-    def _warn_stale_set(self, ch: str, cal: CalibrationData) -> None:
-        """SET is wizard-derived from READ: changing READ behind its back
-        leaves the stored SET pre-correcting commands with a stale model.
-        Surface it (failure-visibility) — the fix is to re-run the wizard.
-        """
-        set_ch = cal.channels.get(f"{ch}_set")
-        if set_ch is None or set_ch.is_default():
-            return
-        log.warning(
-            "READ for '%s' changed manually while a derived SET is active — "
-            "SET is now stale, re-run the wizard", ch)
-        QMessageBox.information(
-            self, t("cal.Set_stale_title"),
-            t("cal.Set_stale_warning", channel=ch.upper()))
+    def _calibration_to_change(self) -> CalibrationData:
+        """The calibration, and a copy of it as it is, for "Discard" to go back
+        to: of all changes since it was saved the first makes the copy."""
+        calibration = self.get_calibration()
+        if self._snapshot is None:
+            self._snapshot = calibration.snapshot()
+        return calibration
+
+    def _say_what_is_stale(self, changed: Sequence[str], *, by_hand: bool) -> None:
+        """READ of these channels was corrected anew, and what had been derived
+        from the old one stays as it was: the SET of a channel, unless it is the
+        wizard that has just made both, and the channels calibrated by it. The
+        user is told of all of it in one box — the fix is to run the wizard."""
+        calibration = self.get_calibration()
+        told = []
+        for channel in changed:
+            of_set = calibration.channels.get(f"{channel}_{CAL_SET}")
+            if by_hand and of_set is not None and not of_set.is_default():
+                told.append(t("cal.Set_stale_warning", channel=channel.upper()))
+            others = calibrated_by(calibration, channel)
+            if others:
+                told.append(t("cal.Others_stale", channel=channel.upper(),
+                              others=", ".join(one.upper() for one in others)))
+        if told:
+            log.warning("To be calibrated again: %s", " ".join(told))
+            QMessageBox.information(self, t("cal.Stale_title"), "\n\n".join(told))
 
     def _apply_manual(self) -> None:
-        sel = self._selected_channel()
+        sel = self._channel_of_the_button(t("cal.Manual_edit"))
         if not sel:
             return
         ch, direction = sel
-        if direction == "set":
-            # SET coefficients are wizard-derived from READ (plan B) —
+        if direction == CAL_SET:
+            # SET coefficients are wizard-derived from READ —
             # guard against programmatic calls; the UI is disabled too.
             return
-        cal = self.get_calibration()
-        if self._snapshot is None:
-            self._snapshot = cal.snapshot()
+        cal = self._calibration_to_change()
 
         gain = self.gain_spin.value()
         offset = self.offset_spin.value()
-        if not fit_within_bounds(ch, gain, offset):
-            # ML-030: out-of-bounds coefficients almost always mean a unit
-            # or sign error, and with plan B feedforward they drive REAL
+        meant_for = [ch]
+        if ch in IA_RANGE_CHANNELS and self.both_ia_cb.isChecked():
+            meant_for.append(_other_ia_range(ch))
+        # (the coefficients of the wizard, applied over themselves, got the
+        # date of today and "SET is stale")
+        to_change = [one for one in meant_for if not self._fields_say_what_stands(one, direction)]
+        if to_change and not fit_within_bounds(ch, gain, offset):
+            # Out-of-bounds coefficients almost always mean a unit
+            # or sign error, and they drive REAL
             # commands. Confirm explicitly (expert override stays possible).
-            g_lo, g_hi = GAIN_BOUNDS["default"]
-            base = ch.replace("_low", "").replace("_high", "")
-            o_lo, o_hi = OFFSET_BOUNDS[base]
+            (g_lo, g_hi), (o_lo, o_hi) = coefficient_bounds(ch)
             reply = QMessageBox.question(
                 self, t("cal.Manual_edit"),
                 t("cal.Manual_out_of_bounds",
@@ -499,35 +552,37 @@ class CalibrationTab(QWidget):
             log.warning("Manual calibration outside sanity bounds applied "
                         "by user: %s %s gain=%g offset=%g",
                         ch, direction, gain, offset)
-        cal.set_channel(ch, direction, gain, offset)
-
-        if direction == "read":
-            cal.meter_accuracy_pct[ch] = self.meter_spin.value()
-            self._warn_stale_set(ch, cal)
-
-        if ch in IA_RANGE_CHANNELS and self.both_ia_cb.isChecked():
-            other = "ia_high" if ch == "ia_low" else "ia_low"
-            cal.set_channel(other, direction, gain, offset)
-            if direction == "read":
-                cal.meter_accuracy_pct[other] = self.meter_spin.value()
+        for one in to_change:
+            cal.set_channel(one, direction, gain, offset)
+        meter_changed = [one for one in meant_for if cal.set_meter_accuracy(one, self.meter_spin.value())]
+        self._say_what_is_stale(to_change, by_hand=True)
+        if not to_change and not meter_changed:
+            QMessageBox.information(self, t("cal.Manual_edit"), t(
+                "cal.Nothing_to_apply", channel=", ".join(one.upper() for one in meant_for)))
 
         self._refresh_table()
 
+    def _fields_say_what_stands(self, channel: str, direction: str) -> bool:
+        """Whether the coefficients in the fields are those the channel has
+        already, as far as the fields show them."""
+        stands = self.get_calibration().get_channel(channel, direction)
+        return all(spin.value() == round(value, spin.decimals()) for spin, value in (
+            (self.gain_spin, stands.gain), (self.offset_spin, stands.offset)))
+
     def _reset_one(self) -> None:
-        sel = self._selected_channel()
+        sel = self._channel_of_the_button(t("cal.Manual_edit"))
         if not sel:
             return
         ch, direction = sel
-        cal = self.get_calibration()
-        if self._snapshot is None:
-            self._snapshot = cal.snapshot()
-        cal.reset_channel(ch, direction)
-        if direction == "read":
-            self._warn_stale_set(ch, cal)
-
+        cal = self._calibration_to_change()
+        meant_for = [ch]
         if ch in IA_RANGE_CHANNELS and self.both_ia_cb.isChecked():
-            other = "ia_high" if ch == "ia_low" else "ia_low"
-            cal.reset_channel(other, direction)
+            meant_for.append(_other_ia_range(ch))
+        changed = [one for one in meant_for if not cal.get_channel(one, direction).is_default()]
+        for one in meant_for:
+            cal.reset_channel(one, direction)
+        if direction == CAL_READ:
+            self._say_what_is_stale(changed, by_hand=True)
 
         self._refresh_table()
         self._on_coeff_selection(self.coeff_table.currentRow(), 0, -1, -1)
@@ -539,6 +594,7 @@ class CalibrationTab(QWidget):
             ch: deque(self._raw_buffers.get(ch, []), maxlen=n)
             for ch in ALL_READ_CHANNELS
         }
+        self._ia_range_buffer = deque(self._ia_range_buffer, maxlen=n)
         self._update_preview()
 
     def _set_test_box_enabled(self, enabled: bool) -> None:
@@ -547,58 +603,82 @@ class CalibrationTab(QWidget):
         self.test_raw_btn.setEnabled(enabled)
 
     def _can_write_or_warn(self) -> bool:
-        """Gate every hardware write through the emergency-lock and the
-        hw-busy arbiter — mirrors ManualTab._can_write_or_warn (#14)."""
-        if self.get_write_locked():
-            QMessageBox.warning(
-                self, t('msg.Reset_all_title'), t('msg.Emergency_write_block'))
-            return False
-        busy = self.get_hw_busy()
-        if busy:
-            log.warning("Calibration write blocked — hardware busy: %s", busy)
-            QMessageBox.warning(
-                self, t('msg.Reset_all_title'), t('msg.Hw_busy'))
-            return False
-        return True
+        return may_command(self, t('msg.Not_sent_title'), "Calibration write blocked",
+                           locked=self.get_write_locked(), owner=self.get_hw_busy())
+
+    def _may_move_the_grid(self) -> bool:
+        """The bias of the grid is set here to be looked at with a meter, and
+        0 V is a value like any other. Over an anode and a screen the Manual
+        tab has left on it opens the tube: an EL84 stood at 25 W of 12."""
+        volts = {t(f"common.{name}"): self._last_read.get(channel, 0.0)
+                 for name, channel in ((PARAM_UA, CHANNEL_UA), (PARAM_UG2, CHANNEL_UG2))}
+        live = {name: value for name, value in volts.items() if value > OFF_READS_V}
+        # (it reads a little deeper than it was told: the bias that stands,
+        # sent once more, does not open it)
+        if not live or -self.test_spin.value() <= GRID_STANDS_WITHIN_V + self.get_calibration().apply_read(
+                CHANNEL_UG1, self._last_read[CHANNEL_UG1]):
+            return True
+        stands = ", ".join(f"{name} {value:.0f} {t('common.V')}" for name, value in live.items())
+        log.warning("The grid is to be opened over %s", stands)
+        return QMessageBox.question(
+            self, t("cal.Test_value"), t("cal.Grid_over_a_voltage", voltages=stands),
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes
 
     def _send_test_value(self, use_calibration: bool) -> None:
-        sel = self._selected_channel()
+        sel = self._channel_of_the_button(t("cal.Test_value"))
         if not sel:
             return
-        ch, _ = sel
-        base = _base_channel(ch)
-        enc_info = _SET_ENCODE.get(base)
-        if not enc_info:
+        base = read_as(sel[0])
+        if base not in ENCODE:
             return
         # Single choke point for both "Test set" and "Test set raw" buttons.
         if not self._can_write_or_warn():
             return
         client = self.get_client()
-        if not client or not client.is_open():
-            QMessageBox.warning(self, t("msg.COM"), t("msg.Connect_first"))
+        if not port_is_open(self, client):
             return
-        param_name, encode_fn, _, _ = enc_info
+        # (under its question an emergency stop may have been pressed)
+        if base == CHANNEL_UG1 and not (self._may_move_the_grid() and self._can_write_or_warn()):
+            return
+        param_name = DECODE[base][0]
         value = self.test_spin.value()
-        if base == "ug1":
+        if base == CHANNEL_UG1:
             # The test spinbox holds the bias magnitude (0..24); the
             # canonical lm19/ domain — and the SET calibration with its
             # (-24, 0) clamp — is negative physical volts, so convert at
             # the UI boundary. encode_ug1 takes abs() for the wire.
             value = -value
         if use_calibration:
-            cal = self.get_calibration()
-            value = cal.apply_set(base, value)
-        raw_int = encode_fn(value)
+            value = self.get_calibration().command_for(base, value)
+        raw_int = ENCODE[base](value)
         try:
-            client.set_param(param_name, raw_int)
-        except (OSError, ValueError, RuntimeError, SerialException) as exc:
-            # ML-077: the operator pressed Test-set and nothing happened —
-            # a silent log line reads as "command accepted". Narrow except
-            # (principle 1): programming errors propagate.
+            # (no button is heard until this returns, the emergency stop among
+            # them: it waits for no reading of the poll)
+            with client.goes_first():
+                if base in HEATER_COMPLEMENT and raw_int > 0:
+                    release_other_heater_channel(client, by_voltage=base == CHANNEL_UH)
+                send_by_hand(client, param_name, raw_int)
+        except ProtectionStands as trip:
+            # sent over it, the voltage would stand on the short: the tester
+            # obeys, and its anode trips no second time
+            log.warning("Test value of %s refused: %s", param_name, trip)
+            try:
+                # (the second copy of the command may have come after the trip)
+                with client.goes_first():
+                    client.set_param(param_name, 0)
+            except PORT_ERRORS as exc:
+                log.warning("%s was not taken off after the trip: %s", param_name, exc)
+            say_of_a_trip(self, trip.error)
+        except PORT_ERRORS as exc:
+            # The operator pressed Test-set and nothing happened —
+            # a silent log line reads as "command accepted".
             log.warning("Failed to set test value: %s", exc)
             QMessageBox.warning(
                 self, t("msg.Error"),
-                t("cal.Test_set_failed", param=param_name, error=str(exc)))
+                # (hands may be on the leads: "failed" over 250 V is no answer)
+                t("conn.Write_not_confirmed", channel=param_name)
+                if isinstance(exc, NotConfirmed)
+                else t("cal.Test_set_failed", param=param_name, error=why_nothing_is_read(exc)))
 
     def _set_test_value(self) -> None:
         self._send_test_value(use_calibration=True)
@@ -612,87 +692,130 @@ class CalibrationTab(QWidget):
             self.preview_label.setText("")
             return
         ch, direction = sel
-        base = _base_channel(ch)
+        base = read_as(ch)
+        if direction == CAL_SET:
+            self._preview_the_command(base)
+            return
         buf = self._raw_buffers.get(base)
+        if buf and ch in IA_RANGE_CHANNELS:
+            # ia_low / ia_high: only the samples taken on this row's range
+            # — coefficients of one range previewed on the other range's
+            # samples would show a plausible but meaningless number.
+            wanted = EXPECTED_RANGE[ch]
+            buf = [v for v, rg in zip(buf, self._ia_range_buffer) if rg == wanted]
         if not buf:
             self.preview_label.setText("")
             return
         mean_raw = statistics.mean(buf)
-        gain = self.gain_spin.value()
-        offset = self.offset_spin.value()
-        preview_val = mean_raw * gain + offset
-        unit = CHANNEL_UNITS.get(ch, "") or CHANNEL_UNITS.get(base, "")
-        fmt = ".3f" if base == "ih" else ".2f"
-        if base in ("ua", "ug2"):
-            fmt = ".1f"
+        preview_val = mean_raw * self.gain_spin.value() + self.offset_spin.value()
+        fmt = _FORMAT.get(base, _USUAL_FORMAT)
         self.preview_label.setText(
             t("cal.Preview_result",
               raw=f"{mean_raw:{fmt}}",
               result=f"{preview_val:{fmt}}",
-              unit=unit,
+              unit=CHANNEL_UNITS[ch],
               n=len(buf))
         )
 
-    # ── Actions ──────────────────────────────────────────────────────
+    def _preview_the_command(self, channel: str) -> None:
+        """What the tester would be sent for the value to be tested: that is
+        what a SET correction works on. (Applied to a reading it made -0.5 V of
+        an anode that was off.)"""
+        asked = self.test_spin.value()
+        if channel == CHANNEL_UG1:
+            asked = -asked          # (see ``_send_test_value``)
+        sent = self.get_calibration().command_for(channel, asked)
+        fmt = _FORMAT.get(channel, _USUAL_FORMAT)
+        self.preview_label.setText(t(
+            "cal.Preview_command", asked=f"{asked:{fmt}}", sent=f"{sent:{fmt}}",
+            unit=CHANNEL_UNITS[channel]))
 
-    def _reset_selected(self) -> None:
-        sel = self._selected_channel()
-        if not sel:
-            return
-        self._reset_one()
+    # ── Actions ──────────────────────────────────────────────────────
 
     def _reset_all(self) -> None:
         reply = QMessageBox.question(
             self, t("cal.Reset_all_title"),
             t("cal.Reset_all_confirm"),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
         )
         if reply != QMessageBox.StandardButton.Yes:
             return
-        cal = self.get_calibration()
-        if self._snapshot is None:
-            self._snapshot = cal.snapshot()
+        cal = self._calibration_to_change()
         cal.reset_all()
         self._refresh_table()
 
     def _start_wizard(self) -> None:
-        sel = self._selected_channel()
+        sel = self._channel_of_the_button(t("cal.Wizard"))
         if not sel:
-            QMessageBox.information(self, t("cal.Wizard"), t("cal.Select_channel_first"))
             return
         ch, _direction = sel
         # The wizard commands setpoints from its first page — block the
-        # launch under emergency-lock / hw-busy (#14).
+        # launch under emergency-lock / hw-busy.
         if not self._can_write_or_warn():
             return
         from app.calibration_wizard import CalibrationWizard
         client = self.get_client()
-        if not client or not client.is_open():
-            QMessageBox.warning(self, t("msg.COM"), t("msg.Connect_first"))
+        if not port_is_open(self, client):
             return
-        cal = self.get_calibration()
-        if self._snapshot is None:
-            self._snapshot = cal.snapshot()
+        # The first page asks for hands on the leads and for the tube to be
+        # taken out, and the wizard then drives one output of the tester:
+        # whatever Manual left on the others would stay beside it. The heater
+        # is among them: a 6N6P forgotten in the socket on 6.3 V stood at 35 W
+        # of 9.6 where the resistor alone was meant to be. And the first page
+        # says what stands on them: the tester has to confirm it.
+        with client.goes_first():
+            outcome = zero_outputs(client, self.app_config.ug1_after_stop, confirm=True)
+        self.on_reset_outcome(outcome)
+        if not outcome.complete:
+            QMessageBox.warning(self, t("msg.COM"), t(
+                "cal.Wiz_reset_failed", channels=", ".join(outcome.failed)))
+            return
+        cal = self._calibration_to_change()
+        stood = cal.get_channel(ch, CAL_READ)
         wizard = CalibrationWizard(
             client=client,
             calibration=cal,
             channel=ch,
             cal_samples=self.app_config.cal_measure_samples,
-            cal_interval_ms=self.app_config.cal_measure_interval_ms,
+            cal_interval_ms=max(self.app_config.cal_measure_interval_ms,
+                                _LEAST_INTERVAL_MS),
+            cutoff_bias_v=self.app_config.ug1_after_stop,
             parent=self,
             # Defense-in-depth: re-check before each per-page set_param in
             # case lock/busy changes while the (modal) wizard is open.
             write_guard=lambda: (not self.get_write_locked()
                                  and self.get_hw_busy() is None),
+            # One load resistor usually serves all three current channels
+            # — the value and rating entered last are offered again in
+            # this session. None before that: 10 kOhm and 10 W stood in the
+            # fields, and whoever left them there had 8.2 in the socket and
+            # was 18 % off, or a resistor for 2 W under 4.
+            resistor_ohm=self._wizard_resistor_ohm or NOT_ENTERED,
+            resistor_w=self._wizard_resistor_w or NOT_ENTERED,
+            on_reset_outcome=self.on_reset_outcome,
         )
-        if wizard.exec():
+        self.has_a_resistor_in_the_socket = True
+        try:
+            accepted = wizard.exec()
+        finally:
+            self.has_a_resistor_in_the_socket = False
+        if wizard.resistor_ohm():               # (neither absent nor empty)
+            self._wizard_resistor_ohm = wizard.resistor_ohm()
+            self._wizard_resistor_w = wizard.resistor_w()
+        # (a child of the tab, it would stay with all its pages and timers)
+        wizard.deleteLater()
+        if accepted:
             self._refresh_table()
+            made = cal.get_channel(ch, CAL_READ)
+            if (made.gain, made.offset) != (stood.gain, stood.offset):
+                self._say_what_is_stale([ch], by_hand=False)
 
     # ── Save / Discard ───────────────────────────────────────────────
 
     def _save(self) -> bool:
-        """Save calibration; returns True on success (ML-031 callers
-        must not treat a failed save as 'changes are safe')."""
+        """Save calibration; returns True on success: a failed save does
+        not leave the changes safe."""
         cal = self.get_calibration()
         try:
             cal.save(calibration_path())
@@ -702,7 +825,7 @@ class CalibrationTab(QWidget):
             return True
         except (OSError, ValueError, TypeError) as exc:
             log.exception("Calibration save failed")
-            QMessageBox.warning(self, t("msg.Error"), str(exc))
+            QMessageBox.warning(self, t("msg.Error"), failure_text(exc))
             return False
 
     def _discard(self) -> None:
@@ -716,63 +839,87 @@ class CalibrationTab(QWidget):
         if sel:
             self._on_coeff_selection(self.coeff_table.currentRow(), 0, -1, -1)
 
-    # ── Live polling ─────────────────────────────────────────────────
+    # ── Live readings ────────────────────────────────────────────────
 
-    def showEvent(self, event) -> None:
-        super().showEvent(event)
-        self._poll_timer.start()
+    def update_live_params(self, data: Dict) -> None:
+        """The readings of the tester as the window polls them, raw: every
+        value of one frame, with the range its anode current was taken on and
+        the error that stands.
 
-    def hideEvent(self, event) -> None:
-        super().hideEvent(event)
-        self._poll_timer.stop()
-
-    def _poll_live(self) -> None:
-        client = self.get_client()
-        if not client or not client.is_open():
-            return
+        The tab read the tester itself, on the thread of the window: with the
+        answers lost each reading held it for two seconds, and the emergency
+        stop waited as long."""
         cal = self.get_calibration()
         try:
             raw_data = {}
             for ch in ALL_READ_CHANNELS:
-                param = ch.capitalize()
-                if param == "Ig2":
-                    param = "Ig2"
-                elif param == "Ia":
-                    param = "Ia"
-                raw_int = client.get_param(param, real=True)
-                decode_fn = _DECODE_READ[ch]
-                decoded = decode_fn(raw_int)
-                calibrated = cal.apply_read(ch, decoded)
-                raw_data[ch] = (decoded, calibrated)
+                decoded = DECODE[ch][1](data[ch])
+                if ch == CHANNEL_IA:
+                    # The two Ia ranges have separate READ fits — the
+                    # reading is calibrated with the range the firmware
+                    # reports for it, and the row shows which one.
+                    ia_range = data["ia_range"]
+                    calibrated = cal.apply_read(ch, decoded, ia_range=ia_range)
+                    range_text = t(IA_RANGE_LABEL_KEYS[ia_range])
+                else:
+                    calibrated = cal.apply_read(ch, decoded)
+                    range_text = ""
+                raw_data[ch] = (decoded, calibrated, range_text)
                 self._raw_buffers[ch].append(decoded)
-        except (ValueError, KeyError, OSError) as exc:
-            # Transient data error during live polling tick (protocol
-            # mismatch, comm glitch, OS-level serial). Skip this tick;
-            # next timer fire will retry. Programming errors
-            # (AttributeError, TypeError, NameError) propagate.
-            # DEBUG so persistent errors don't spam the log.
-            log.debug("calibration live poll failed: %s: %s",
-                      type(exc).__name__, exc)
-            return
+                if ch == CHANNEL_IA:
+                    self._ia_range_buffer.append(ia_range)
+        except Exception:
+            # a mistake of the program: the figures are old all the same
+            log.exception("The live table of the calibration was not read")
+            self.readings_are_old(t("msg.Error"))
+            raise
+        self._show_the_trip(data["er"])
 
+        self._last_read = {ch: decoded for ch, (decoded, _calibrated, _range) in raw_data.items()}
+        self.readings_are_old("")
         for row, ch in enumerate(ALL_READ_CHANNELS):
-            decoded, calibrated = raw_data[ch]
-            unit = CHANNEL_UNITS.get(ch, "")
-            fmt = ".2f" if ch not in ("ih",) else ".3f"
-            if ch in ("ua", "ug2"):
-                fmt = ".1f"
-
-            self.live_table.item(row, 1).setText(f"{decoded:{fmt}} {unit}")
+            decoded, calibrated, range_text = raw_data[ch]
+            unit, fmt = CHANNEL_UNITS[ch], _FORMAT.get(ch, _USUAL_FORMAT)
+            raw_text = f"{decoded:{fmt}} {unit}"
+            if range_text:
+                raw_text = t("cal.Live_raw_with_range", raw=raw_text, range=range_text)
+            self.live_table.item(row, 1).setText(raw_text)
             self.live_table.item(row, 2).setText(f"{calibrated:{fmt}} {unit}")
 
             delta = calibrated - decoded
             if abs(decoded) > EPS:
-                pct = delta / decoded * 100
+                pct = delta / decoded * PERCENT
                 self.live_table.item(row, 3).setText(f"{delta:+{fmt}} ({pct:+.1f}%)")
             else:
                 self.live_table.item(row, 3).setText(f"{delta:+{fmt}}")
 
         self._update_preview()
+
+    def _show_the_trip(self, error: int) -> None:
+        """The protection of the tester has tripped: the tab that puts test
+        voltages on says so, and what to do. (With an error nobody has heard
+        of since, it stays said.)"""
+        self.trip_label.setText(
+            warned(t("cal.Trip_stands", error=names_of_the_error(error)) + "\n"
+                   + t("cal.Wiz_clear_the_error")) if error else "")
+        self.trip_label.setVisible(bool(error))
+
+    def readings_are_old(self, tag: str) -> None:
+        """The figures of the table are the last that were read: grey, and
+        the title says why (``tag``); empty - read just now."""
+        if tag == self._old_tag:
+            return
+        self._old_tag = tag
+        self.live_group.setTitle(
+            " ".join(filter(None, (t("cal.Live_readings"), tag))))
+        grey = QBrush(QColor(COLOR_MUTED_TEXT)) if tag else None
+        for row in range(self.live_table.rowCount()):
+            for column in range(1, self.live_table.columnCount()):
+                self.live_table.item(row, column).setData(
+                    Qt.ItemDataRole.ForegroundRole, grey)
+        # worked out from the last of the same readings
+        self.preview_label.setStyleSheet(
+            STYLE_MUTED_ITALIC if tag else STYLE_ITALIC_PREVIEW)
 
     # ── Unsaved changes guard ────────────────────────────────────────
 
@@ -783,15 +930,17 @@ class CalibrationTab(QWidget):
         """Prompt user to save unsaved changes. Returns True if OK to proceed."""
         if not self.has_unsaved_changes():
             return True
-        reply = QMessageBox.question(
-            self, t("cal.Unsaved_title"),
-            t("cal.Unsaved_msg"),
+        box = QMessageBox(
+            QMessageBox.Icon.Question, t("cal.Unsaved_title"), t("cal.Unsaved_msg"),
             QMessageBox.StandardButton.Save
             | QMessageBox.StandardButton.Discard
-            | QMessageBox.StandardButton.Cancel,
-        )
+            | QMessageBox.StandardButton.Cancel, self)
+        box.setDefaultButton(QMessageBox.StandardButton.Save)
+        # (in some languages Qt calls it "Reject", and "Cancel" stands beside)
+        box.button(QMessageBox.StandardButton.Discard).setText(t("msg.Do_not_save"))
+        reply = box.exec()
         if reply == QMessageBox.StandardButton.Save:
-            # ML-031: a failed save must keep the user here — returning
+            # A failed save must keep the user here — returning
             # True would let the caller discard the unsaved calibration.
             return self._save()
         if reply == QMessageBox.StandardButton.Discard:

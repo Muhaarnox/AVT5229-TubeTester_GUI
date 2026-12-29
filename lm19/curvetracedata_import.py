@@ -13,9 +13,18 @@ No Qt dependency -- pure business logic, fully testable.
 
 from __future__ import annotations
 
+import logging
+import math
 import re
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Optional
+from lm19.constants import MA_PER_A
+from lm19.io_utils import FILE_WITHOUT_CURVES, FileNotTaken, text_of_file
+
+log = logging.getLogger(__name__)
+
+# ── module local constants ──
+_FIELDS_OF_A_POINT = 10     # of a line of readings
 
 
 def _guess_type_from_stem(stem: str) -> str:
@@ -29,8 +38,15 @@ def _guess_type_from_stem(stem: str) -> str:
     return stem
 
 
-def parse_curvetracedata_dat(filepath: str) -> Dict:
+def parse_curvetracedata_dat(filepath: str, stats: Optional[Dict] = None) -> Dict:
     """Parse a CurveTraceData `.dat` file.
+
+    Args:
+        filepath: path to the .dat file.
+        stats: optional out-dict — ``skipped_rows`` counts the lines that
+            are neither comments nor readings, so the UI can say so. (A
+            point the current limiter cut, and one measured before, are
+            left out by rule and are not among them.)
 
     Returns:
         dict with keys:
@@ -42,12 +58,9 @@ def parse_curvetracedata_dat(filepath: str) -> Dict:
     date_str = ""
     points: List[Dict] = []
     seen = set()
+    skipped = 0
 
-    # utf-8-sig: skip the UTF-8 BOM if present (Excel-exported files
-    # often have one). Plain utf-8 would leave it as ``﻿`` in
-    # the first character — silent parse failure on the first field.
-    text = Path(filepath).read_text(encoding="utf-8-sig", errors="replace")
-    for raw_line in text.splitlines():
+    for raw_line in text_of_file(Path(filepath)).splitlines():
         line = raw_line.strip()
         if not line:
             continue
@@ -62,15 +75,17 @@ def parse_curvetracedata_dat(filepath: str) -> Dict:
             continue
 
         parts = line.split()
-        if len(parts) < 10:
-            continue
-
         try:
             ua_meas = float(parts[2])  # PSU1 measured voltage (anode)
             ia_meas = float(parts[3])  # PSU1 measured current (A)
             limiter = int(parts[4])    # PSU1 limiter flag
             ug1_meas = float(parts[7])  # PSU2 measured voltage (grid)
+            whole = (len(parts) >= _FIELDS_OF_A_POINT
+                     and all(map(math.isfinite, (ua_meas, ia_meas, ug1_meas))))
         except (ValueError, IndexError):
+            whole = False
+        if not whole:
+            skipped += 1
             continue
 
         # Skip points where PSU1 current limiter engaged.
@@ -90,8 +105,14 @@ def parse_curvetracedata_dat(filepath: str) -> Dict:
             "ia_A": ia_meas,
         })
 
+    if skipped:
+        log.warning("CurveTraceData import: skipped %d line(s) that hold no "
+                    "whole point", skipped)
+    if stats is not None:
+        stats["skipped_rows"] = skipped
     if not points:
-        raise ValueError("No data points found in CurveTraceData file")
+        raise FileNotTaken("No data points found in CurveTraceData file",
+                           FILE_WITHOUT_CURVES, program="CurveTraceData")
 
     return {
         "sample_name": sample_name,
@@ -105,21 +126,23 @@ def dat_to_lm19_points(parsed: Dict, *, vs: float = 0.0, vh: float = 0.0) -> Lis
 
     Notes:
       - CurveTraceData stores Ia in amperes; LM19 uses milliamperes.
-      - Ig2 is not present in this format and is set to 0.0.
-      - Uh / Ug2 are supplied by user metadata dialog.
+      - The format holds no screen current and no heater current: the
+        points carry neither.
+      - Uh / Ug2 are supplied by user metadata dialog; none when not
+        given (0).
     """
     points: List[Dict] = []
     for p in parsed.get("points", []):
-        ia_ma = float(p.get("ia_A", 0.0)) * 1000.0
-        points.append({
+        point = {
             "ua": float(p.get("ua", 0.0)),
             "ug1": float(p.get("ug1", 0.0)),
-            "ug2": float(vs),
-            "ia": ia_ma,
-            "ig2": 0.0,
-            "uh": float(vh),
-            "ih": 0.0,
-        })
+            "ia": float(p.get("ia_A", 0.0)) * MA_PER_A,
+        }
+        if vs:
+            point["ug2"] = float(vs)
+        if vh:
+            point["uh"] = float(vh)
+        points.append(point)
     return points
 
 
